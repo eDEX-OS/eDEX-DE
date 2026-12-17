@@ -45,12 +45,38 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Write the generated Hyprland files (hypr/generated.lua, hypr/hypridle.conf, session.env)
+    /// from the config without starting the shell. edex-session runs this before Hyprland.
+    ExportHypr {
+        /// Target directory (default: $XDG_CONFIG_HOME/edex-de).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
 }
 
 fn main() {
     let cli = Cli::parse();
     let code = match cli.cmd {
         Some(Cmd::Ipc { args }) => ipc_cli(&args),
+        Some(Cmd::ExportHypr { dir }) => {
+            let mut config = settings::load(&cli.config.unwrap_or_else(settings::config_path));
+            config.sanitize();
+            let dir = dir.unwrap_or_else(settings::paths::config_dir);
+            let lock = format!(
+                "hyprlock --config {}",
+                settings::paths::hyprlock_config().display()
+            );
+            match settings::hypr_export::export(&config, &dir, &lock) {
+                Ok(changed) => {
+                    println!("{changed:?}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("edex-de export-hypr: {e:#}");
+                    1
+                }
+            }
+        }
         _ => {
             init_logging();
             match app::run(app::RunOptions {

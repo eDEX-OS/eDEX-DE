@@ -17,6 +17,8 @@ pub struct LaunchOptions {
     /// When true, launch through Hyprland (`hl.dsp.exec_cmd`) so it opens on the current workspace.
     pub via_hyprland: bool,
     pub force_terminal: bool,
+    /// Run on the discrete GPU (NVIDIA PRIME render offload).
+    pub dgpu: bool,
 }
 
 impl Default for LaunchOptions {
@@ -25,13 +27,40 @@ impl Default for LaunchOptions {
             terminal_command: "kitty -e".into(),
             via_hyprland: false,
             force_terminal: false,
+            dgpu: false,
         }
     }
+}
+
+/// Environment that makes an app render on the NVIDIA GPU (what `prime-run` sets).
+pub const PRIME_OFFLOAD_ENV: &str =
+    "__NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only __GLX_VENDOR_LIBRARY_NAME=nvidia";
+
+/// True when `app` is in the per-app discrete GPU list (desktop id, its last dotted part, or the
+/// executable name, case-insensitive).
+pub fn wants_dgpu(app: &AppEntry, list: &[String]) -> bool {
+    let id = app.id.to_ascii_lowercase();
+    let short = id.rsplit('.').next().unwrap_or(&id).to_string();
+    let exe = app
+        .exec
+        .split_whitespace()
+        .find(|w| !w.contains('='))
+        .map(|w| w.rsplit('/').next().unwrap_or(w).to_ascii_lowercase())
+        .unwrap_or_default();
+    list.iter().any(|e| {
+        let e = e.trim().trim_end_matches(".desktop").to_ascii_lowercase();
+        !e.is_empty() && (e == id || e == short || e == exe)
+    })
 }
 
 /// Build the shell command line for an entry.
 pub fn command_line(app: &AppEntry, opts: &LaunchOptions) -> String {
     let exec = expand_exec(app);
+    let exec = if opts.dgpu {
+        format!("env {PRIME_OFFLOAD_ENV} {exec}")
+    } else {
+        exec
+    };
     let mut cmd = if app.terminal || opts.force_terminal {
         format!("{} {}", opts.terminal_command, exec)
     } else {
@@ -135,6 +164,34 @@ mod tests {
             command_line(&app, &LaunchOptions::default()),
             "cd '/tmp' && kitty -e htop"
         );
+    }
+
+    #[test]
+    fn dgpu_list_and_offload_env() {
+        let mut app = AppEntry {
+            id: "steam".into(),
+            name: "Steam".into(),
+            generic_name: None,
+            exec: "/usr/bin/steam %U".into(),
+            icon: None,
+            categories: vec![],
+            keywords: vec![],
+            comment: None,
+            terminal: false,
+            path: None,
+            startup_wm_class: None,
+            file: PathBuf::from("/usr/share/applications/steam.desktop"),
+        };
+        assert!(wants_dgpu(&app, &["Steam.desktop".into()]));
+        assert!(!wants_dgpu(&app, &["brave".into()]));
+        app.id = "com.valvesoftware.Steam".into();
+        app.exec = "flatpak run com.valvesoftware.Steam".into();
+        assert!(wants_dgpu(&app, &["steam".into()]));
+        let opts = LaunchOptions {
+            dgpu: true,
+            ..Default::default()
+        };
+        assert!(command_line(&app, &opts).starts_with("env __NV_PRIME_RENDER_OFFLOAD=1 "));
     }
 
     #[test]

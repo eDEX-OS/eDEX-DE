@@ -4,6 +4,9 @@ Documentation=https://github.com/eDEX-OS/eDEX-DE
 PartOf=graphical-session.target
 After=graphical-session-pre.target
 ConditionEnvironment=WAYLAND_DISPLAY
+# Only in the eDEX session (edex-session exports this and the eDEX Hyprland config imports it
+# into the user manager); never in Plasma or a plain Hyprland session.
+ConditionEnvironment=XDG_CURRENT_DESKTOP=eDEX-DE:Hyprland
 
 [Service]
 Type=simple

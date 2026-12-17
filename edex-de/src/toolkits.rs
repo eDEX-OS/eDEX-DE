@@ -2,6 +2,12 @@
 //! settings and accent colours, and the GNOME interface keys that portals and libadwaita read.
 //!
 //! Files that already exist without the eDEX marker belong to the user and are left alone.
+//!
+//! Isolation (PLAN D2): GTK colours go into an `eDEX` GTK theme under `$XDG_DATA_HOME/themes`,
+//! selected with `GTK_THEME=eDEX` in the eDEX session only, and Qt follows qt6ct, which only the
+//! eDEX session selects (`QT_QPA_PLATFORMTHEME=qt6ct`). When another desktop (Plasma, GNOME, …)
+//! is installed, the shared files it also reads (`~/.config/gtk-*/`, `kdeglobals`) and the global
+//! gsettings keys are left alone, so that desktop keeps its own look.
 
 use std::path::{Path, PathBuf};
 
@@ -165,6 +171,57 @@ fn kdeglobals(t: &Theme, font: &str, font_pt: u32) -> String {
     s
 }
 
+/// Name of the GTK theme written to `$XDG_DATA_HOME/themes/` (selected by `GTK_THEME`).
+pub const GTK_SESSION_THEME: &str = "eDEX";
+
+/// How far toolkit theming reaches outside the eDEX session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Only files that the eDEX session alone selects (another desktop is installed).
+    Session,
+    /// Also the shared GTK/KDE files; `gsettings` also writes the GNOME interface keys.
+    Global { gsettings: bool },
+}
+
+/// Session desktop files of desktops other than eDEX/Hyprland (Plasma, GNOME, Xfce, …).
+pub fn other_desktops() -> Vec<String> {
+    let mut found = Vec::new();
+    for dir in ["/usr/share/wayland-sessions", "/usr/share/xsessions"] {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Some(stem) = name.strip_suffix(".desktop") else {
+                continue;
+            };
+            let lower = stem.to_ascii_lowercase();
+            if lower.starts_with("edex") || lower.starts_with("hyprland") {
+                continue;
+            }
+            found.push(stem.to_string());
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Resolve the `theme_gsettings` setting (`auto` | `on` | `off`) into a scope.
+pub fn scope_for(setting: &str, other_desktops: &[String]) -> Scope {
+    match setting {
+        "on" => Scope::Global { gsettings: true },
+        "off" if other_desktops.is_empty() => Scope::Global { gsettings: false },
+        "off" => Scope::Session,
+        _ if other_desktops.is_empty() => Scope::Global { gsettings: true },
+        _ => Scope::Session,
+    }
+}
+
+/// Shared files only written in [`Scope::Global`] (other desktops read them too).
+fn shared(rel: &Path) -> bool {
+    rel.starts_with("gtk-3.0") || rel.starts_with("gtk-4.0") || rel == Path::new("kdeglobals")
+}
+
 /// Files to write: relative paths are under `$XDG_CONFIG_HOME`, absolute ones under `data_dir`.
 pub fn render(
     config_dir: &Path,
@@ -240,7 +297,24 @@ pub fn render(
         ":root {{\n  --accent-color: {accent};\n  --accent-bg-color: {accent};\n  --accent-fg-color: {accent_fg};\n  --window-bg-color: {window};\n  --window-fg-color: {fg};\n  --view-bg-color: {view};\n  --view-fg-color: {fg};\n  --headerbar-bg-color: {header};\n  --headerbar-fg-color: {fg};\n  --sidebar-bg-color: {header};\n  --sidebar-fg-color: {fg};\n  --card-bg-color: {card};\n  --card-fg-color: {fg};\n  --popover-bg-color: {card};\n  --popover-fg-color: {fg};\n  --dialog-bg-color: {card};\n  --dialog-fg-color: {fg};\n}}\n"
     );
     out.push((PathBuf::from("gtk-3.0/gtk.css"), named.clone()));
-    out.push((PathBuf::from("gtk-4.0/gtk.css"), named + &vars));
+    out.push((PathBuf::from("gtk-4.0/gtk.css"), named.clone() + &vars));
+    // The session-only GTK theme: adw-gtk3-dark with the eDEX colours on top.
+    let theme_dir = data_dir.join("themes").join(GTK_SESSION_THEME);
+    out.push((
+        theme_dir.join("index.theme"),
+        format!(
+            "# {MARK} (remove this line to keep your changes)\n[Desktop Entry]\nType=X-GNOME-Metatheme\nName={GTK_SESSION_THEME}\nComment=eDEX-DE session theme\n\n[X-GNOME-Metatheme]\nGtkTheme={GTK_SESSION_THEME}\nIconTheme={ICON_THEME}\nCursorTheme={CURSOR_THEME}\n"
+        ),
+    ));
+    for (ver, extra) in [("gtk-3.0", ""), ("gtk-4.0", vars.as_str())] {
+        out.push((
+            theme_dir.join(ver).join("gtk.css"),
+            format!(
+                "/* {MARK} (remove this line to keep your changes) */\n@import url(\"file:///usr/share/themes/{GTK3_THEME}/{ver}/gtk.css\");\n{defines}{extra}",
+                defines = named.lines().skip(1).collect::<Vec<_>>().join("\n") + "\n"
+            ),
+        ));
+    }
     out
 }
 
@@ -252,11 +326,32 @@ fn writable(path: &Path) -> bool {
     }
 }
 
-/// Write the files under `config_dir` / `data_dir` and set the GNOME interface keys.
-pub fn apply(config_dir: &Path, data_dir: &Path, theme: &Theme, font: &str, font_pt: u32) {
+/// Write the files under `config_dir` / `data_dir` and, in the global scope, set the GNOME
+/// interface keys (`edex-session` snapshots them at login and restores them at logout).
+pub fn apply(
+    config_dir: &Path,
+    data_dir: &Path,
+    theme: &Theme,
+    font: &str,
+    font_pt: u32,
+    scope: Scope,
+) {
     let mut written = 0;
     for (rel, contents) in render(config_dir, data_dir, theme, font, font_pt) {
         let path = config_dir.join(&rel);
+        if scope == Scope::Session && shared(&rel) {
+            // Earlier versions wrote these; remove our copies so the other desktop is unaffected.
+            if path.exists() && writable(&path) && rel != Path::new("kdeglobals") {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => info!(
+                        "removed eDEX-written {} (session-only theming)",
+                        path.display()
+                    ),
+                    Err(e) => warn!("cannot remove {}: {e}", path.display()),
+                }
+            }
+            continue;
+        }
         if !writable(&path) {
             continue;
         }
@@ -269,6 +364,14 @@ pub fn apply(config_dir: &Path, data_dir: &Path, theme: &Theme, font: &str, font
             Err(e) => warn!("theming {}: {e}", path.display()),
         }
     }
+    info!(theme = %theme.name, files = written, ?scope, "applied theme to Qt and GTK apps");
+    if scope != (Scope::Global { gsettings: true }) {
+        return;
+    }
+    // Tell edex-session to restore the snapshot it took at login.
+    let state = settings::paths::state_dir();
+    let _ = std::fs::create_dir_all(&state);
+    let _ = std::fs::write(state.join("gsettings.written"), b"");
     // GTK 4 / libadwaita (and the settings portal) read these rather than settings.ini.
     let keys: [(&str, String); 6] = [
         ("color-scheme", "prefer-dark".into()),
@@ -287,7 +390,6 @@ pub fn apply(config_dir: &Path, data_dir: &Path, theme: &Theme, font: &str, font
                 .status();
         }
     });
-    info!(theme = %theme.name, files = written, "applied theme to Qt and GTK apps");
 }
 
 #[cfg(test)]
@@ -340,6 +442,33 @@ mod tests {
         assert!(files
             .iter()
             .all(|(_, c)| c.lines().next().unwrap().contains(MARK)));
+    }
+
+    #[test]
+    fn scope_depends_on_other_desktops() {
+        let plasma = vec!["plasma".to_string()];
+        assert_eq!(scope_for("auto", &plasma), Scope::Session);
+        assert_eq!(scope_for("auto", &[]), Scope::Global { gsettings: true });
+        assert_eq!(scope_for("on", &plasma), Scope::Global { gsettings: true });
+        assert_eq!(scope_for("off", &[]), Scope::Global { gsettings: false });
+        assert!(shared(Path::new("gtk-3.0/gtk.css")) && shared(Path::new("kdeglobals")));
+        assert!(!shared(Path::new("qt6ct/qt6ct.conf")));
+    }
+
+    #[test]
+    fn session_theme_imports_adw_gtk3() {
+        let theme = ui::theme::builtin_tron();
+        let files = render(Path::new("/c"), Path::new("/d"), &theme, "Mono", 10);
+        let css = files
+            .iter()
+            .find(|(p, _)| p == Path::new("/d/themes/eDEX/gtk-3.0/gtk.css"))
+            .map(|(_, c)| c.clone())
+            .unwrap();
+        assert!(css.starts_with("/* Generated by eDEX-DE"));
+        assert!(
+            css.contains("@import url(\"file:///usr/share/themes/adw-gtk3-dark/gtk-3.0/gtk.css\")")
+        );
+        assert!(css.contains("@define-color accent_color"));
     }
 
     #[test]

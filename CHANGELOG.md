@@ -1,5 +1,45 @@
 # Changelog
 
+## 3.4.0 — 2026-12-17
+
+Safe to install next to another desktop (Plasma, GNOME, a plain Hyprland setup).
+
+* **Own Hyprland config.** `edex-session` starts Hyprland with
+  `--config ~/.config/edex-de/hypr/hyprland.lua` (seeded from `/usr/share/edex-de/skel`); eDEX no
+  longer creates or reads `~/.config/hypr`, and the package no longer installs
+  `/etc/skel/.config/hypr`. Your overrides go in `~/.config/edex-de/hypr/user.lua` (an old
+  `~/.config/hypr/user.lua` is copied once; an old eDEX `~/.config/hypr/hyprland.lua` is left
+  alone with a notice in the session log). `edex-de.service` only starts in the eDEX session.
+* **Settings now reach Hyprland.** The settings panel wrote `generated.lua` to
+  `~/.config/hypr/hypr/`, which nothing loaded; it now goes to `~/.config/edex-de/hypr/`, and
+  `edex-de export-hypr` writes it before Hyprland starts.
+* **Theming stays in the session.** GTK apps get an `eDEX` GTK theme selected with `GTK_THEME`
+  in the eDEX session only; when another desktop is installed, `~/.config/gtk-*`, `kdeglobals`
+  and the GNOME interface keys are left alone (Settings → Appearance → Global GNOME settings).
+  When eDEX does write the GNOME keys, `edex-session` restores them at logout.
+* **Idle and lock work.** hypridle runs with the eDEX idle config (it read
+  `~/.config/hypr/hypridle.conf`, which eDEX never wrote) and is restarted when idle settings
+  change; every lock path uses the themed hyprlock config. `SUPER+SHIFT+L` locks directly.
+* **Lid action without eDEX-OS helpers.** Non-default lid actions (lock, power off, hibernate,
+  ignore) hold a logind lid inhibitor for the session instead of calling `edex-logind-conf`.
+  Tor mode switching is hidden unless the eDEX-OS `edex-tor-mode` helper is installed.
+* **Hybrid GPUs.** The compositor and the shell run on the integrated GPU by default (the shell
+  asked wgpu for the high-performance adapter, i.e. the NVIDIA card on hybrid laptops).
+  Settings → Display → GPU picks auto / integrated / discrete for the next login
+  (`AQ_DRM_DEVICES` order and the wgpu preference) and lists apps launched on the discrete GPU
+  with PRIME offload (Steam by default). The system panel marks the card the shell renders on.
+* **Touchpad:** click method (clickfinger or button areas), tap-and-drag, drag lock,
+  disable-while-typing, scroll speed, acceleration profile, middle-button emulation and 3-/4-finger
+  swipe gestures, applied live.
+* **Keys:** `SUPER+E` opens Dolphin (ranger when Dolphin is missing; `SUPER+ALT+E` always opens
+  ranger); moving a window to the scratchpad is `SUPER+ALT+S` (`SUPER+SHIFT+S` was bound twice
+  and stays the region screenshot). The README lists the real lock key.
+* **Portals:** KDE's file picker when installed (else GTK's); Hyprland's for screen sharing,
+  screenshots and global shortcuts.
+* The default monitor rule keeps Hyprland's automatic scale (the settings export forced 1×).
+* greetd, cage and tuigreet are optional dependencies (only the eDEX login screen needs them).
+* CI verifies the eDEX Lua config with Hyprland's own parser (`Hyprland --verify-config`).
+
 ## 3.3.1 — 2026-10-02
 
 * **Login never dead-ends on a console.** greetd now runs `edex-greeter-session`: cage on all

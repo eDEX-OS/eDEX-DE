@@ -29,6 +29,8 @@ pub struct GpuDisplay {
     pub temp_c: Option<f32>,
     pub power_w: Option<f32>,
     pub clock_mhz: Option<u32>,
+    /// The shell (and, with the default session GPU order, Hyprland) renders on this card.
+    pub shell: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

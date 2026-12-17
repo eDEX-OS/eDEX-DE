@@ -68,6 +68,11 @@ impl GpuContext {
             .is_some_and(|a| a.get_info().device_type == wgpu::DeviceType::Cpu)
     }
 
+    /// PCI vendor id of the adapter the shell renders on (0x1002 AMD, 0x10de NVIDIA, 0x8086 Intel).
+    pub fn adapter_vendor(&self) -> Option<u32> {
+        self.adapter.as_ref().map(|a| a.get_info().vendor)
+    }
+
     /// Adapter description for the About page.
     pub fn adapter_info(&self) -> Option<String> {
         self.adapter.as_ref().map(|a| {
@@ -80,15 +85,16 @@ impl GpuContext {
         if self.device.is_some() {
             return Ok(());
         }
+        let power_preference = power_preference();
         let adapter =
             pollster::block_on(self.instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
+                power_preference,
                 force_fallback_adapter: false,
                 compatible_surface: Some(surface),
             }))
             .map_err(|e| anyhow!("no compatible GPU adapter: {e}"))?;
         let info = adapter.get_info();
-        info!(name = %info.name, backend = ?info.backend, kind = ?info.device_type, "gpu adapter selected");
+        info!(name = %info.name, backend = ?info.backend, kind = ?info.device_type, ?power_preference, gpu_setting = %std::env::var("EDEX_GPU").unwrap_or_default(), "gpu adapter selected");
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("eDEX-DE device"),
             required_features: wgpu::Features::empty(),
@@ -118,6 +124,19 @@ impl GpuContext {
             cell_h,
             term_font,
         }
+    }
+}
+
+/// Adapter preference from the session's GPU choice (`EDEX_GPU`, set by `edex-session` from
+/// Settings → Display → GPU): the integrated GPU unless the discrete one was chosen.
+pub fn power_preference() -> wgpu::PowerPreference {
+    power_preference_for(std::env::var("EDEX_GPU").ok().as_deref())
+}
+
+fn power_preference_for(setting: Option<&str>) -> wgpu::PowerPreference {
+    match setting {
+        Some("dgpu") => wgpu::PowerPreference::HighPerformance,
+        _ => wgpu::PowerPreference::LowPower,
     }
 }
 
@@ -388,5 +407,27 @@ fn to_linear_if(c: [f32; 4], srgb: bool) -> [f32; 4] {
         [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2), c[3]]
     } else {
         c
+    }
+}
+
+#[cfg(test)]
+mod power_tests {
+    use super::*;
+
+    #[test]
+    fn integrated_unless_discrete_chosen() {
+        assert_eq!(power_preference_for(None), wgpu::PowerPreference::LowPower);
+        assert_eq!(
+            power_preference_for(Some("auto")),
+            wgpu::PowerPreference::LowPower
+        );
+        assert_eq!(
+            power_preference_for(Some("igpu")),
+            wgpu::PowerPreference::LowPower
+        );
+        assert_eq!(
+            power_preference_for(Some("dgpu")),
+            wgpu::PowerPreference::HighPerformance
+        );
     }
 }

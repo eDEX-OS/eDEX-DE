@@ -176,8 +176,15 @@ fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Request) -> Res
                 let _ = launcher::runner::spawn_detached("edex-install", app.hypr.is_some());
                 Response::ok()
             }
+            "lid-close" => {
+                app.lid_closed();
+                Response::ok()
+            }
             "lock" => {
-                let _ = launcher::runner::spawn_detached("hyprlock", app.hypr.is_some());
+                let _ = launcher::runner::spawn_detached(
+                    &settings::paths::lock_command(),
+                    app.hypr.is_some(),
+                );
                 Response::ok()
             }
             "new-tab" => {

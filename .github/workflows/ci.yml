@@ -87,6 +87,19 @@ jobs:
           sudo -u builder scripts/build-pkg.sh
       - name: namcap
         run: namcap packaging/aur/*.pkg.tar.zst || true
+      # A Hyprland smoke run needs a DRM render node, which CI runners do not have (see
+      # docs/testing.md); verify the eDEX Lua config with the real Hyprland parser instead.
+      - name: Install the package and verify the Hyprland config
+        run: |
+          pacman -U --noconfirm packaging/aur/*.pkg.tar.zst
+          sudo -u builder bash -euxc '
+            export XDG_CONFIG_HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d)
+            edex-de export-hypr
+            cp /usr/share/edex-de/skel/hyprland.lua "$XDG_CONFIG_HOME/edex-de/hypr/hyprland.lua"
+            Hyprland --verify-config --config "$XDG_CONFIG_HOME/edex-de/hypr/hyprland.lua" | tee verify.log
+            grep -q "^config ok" verify.log
+            test ! -e "$XDG_CONFIG_HOME/hypr"
+          ' 
       - uses: actions/upload-artifact@v4
         with:
           name: arch-package

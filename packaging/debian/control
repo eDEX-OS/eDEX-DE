@@ -11,11 +11,11 @@ Rules-Requires-Root: no
 Package: edex-de
 Architecture: amd64
 Depends: ${shlibs:Depends}, ${misc:Depends},
- hyprland (>= 0.55), cage, greetd, libxkbcommon0, libwayland-client0, libvulkan1, dbus,
+ hyprland (>= 0.55), libxkbcommon0, libwayland-client0, libvulkan1, dbus,
  polkitd, xdg-desktop-portal-gtk, pipewire, wireplumber, network-manager, bluez, upower,
  brightnessctl, fonts-jetbrains-mono, kitty, ranger, wl-clipboard, grim, slurp, playerctl, libnotify-bin
 Recommends: hyprlock, hypridle, xdg-desktop-portal-hyprland, cliphist
-Suggests: tailscale, tor, fprintd, power-profiles-daemon, accountsservice, pavucontrol
+Suggests: greetd, cage, dolphin, xdg-desktop-portal-kde, tailscale, tor, fprintd, power-profiles-daemon, accountsservice, pavucontrol
 Description: eDEX-DE - sci-fi desktop shell for Hyprland
  A Rust + wgpu shell drawn on Hyprland's layer shell in the style of eDEX-UI:
  terminal, file browser, system dashboard, on-screen keyboard, launcher,

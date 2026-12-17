@@ -227,11 +227,14 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
             + usize::from(g.busy_pct.is_some())
             + usize::from(g.vram_total_bytes.is_some())
             + usize::from(g.clock_mhz.is_some() || g.power_w.is_some());
-        let title = if si.gpus.len() > 1 {
+        let mut title = if si.gpus.len() > 1 {
             format!("GPU {i}")
         } else {
             "GPU".to_string()
         };
+        if g.shell && si.gpus.len() > 1 {
+            title.push_str(" · SHELL");
+        }
         let Some(body) = section(ctx, &mut area, &title, rows as f32 * line) else {
             break;
         };

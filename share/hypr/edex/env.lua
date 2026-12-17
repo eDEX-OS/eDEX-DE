@@ -4,6 +4,8 @@ hl.env("XDG_SESSION_DESKTOP", "edex-de")
 hl.env("XDG_SESSION_TYPE", "wayland")
 hl.env("QT_QPA_PLATFORM", "wayland;xcb")
 hl.env("QT_QPA_PLATFORMTHEME", "qt6ct")
+-- The eDEX GTK theme (written by the shell to ~/.local/share/themes/eDEX); session only.
+hl.env("GTK_THEME", "eDEX")
 hl.env("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
 hl.env("GDK_BACKEND", "wayland,x11,*")
 hl.env("SDL_VIDEODRIVER", "wayland")

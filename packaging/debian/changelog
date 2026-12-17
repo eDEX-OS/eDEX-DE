@@ -1,3 +1,10 @@
+edex-de (3.4.0-1) unstable; urgency=medium
+
+  * Session isolation: own Hyprland config directory, session-only theming.
+  * Idle and lock fixes, GPU choice for hybrid laptops, touchpad settings.
+
+ -- eDEX-OS <edex-de@github.com>  Thu, 17 Dec 2026 12:00:00 +0000
+
 edex-de (3.3.1-1) unstable; urgency=medium
 
   * Greeter launcher with per-GPU retry and text-login fallback.

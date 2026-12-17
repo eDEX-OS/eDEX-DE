@@ -129,16 +129,24 @@ fn tor(app: &App) -> Form {
     } else {
         "not running".into()
     };
-    let mut mode = vec![
-        info(id::TOR_STATUS, "Daemon", status),
-        choice(
+    // Switching modes and restoring them at login needs the eDEX-OS helper (firewall rules,
+    // torrc); without it the panel only shows the daemon's state.
+    let helper = std::path::Path::new("/usr/bin/edex-tor-mode").exists();
+    let mut mode = vec![info(id::TOR_STATUS, "Daemon", status)];
+    if helper {
+        mode.push(choice(
             id::TOR_MODE,
             "Mode",
             &MODES,
             MODES.iter().position(|m| *m == t.mode).unwrap_or(0),
-        ),
-    ];
-    if s.pending_transparent {
+        ));
+    } else {
+        mode.push(note(
+            0,
+            "Tor modes (socks5 / transparent) need the eDEX-OS helper edex-tor-mode, which is not installed.",
+        ));
+    }
+    if helper && s.pending_transparent {
         mode.push(button(id::TOR_CONFIRM, "Transparent mode routes ALL traffic through Tor and blocks anything that cannot be. Confirm?", "ENABLE TRANSPARENT"));
     }
     mode.extend([
@@ -162,12 +170,14 @@ fn tor(app: &App) -> Form {
             "Request a new identity (NEWNYM)",
             "NEW IDENTITY",
         ),
-        toggle(
+    ]);
+    if helper {
+        mode.push(toggle(
             id::TOR_ON_LOGIN,
             "Restore Tor mode at login",
             app.config.privacy.tor_mode_on_login,
-        ),
-    ]);
+        ));
+    }
     Form::default()
         .section("Tor", mode)
         .section("Bridges", vec![
