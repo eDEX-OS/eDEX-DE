@@ -11,6 +11,7 @@ mod icons;
 mod input;
 mod ipc_handler;
 mod overlays;
+mod panels;
 mod preview;
 mod status;
 mod textedit;
@@ -75,6 +76,18 @@ enum Cmd {
         /// PNG file to write.
         #[arg(long)]
         out: PathBuf,
+        /// Classic left panel tabs, e.g. `filesystem,aetheris` (last or `*`-marked is active).
+        #[arg(long)]
+        left_panels: Option<String>,
+        /// Classic right panel tabs, e.g. `system,agents`.
+        #[arg(long)]
+        right_panels: Option<String>,
+        /// System panel sections in order, e.g. `cpu,memory,processes`.
+        #[arg(long)]
+        system_widgets: Option<String>,
+        /// Draw a side panel's "+" menu open: left|right.
+        #[arg(long)]
+        panel_menu: Option<String>,
     },
 }
 
@@ -115,6 +128,10 @@ fn main() {
             size,
             scale,
             out,
+            left_panels,
+            right_panels,
+            system_widgets,
+            panel_menu,
         }) => {
             init_logging();
             let opts = preview::PreviewOptions {
@@ -124,6 +141,10 @@ fn main() {
                 height: size.1,
                 scale,
                 out,
+                left_panels,
+                right_panels,
+                system_widgets,
+                panel_menu,
             };
             match preview::run(&opts) {
                 Ok(()) => {

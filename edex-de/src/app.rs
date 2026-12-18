@@ -946,6 +946,17 @@ impl App {
         }
     }
 
+    /// Give the primary canvas keyboard focus without touching windows or workspaces (typing
+    /// into a classic panel, e.g. the Aetheris composer).
+    pub fn focus_canvas(&mut self, platform: &mut Platform<AppEvent>) {
+        if let Some(canvas) = self.primary().map(|s| s.canvas) {
+            if self.focus_surface != Some(canvas) {
+                platform.grab_keyboard(canvas);
+                self.focus_grab = Some(canvas);
+            }
+        }
+    }
+
     /// Show the terminal in the centre: windows tiled over it are minimized into tabs (click a
     /// tab to bring one back), then the shell takes keyboard focus.
     pub fn bring_terminal_forward(&mut self, platform: &mut Platform<AppEvent>) {
@@ -1480,6 +1491,7 @@ impl App {
                 if platform.surface_role(surface) == Some(SurfaceRole::Canvas) {
                     self.state.shell_focused = false;
                     self.state.keyboard.pressed.clear();
+                    crate::panels::dismiss(self);
                 }
                 self.mark_canvas_dirty();
             }
@@ -1551,6 +1563,8 @@ impl App {
                 if self.state.overlay.is_some() {
                     crate::overlays::paste(self, &text);
                     self.mark_overlay_dirty();
+                } else if self.state.focus == ui::state::PanelFocus::Aetheris {
+                    crate::panels::paste(self, &text);
                 } else {
                     self.terminal.paste(&text);
                 }

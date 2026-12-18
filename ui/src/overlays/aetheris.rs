@@ -2,7 +2,7 @@
 
 use crate::{
     geometry::{with_alpha, Rect},
-    hit::{HitTarget, SidebarItem},
+    hit::{HitTarget, PanelItem, SidebarItem},
     panels::bar::glyph,
     scene::Align,
     state::{AeItem, AetherisStatus, ShellState},
@@ -11,6 +11,7 @@ use crate::{
 
 /// Labels of the context-sharing buttons, in `AeShare(i)` order.
 pub const SHARE: [&str; 4] = ["SCREEN", "REGION", "WINDOW", "CLIPBOARD"];
+const SHARE_SHORT: [&str; 4] = ["SCRN", "AREA", "WIN", "CLIP"];
 
 /// Rough wrapped line count for `text` in `width` (mono-width estimate).
 fn wrapped_lines(text: &str, width: f32, cell: f32) -> usize {
@@ -26,24 +27,192 @@ fn wrapped_lines(text: &str, width: f32, cell: f32) -> usize {
 }
 
 pub fn draw_chat(ctx: &mut Ctx, body: Rect, state: &ShellState) {
+    draw_chat_focused(ctx, body, state, state.ae.editing);
+}
+
+/// "Not paired" notice; true when it was drawn.
+fn unpaired(ctx: &mut Ctx, body: Rect, state: &ShellState) -> bool {
+    if state.ae.paired {
+        return false;
+    }
+    let t = ctx.theme;
+    let line = ctx.line();
+    ctx.scene.text_bold(
+        Rect::new(body.x, body.y, body.w, line * 1.4),
+        (ctx.font() * 1.2).round(),
+        t.border,
+        Align::Left,
+        format!("{} AETHERIS", glyph::AETHERIS),
+    );
+    ctx.scene.paragraph(
+        Rect::new(body.x, body.y + line * 2.0, body.w, line * 4.2),
+        ctx.small(),
+        t.text_secondary,
+        "Not paired. Enter your instance URL and the 8-character code from the web app's Settings → Devices (choose Desktop).",
+    );
+    let bw = (ctx.char_w() * 20.0).min(body.w);
+    ctx.button(
+        Rect::new(body.x, body.y + line * 6.5, bw, line * 1.5),
+        "PAIR THIS DESKTOP",
+        HitTarget::Bar(crate::hit::BarItem::Aetheris),
+        false,
+        true,
+    );
+    true
+}
+
+/// Row height of the agents list.
+pub fn agent_row_h(line: f32) -> f32 {
+    (line * 2.3).round()
+}
+
+/// The Aetheris threads and workers: title, state (a dot while running) and waiting
+/// questions; the open thread is highlighted. Rows are `Panel(Agent(i))` hits.
+pub fn draw_agents(ctx: &mut Ctx, body: Rect, state: &ShellState) {
+    if unpaired(ctx, body, state) {
+        return;
+    }
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    let ae = &state.ae;
+    let running = ae.threads.iter().filter(|th| th.state == "running").count();
+    let waiting: u32 = ae.threads.iter().map(|th| th.pending_questions).sum();
+    let mut summary = format!("{} THREADS  ·  {running} RUNNING", ae.threads.len());
+    if waiting > 0 {
+        summary.push_str(&format!("  ·  {waiting} WAITING"));
+    }
+    ctx.scene.text_bold(
+        Rect::new(body.x, body.y, body.w, line),
+        small,
+        t.border,
+        Align::Left,
+        summary,
+    );
+    ctx.scene.hline(
+        body.x,
+        body.y + line + 1.0,
+        body.w,
+        with_alpha(t.border, 0.35),
+    );
+    let list = Rect::new(body.x, body.y + line + 6.0, body.w, body.h - line - 6.0);
+    if ae.threads.is_empty() {
+        ctx.label_small(
+            Rect::new(list.x + 6.0, list.y, list.w, line),
+            if ae.connected {
+                "no threads yet"
+            } else {
+                "offline: reconnecting…"
+            },
+            t.text_dim,
+        );
+        return;
+    }
+    let row_h = agent_row_h(line);
+    let visible = (list.h / row_h).floor().max(1.0) as usize;
+    let skip = state
+        .agents_scroll
+        .min(ae.threads.len().saturating_sub(visible));
+    for (vi, (i, th)) in ae
+        .threads
+        .iter()
+        .enumerate()
+        .skip(skip)
+        .take(visible)
+        .enumerate()
+    {
+        let r = Rect::new(list.x, list.y + vi as f32 * row_h, list.w, row_h - 4.0);
+        let open = th.id == ae.thread;
+        ctx.scene
+            .fill(r, with_alpha(t.border, if open { 0.16 } else { 0.05 }));
+        if open {
+            ctx.scene.fill(Rect::new(r.x, r.y, 2.0, r.h), t.border);
+        }
+        ctx.hits.push(r, HitTarget::Panel(PanelItem::Agent(i)));
+        let (dot, dot_color) = match th.state.as_str() {
+            "running" => ("●", with_alpha(t.border, 0.55 + 0.45 * ctx.pulse)),
+            "background" => ("◌", t.border),
+            "" => ("○", t.text_dim),
+            _ => ("○", t.text_secondary),
+        };
+        let top = r.y + 3.0;
+        ctx.scene.text_aligned(
+            Rect::new(r.x + 8.0, top, 16.0, line),
+            small,
+            dot_color,
+            Align::Left,
+            dot,
+        );
+        let state_label = if th.state.is_empty() {
+            "idle".to_string()
+        } else {
+            th.state.clone()
+        };
+        let state_w = (state_label.chars().count() as f32 + 1.0) * ctx.metrics.cell_w;
+        ctx.scene.text_bold(
+            Rect::new(r.x + 26.0, top, r.w - 34.0 - state_w, line),
+            small,
+            if open {
+                t.text_primary
+            } else {
+                t.text_secondary
+            },
+            Align::Left,
+            th.title.clone(),
+        );
+        ctx.scene.text_aligned(
+            Rect::new(r.right() - state_w - 8.0, top, state_w, line),
+            small,
+            if th.state == "running" {
+                t.border
+            } else {
+                t.text_dim
+            },
+            Align::Right,
+            state_label.to_ascii_uppercase(),
+        );
+        let detail = if th.pending_questions > 0 {
+            format!(
+                "? {} question{} waiting",
+                th.pending_questions,
+                if th.pending_questions == 1 { "" } else { "s" }
+            )
+        } else {
+            th.id.clone()
+        };
+        ctx.label_small(
+            Rect::new(r.x + 26.0, top + line * 0.95, r.w - 34.0, line),
+            &detail,
+            if th.pending_questions > 0 {
+                t.warning
+            } else {
+                t.text_dim
+            },
+        );
+    }
+    if ae.threads.len() > visible {
+        let track = Rect::new(list.right() - 3.0, list.y, 3.0, visible as f32 * row_h);
+        ctx.scene.fill(track, with_alpha(t.border, 0.15));
+        let n = ae.threads.len() as f32;
+        ctx.scene.fill(
+            Rect::new(
+                track.x,
+                track.y + track.h * skip as f32 / n,
+                3.0,
+                track.h * visible as f32 / n,
+            ),
+            with_alpha(t.border, 0.7),
+        );
+    }
+}
+
+/// The chat with the composer drawn focused when `editing`.
+pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing: bool) {
     let t = ctx.theme;
     let line = ctx.line();
     let ae = &state.ae;
     let small = ctx.small();
-    if !ae.paired {
-        ctx.scene.text_bold(
-            Rect::new(body.x, body.y, body.w, line * 1.4),
-            (ctx.font() * 1.2).round(),
-            t.border,
-            Align::Left,
-            format!("{} AETHERIS", glyph::AETHERIS),
-        );
-        ctx.scene.paragraph(
-            Rect::new(body.x, body.y + line * 2.0, body.w, line * 6.0),
-            small,
-            t.text_secondary,
-            "Not paired. Open Settings → Aetheris, enter your instance URL and the 8-character code from the web app's Settings → Devices (choose Desktop).",
-        );
+    if unpaired(ctx, body, state) {
         return;
     }
     // Thread chips.
@@ -99,7 +268,13 @@ pub fn draw_chat(ctx: &mut Ctx, body: Rect, state: &ShellState) {
         };
     let n_btn = SHARE.len() + 2;
     let bw = (body.w - 4.0 * (n_btn as f32 - 1.0)) / n_btn as f32;
-    for (i, label) in SHARE.iter().enumerate() {
+    // Narrow panels (the classic side panels) get the short labels.
+    let labels = if bw < 9.5 * crate::widgets::char_w(ctx.metrics) {
+        SHARE_SHORT
+    } else {
+        SHARE
+    };
+    for (i, label) in labels.iter().enumerate() {
         ctx.chip(
             Rect::new(body.x + i as f32 * (bw + 4.0), btn_y, bw, btn_h),
             label,
@@ -136,7 +311,7 @@ pub fn draw_chat(ctx: &mut Ctx, body: Rect, state: &ShellState) {
         Rect::new(body.x, input_y, body.w, input_h),
         &ae.input,
         "message Aetheris…  (Enter sends)",
-        ae.editing,
+        editing,
         false,
         ae.caret.min(ae.input.chars().count()),
         sel,

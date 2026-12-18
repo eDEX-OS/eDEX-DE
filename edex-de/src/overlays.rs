@@ -408,7 +408,7 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
     }
 }
 
-fn toggle_dnd(app: &mut App, platform: &mut Platform<AppEvent>) {
+pub fn toggle_dnd(app: &mut App, platform: &mut Platform<AppEvent>) {
     app.store.dnd = !app.store.dnd;
     app.config.notifications.dnd = app.store.dnd;
     app.commit_config(platform, false);
@@ -416,7 +416,7 @@ fn toggle_dnd(app: &mut App, platform: &mut Platform<AppEvent>) {
     crate::status::sync_toasts(app);
 }
 
-fn clear_notifications(app: &mut App, platform: &mut Platform<AppEvent>) {
+pub fn clear_notifications(app: &mut App, platform: &mut Platform<AppEvent>) {
     for id in app.store.dismiss_all() {
         if let Some(s) = &app.notif_server {
             s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
@@ -488,12 +488,18 @@ pub fn click(
         }
         OverlayKind::LeftSidebar | OverlayKind::RightSidebar | OverlayKind::Terminal => {
             match target {
+                HitTarget::Bar(item) => {
+                    app.close_overlay(platform);
+                    crate::desktop::bar_click(app, platform, item, btn);
+                    return;
+                }
                 HitTarget::Sidebar(item) => {
                     let w = app
                         .active_output_index()
                         .map(|i| app.outputs[i].size.0 as f32)
                         .unwrap_or(1920.0);
-                    crate::desktop::sidebar_click(app, platform, item, x, w)
+                    let track = crate::desktop::sidebar_slider_track(app, w);
+                    crate::desktop::sidebar_click(app, platform, item, x, Some(track))
                 }
                 HitTarget::OverlayItem(HIT_CLEAR_ALL) => clear_notifications(app, platform),
                 HitTarget::OverlayItem(HIT_TOGGLE_DND) => toggle_dnd(app, platform),

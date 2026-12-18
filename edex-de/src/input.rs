@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use platform::{button, Cursor, KeyInput, Platform, SurfaceId, SurfaceRole};
 use ui::{
-    hit::{HitTarget, ResizeHandle, StatusItem},
+    hit::{HitTarget, PanelItem, ResizeHandle, StatusItem},
     keyboard::{action_for_keysym, find_key, KeyAction, ROWS},
+    overlays::notifications::{HIT_CLEAR_ALL, HIT_TOGGLE_DND},
     panels::terminal_view,
     state::{OverlayKind, PanelFocus},
 };
@@ -56,6 +57,15 @@ pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInpu
         app.mark_canvas_dirty();
         return;
     }
+    // Escape closes a classic panel's "+" menu or System section editor first.
+    if key.keysym == ks::KEY_Escape && crate::panels::dismiss(app) {
+        return;
+    }
+    // The Aetheris composer in a classic panel tab has the keyboard (Escape leaves it).
+    if app.state.focus == PanelFocus::Aetheris {
+        crate::panels::composer_key(app, platform, key);
+        return;
+    }
     let m = key.modifiers;
     // Global shell shortcuts.
     if m.ctrl && m.shift {
@@ -85,7 +95,7 @@ pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInpu
             ks::KEY_F | ks::KEY_f => {
                 app.state.focus = match app.state.focus {
                     PanelFocus::Terminal => PanelFocus::Filesystem,
-                    PanelFocus::Filesystem => PanelFocus::Terminal,
+                    PanelFocus::Filesystem | PanelFocus::Aetheris => PanelFocus::Terminal,
                 };
                 app.mark_canvas_dirty();
                 return;
@@ -134,6 +144,7 @@ pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInpu
     }
     match app.state.focus {
         PanelFocus::Filesystem => filesystem_key(app, key),
+        PanelFocus::Aetheris => crate::panels::composer_key(app, platform, key),
         PanelFocus::Terminal => {
             if app.terminal.active_exited()
                 && matches!(key.keysym, ks::KEY_Return | ks::KEY_KP_Enter)
@@ -324,6 +335,8 @@ fn onscreen_key(app: &mut App, platform: &mut Platform<AppEvent>, row: usize, co
         app.mark_overlay_dirty();
     } else if app.state.focus == PanelFocus::Filesystem {
         filesystem_key(app, &input);
+    } else if app.state.focus == PanelFocus::Aetheris {
+        crate::panels::composer_key(app, platform, &input);
     } else {
         app.terminal.key_press(keysym, input.text.as_deref(), mods);
     }
@@ -519,6 +532,25 @@ fn canvas_click(
     if app.state.overlay.is_some() {
         app.close_overlay(platform);
     }
+    // A click outside the open "+" menu or System section editor only closes it.
+    let on_menu = matches!(
+        target,
+        HitTarget::Panel(PanelItem::MenuItem(_) | PanelItem::Add(_))
+    );
+    let on_edit = matches!(
+        target,
+        HitTarget::Panel(
+            PanelItem::SystemHeader(_)
+                | PanelItem::SystemUp(_)
+                | PanelItem::SystemDown(_)
+                | PanelItem::SystemRemove(_)
+        )
+    );
+    if (app.state.panel_menu.is_some() && !on_menu) || (app.state.system_edit.is_some() && !on_edit)
+    {
+        crate::panels::dismiss(app);
+        return;
+    }
     let now = Instant::now();
     let click_count = match app.last_click {
         Some((t, lx, ly, n))
@@ -654,9 +686,22 @@ fn canvas_click(
         HitTarget::Status(item) => status_click(app, platform, item, btn),
         HitTarget::Bar(item) => crate::desktop::bar_click(app, platform, item, btn),
         HitTarget::Tray(i) => crate::desktop::tray_click(app, platform, i, btn, x as i32, y as i32),
+        HitTarget::Panel(item) => crate::panels::click(app, platform, item, btn),
+        // Sidebar widgets and the notification list inside classic panel tabs.
+        HitTarget::Sidebar(_) if btn == button::LEFT => {
+            crate::panels::sidebar_click(app, platform, surface, target, x)
+        }
+        HitTarget::OverlayItem(HIT_CLEAR_ALL) => {
+            crate::overlays::clear_notifications(app, platform)
+        }
+        HitTarget::OverlayItem(HIT_TOGGLE_DND) => crate::overlays::toggle_dnd(app, platform),
+        HitTarget::OverlayItem(id) => {
+            if let Some(i) = app.state.notifications.rows.iter().position(|r| r.id == id) {
+                app.state.notifications.selected = i;
+            }
+        }
         HitTarget::Sidebar(_) | HitTarget::Dock(_) | HitTarget::Approve(_) => {}
         HitTarget::None
-        | HitTarget::OverlayItem(_)
         | HitTarget::OverlayClose
         | HitTarget::OverlayPanel
         | HitTarget::Toast(_)
@@ -751,6 +796,26 @@ pub fn pointer_axis(
             app.mark_overlay_dirty();
         }
         Some(SurfaceRole::Canvas) => {
+            // Chat, agents and notification tabs of the classic side panels scroll.
+            let side = app
+                .outputs
+                .iter()
+                .find(|o| o.canvas == surface)
+                .and_then(|o| o.layout.as_ref())
+                .and_then(|l| {
+                    if l.filesystem.contains(x as f32, y as f32) {
+                        Some(true)
+                    } else if l.sysinfo.contains(x as f32, y as f32) {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                });
+            if let Some(left) = side {
+                if crate::panels::scroll(app, left, lines) {
+                    return;
+                }
+            }
             match target {
                 HitTarget::TerminalArea => {
                     if let Some((col, row)) = terminal_cell(app, surface, x, y) {

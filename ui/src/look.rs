@@ -50,6 +50,14 @@ pub struct Look {
     pub anim_speed: f32,
     /// Preset display name (bar tooltip, settings).
     pub preset_name: String,
+    /// Classic mode: tabs of the left and right side panels (the first is permanent) and the
+    /// active tab of each.
+    pub left_panels: Vec<String>,
+    pub right_panels: Vec<String>,
+    pub left_active: usize,
+    pub right_active: usize,
+    /// Classic mode: System panel sections, top to bottom.
+    pub system_widgets: Vec<String>,
 }
 
 impl Default for Look {
@@ -80,6 +88,20 @@ impl Default for Look {
             animations: true,
             anim_speed: 1.0,
             preset_name: "Hybrid".into(),
+            left_panels: v(&["filesystem"]),
+            right_panels: v(&["system"]),
+            left_active: 0,
+            right_active: 0,
+            system_widgets: v(&[
+                "host",
+                "cpu",
+                "memory",
+                "gpu",
+                "temperatures",
+                "network",
+                "storage",
+                "processes",
+            ]),
         }
     }
 }
@@ -87,6 +109,24 @@ impl Default for Look {
 impl Look {
     pub fn is_desktop(&self) -> bool {
         self.mode == LayoutMode::Desktop
+    }
+
+    /// Tabs of a classic side panel (`left` or right) and the active index (clamped).
+    pub fn side_panels(&self, left: bool) -> (&[String], usize) {
+        let (list, active) = if left {
+            (&self.left_panels, self.left_active)
+        } else {
+            (&self.right_panels, self.right_active)
+        };
+        (list, active.min(list.len().saturating_sub(1)))
+    }
+
+    /// The panel id shown on a classic side (`filesystem` / `system` when the list is empty).
+    pub fn active_panel(&self, left: bool) -> &str {
+        let (list, active) = self.side_panels(left);
+        list.get(active)
+            .map(String::as_str)
+            .unwrap_or(if left { "filesystem" } else { "system" })
     }
 
     /// Bar height for a UI line height.

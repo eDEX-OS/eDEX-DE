@@ -86,11 +86,10 @@ pub fn render_canvas_for(
         // With the side panels given to applications they are entirely under windows; skip them
         // (text is composited above all fills, so it would show through the strip).
         if !state.wide_tab_strip {
-            panels::filesystem_view::draw(&mut ctx, layout.filesystem, state);
-        }
-        if !state.wide_tab_strip {
+            use crate::hit::PanelSide;
+            panels::side::draw(&mut ctx, layout.filesystem, state, PanelSide::Left);
             panels::terminal_view::draw(&mut ctx, layout.terminal, state);
-            panels::sysinfo::draw(&mut ctx, layout.sysinfo, state);
+            panels::side::draw(&mut ctx, layout.sysinfo, state, PanelSide::Right);
         }
         panels::keyboard_view::draw(&mut ctx, layout.keyboard, layout.key_h, state);
         // The tab strip itself is drawn on its own Top-layer surface (`render_strip`).

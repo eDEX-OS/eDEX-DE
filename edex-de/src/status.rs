@@ -121,6 +121,8 @@ pub fn sync_toasts(app: &mut App) {
         .collect();
     app.state.status.unread_notifications = app.store.unread;
     app.state.status.dnd = app.store.dnd;
+    // The history list is also shown by a classic panel tab: keep it current.
+    crate::overlays::refresh_notifications(app);
     app.mark_canvas_dirty();
     app.mark_toast_dirty();
 }

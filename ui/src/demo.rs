@@ -10,9 +10,9 @@ use crate::{
     layout::Metrics,
     look::Look,
     state::{
-        AetherisStatus, DiskDisplay, DockItemView, GpuDisplay, LauncherResult, LauncherState,
-        MediaView, NotificationRow, NotificationsView, ProcDisplay, ShellState, StatusInfo,
-        SysInfo, TabbedForms, TerminalView, TrayView, WorkspaceInfo,
+        AeItem, AeThreadView, AetherisStatus, AetherisView, DiskDisplay, DockItemView, GpuDisplay,
+        LauncherResult, LauncherState, MediaView, NotificationRow, NotificationsView, ProcDisplay,
+        ShellState, StatusInfo, SysInfo, TabbedForms, TerminalView, TrayView, WorkspaceInfo,
     },
     terminal_model::{Cell, CellStyle, Cursor, CursorShape, TabInfo, TerminalFrame, TerminalLine},
     theme::Theme,
@@ -98,10 +98,64 @@ pub fn state(look: Look, theme: Theme, metrics: Metrics) -> ShellState {
         })
         .collect();
     s.dock_shown = true;
+    s.ae = aetheris();
     s.launcher = launcher();
     s.settings = settings();
     s.look = look;
     s
+}
+
+fn aetheris() -> AetherisView {
+    let thread = |id: &str, title: &str, state: &str, q: u32| AeThreadView {
+        id: id.into(),
+        title: title.into(),
+        state: state.into(),
+        pending_questions: q,
+    };
+    let msg = |role: &str, source: &str, text: &str| AeItem::Message {
+        role: role.into(),
+        source: source.into(),
+        text: text.into(),
+        attachments: Vec::new(),
+    };
+    AetherisView {
+        paired: true,
+        connected: true,
+        instance: "https://aetheris.example".into(),
+        threads: vec![
+            thread("main", "Main", "", 0),
+            thread("project:edex", "eDEX-DE", "running", 0),
+            thread("project:site", "Website", "running", 1),
+            thread("project:notes", "Notes", "background", 0),
+            thread("project:mail", "Mail triage", "idle", 0),
+        ],
+        thread: "main".into(),
+        items: vec![
+            msg(
+                "user",
+                "desktop",
+                "What's still open for the 4.0.1 release?",
+            ),
+            AeItem::Turn {
+                summary: "Thought for 6s · read 3 files".into(),
+                details: Vec::new(),
+                expanded: false,
+            },
+            msg(
+                "assistant",
+                "aetheris",
+                "Two things: the classic side panels (a worker is on it) and the laptop test. \
+                 I'll ping you when the panel branch is ready to try.",
+            ),
+            msg(
+                "assistant",
+                "worker",
+                "eDEX-DE: panels render; running the test suite now.",
+            ),
+        ],
+        status_line: "connected · 2 workers running".into(),
+        ..Default::default()
+    }
 }
 
 fn dock_name(id: &str) -> String {

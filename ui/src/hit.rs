@@ -70,6 +70,40 @@ pub enum SidebarItem {
     AeScrollDown,
 }
 
+/// Which classic side panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelSide {
+    Left,
+    Right,
+}
+
+impl PanelSide {
+    pub fn is_left(self) -> bool {
+        self == PanelSide::Left
+    }
+}
+
+/// Controls of the classic side panels' tab rows, menus and panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelItem {
+    /// Switch to tab `i`.
+    Tab(PanelSide, usize),
+    /// Remove tab `i` (never the permanent first tab).
+    TabClose(PanelSide, usize),
+    /// The "+" at the end of the tab row: opens the add menu.
+    Add(PanelSide),
+    /// Entry `i` of the open add menu.
+    MenuItem(usize),
+    /// A row of the agents list (index into `ae.threads`).
+    Agent(usize),
+    /// A System panel section header (index into `look.system_widgets`); right click edits it.
+    SystemHeader(usize),
+    /// Move System widget `i` up / down, or hide it.
+    SystemUp(usize),
+    SystemDown(usize),
+    SystemRemove(usize),
+}
+
 /// What a pointer position resolves to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HitTarget {
@@ -103,6 +137,8 @@ pub enum HitTarget {
     Approve(u8),
     Dock(usize),
     Sidebar(SidebarItem),
+    /// Classic side panel tabs, menus and panel rows.
+    Panel(PanelItem),
     Clock,
     /// Overlay widgets (launcher items, settings controls, ...).
     OverlayItem(u32),
