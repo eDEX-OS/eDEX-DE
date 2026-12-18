@@ -22,4 +22,4 @@ hl.animation({ leaf = "windowsOut", enabled = true, speed = 3, bezier = "edexOut
 hl.animation({ leaf = "workspaces", enabled = true, speed = 3, bezier = "edexOut", style = "fade" })
 hl.animation({ leaf = "fade", enabled = true, speed = 3, bezier = "edexOut" })
 hl.animation({ leaf = "border", enabled = true, speed = 6, bezier = "edexOut" })
-hl.layer_rule({ name = "edex-shell-blur", match = { namespace = "^edex-de:(bar|sidebar|dock|dropdown|overlay)$" }, blur = true, ignore_alpha = 0.2 })
+hl.layer_rule({ name = "edex-shell-blur", match = { namespace = "^edex-de:(strip|dock|overlay)$" }, blur = true, ignore_alpha = 0.2 })
