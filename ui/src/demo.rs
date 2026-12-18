@@ -453,6 +453,7 @@ fn launcher() -> LauncherState {
         subtitle: Some(subtitle.into()),
         badge: "APP".into(),
         detail: Some(detail.into()),
+        icon: None,
     };
     LauncherState {
         query: "b".into(),
@@ -468,6 +469,7 @@ fn launcher() -> LauncherState {
                 subtitle: None,
                 badge: "CALC".into(),
                 detail: None,
+                icon: None,
             },
         ],
         selected: 0,

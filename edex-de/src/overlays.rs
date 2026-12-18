@@ -75,15 +75,38 @@ pub fn refresh_launcher(app: &mut App) {
     let items = app
         .providers
         .query(&app.state.launcher.query, &app.apps, &app.launch_history);
-    app.state.launcher.results = items
-        .iter()
-        .map(|i| LauncherResult {
+    let mut results = Vec::with_capacity(items.len());
+    for i in &items {
+        // Apps get their icon (loaded once per name on the icon worker).
+        let icon = match &i.action {
+            launcher::providers::Action::LaunchApp(id) => app
+                .apps
+                .iter()
+                .find(|a| &a.id == id)
+                .and_then(|a| a.icon.clone())
+                .map(|name| {
+                    let key = format!("icon:{name}");
+                    app.icons.request(
+                        &key,
+                        crate::icons::IconSource::Named {
+                            name,
+                            extra_dirs: Vec::new(),
+                        },
+                        64,
+                    );
+                    key
+                }),
+            _ => None,
+        };
+        results.push(LauncherResult {
             title: i.title.clone(),
             subtitle: i.subtitle.clone(),
             badge: i.kind.badge().to_string(),
             detail: i.detail.clone(),
-        })
-        .collect();
+            icon,
+        });
+    }
+    app.state.launcher.results = results;
     app.state.launcher.hint = launcher::providers::hint(&app.state.launcher.query);
     app.launcher_items = items;
     let l = &mut app.state.launcher;

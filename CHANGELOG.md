@@ -6,6 +6,8 @@
   position instead of jumping three lines, and scrolling stops at the end of the page (before,
   it could run past the last row into empty space and needed as many turns back).
 * Rows that are half scrolled out are no longer drawn over the window frame and title.
+* **Launcher app icons**: applications show their icon from the icon theme (a lettered tile
+  while it loads or when there is none), so results are faster to scan.
 
 ## 4.4.0 — 2026-12-18
 

@@ -127,6 +127,40 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
             right -= detail.chars().count() as f32 * s * 0.62 + 10.0;
         }
 
+        // App icon on the left; the text moves over when there is one.
+        let icon = res.icon.as_ref().and_then(|k| state.icons.get(k));
+        let tx = if let Some(img) = icon {
+            let d = (row_h - 10.0).min(32.0);
+            ctx.scene.image(
+                Rect::new(r.x + 8.0, r.y + (row_h - d) / 2.0, d, d),
+                img,
+                crate::scene::ImageOptions::icon(),
+            );
+            r.x + d + 18.0
+        } else if res.badge == "APP" {
+            // No icon (yet): a lettered tile keeps the column aligned.
+            let d = (row_h - 10.0).min(32.0);
+            let tile = Rect::new(r.x + 8.0, r.y + (row_h - d) / 2.0, d, d);
+            ctx.scene
+                .fill_rounded(tile, with_alpha(t.border, 0.18), 6.0);
+            let initial = res
+                .title
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string();
+            ctx.scene.text_aligned(
+                Rect::new(tile.x, tile.y + (d - line) / 2.0, d, line),
+                ctx.font(),
+                t.border,
+                Align::Center,
+                initial,
+            );
+            r.x + d + 18.0
+        } else {
+            r.x + 10.0
+        };
         let title_color = if res.badge.is_empty() {
             t.text_dim
         } else if selected {
@@ -135,13 +169,13 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
             t.text_secondary
         };
         ctx.label(
-            Rect::new(r.x + 10.0, r.y + 2.0, (right - r.x - 16.0).max(40.0), line),
+            Rect::new(tx, r.y + 2.0, (right - tx - 6.0).max(40.0), line),
             &res.title,
             title_color,
         );
         if let Some(sub) = &res.subtitle {
             ctx.scene.text(
-                Rect::new(r.x + 10.0, r.y + line - 2.0, r.w - 20.0, line),
+                Rect::new(tx, r.y + line - 2.0, r.right() - tx - 10.0, line),
                 s,
                 t.text_dim,
                 sub.clone(),
@@ -193,6 +227,7 @@ mod tests {
             subtitle: Some("subtitle".into()),
             badge: badge.into(),
             detail: (badge == "APP").then(|| "UTILITY".into()),
+            icon: None,
         }
     }
 

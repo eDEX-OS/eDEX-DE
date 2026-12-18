@@ -381,6 +381,8 @@ pub struct LauncherResult {
     pub badge: String,
     /// Extra right-aligned text left of the badge (an app's category).
     pub detail: Option<String>,
+    /// Key into `ShellState::icons` (an app's icon), when there is one.
+    pub icon: Option<String>,
 }
 
 impl LauncherState {
