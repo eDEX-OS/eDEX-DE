@@ -14,6 +14,7 @@ members = [
     "hypr",
     "ipc",
     "system",
+    "desktop-bus",
 ]
 resolver = "2"
 
@@ -54,6 +55,7 @@ unicode-width = "0.2"
 sysinfo = "0.39"
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 async-io = "2"
+async-channel = "2"
 futures-util = "0.3"
 rustix = { version = "1", features = ["process", "fs", "pipe"] }
 greetd_ipc = { version = "0.10", features = ["sync-codec"] }

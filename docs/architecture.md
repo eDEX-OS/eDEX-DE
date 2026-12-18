@@ -50,5 +50,43 @@ sized from the primary output's terminal rect using measured cell metrics.
 * `system` — `CommandRunner` abstraction with real/fake runners; audio, brightness, network, bluetooth,
   power (upower/logind over zbus), users, services, display, input, privacy (tor control port, tailscale),
   fprintd (zbus), about. `SystemBackend` runs requests on a worker thread.
+* `desktop-bus` — session-bus data backends for the bar (no drawing): MPRIS players
+  (`org.mpris.MediaPlayer2.*`, discovered via `NameOwnerChanged`, updated from `PropertiesChanged` /
+  `Seeked`) and the StatusNotifierItem tray. It serves `org.kde.StatusNotifierWatcher` when the name
+  is free, otherwise registers `org.kde.StatusNotifierHost-<pid>` with the existing watcher (e.g.
+  Plasma) and takes the name over if that watcher exits; menus come from `com.canonical.dbusmenu`.
+  `DesktopBus::start(sink)` runs one worker thread with an async zbus connection; signals are moved
+  into an unbounded channel by forwarder tasks and handled in order; changes are coalesced into
+  `BusEvent::{MediaChanged, TrayChanged, MenuChanged}` snapshots.
 * `edex-de` — the application: event routing, rendering, input, overlays, forms, IPC handler.
 * `edex-greeter` — greetd client, users/sessions, fullscreen login UI.
+
+## Integrating `desktop-bus`
+
+Not wired into the shell yet. To hook it up:
+
+1. `edex-de/Cargo.toml`: `desktop-bus = { path = "../desktop-bus" }`.
+2. `events.rs`: add `AppEvent::Bus(desktop_bus::BusEvent)`.
+3. `App::new`: start it like the notification server, forwarding into the calloop channel, and keep
+   the handle on `App` (dropping it releases the watcher/host names):
+
+   ```rust
+   let btx = tx.clone();
+   let bus_sink: desktop_bus::EventSink = Arc::new(move |e| {
+       if let Ok(t) = btx.lock() {
+           let _ = t.send(AppEvent::Bus(e));
+       }
+   });
+   let desktop_bus = desktop_bus::DesktopBus::start(bus_sink)
+       .map_err(|e| warn!("media/tray backend not started: {e:#}"))
+       .ok();
+   ```
+4. `App::handle_event`: store the latest `MprisState` / `TrayState` / open menu and mark the canvas
+   dirty. While a player is `Playing`, redraw the progress from `MediaPlayer::position_now()` on the
+   animation tick; there are no position signals during normal playback.
+5. Input: `bus.play_pause(None)` etc. address the active player; tray clicks call
+   `bus.activate(&item.service, x, y)` (or `open_menu` when `item.item_is_menu`), right click
+   `open_menu` when `item.menu.is_some()` else `context_menu`, then `menu_clicked(service, id)` and
+   `close_menu(service)`. Send `TrayCommand::MenuAboutToShow(id)` before showing a submenu.
+6. Icons: prefer `icon` (RGBA8) when present, else look up `icon_name` in the icon theme, also
+   searching `icon_theme_path`; use `attention_icon*` when `status == NeedsAttention`.
