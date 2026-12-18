@@ -130,6 +130,8 @@ impl Form {
 pub struct FormState {
     pub focused: Option<u32>,
     pub scroll: f32,
+    /// Where a smooth wheel scroll is heading (the app eases `scroll` towards it).
+    pub scroll_target: Option<f32>,
     /// Control currently being edited as text.
     pub editing: Option<u32>,
     /// Caret and selection anchor (char indices) in the edited text.

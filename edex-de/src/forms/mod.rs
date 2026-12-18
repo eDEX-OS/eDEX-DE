@@ -48,6 +48,63 @@ pub fn forms(app: &App, which: Which) -> &TabbedForms {
     }
 }
 
+/// Furthest the form can scroll: content height minus the visible area (from the last frame).
+pub fn max_scroll(app: &App, which: Which) -> f32 {
+    let Some(area) = app
+        .hits
+        .values()
+        .find_map(|h| h.rect_of(HitTarget::FormArea))
+    else {
+        return f32::MAX;
+    };
+    let line = app.state.metrics.line;
+    let label_w = (area.w * 0.42).round();
+    let value_w = area.w - label_w - 16.0;
+    let total = ui::overlays::form_view::form_height(
+        forms(app, which),
+        line,
+        value_w,
+        app.state.metrics.cell_w,
+    );
+    (total - area.h + line).max(0.0)
+}
+
+/// Mouse wheel: glide towards the new position (eased by [`step_scroll`]).
+pub fn wheel(app: &mut App, which: Which, lines: i32) {
+    let max = max_scroll(app, which);
+    let step = app.state.metrics.line * 3.0;
+    let fs = &mut forms_mut(app, which).form_state;
+    let from = fs.scroll_target.unwrap_or(fs.scroll);
+    let to = (from + lines as f32 * step).clamp(0.0, max);
+    if app.state.animations {
+        let fs = &mut forms_mut(app, which).form_state;
+        fs.scroll_target = Some(to);
+    } else {
+        let fs = &mut forms_mut(app, which).form_state;
+        fs.scroll = to;
+        fs.scroll_target = None;
+    }
+}
+
+/// One frame of eased scrolling; true while still moving.
+pub fn step_scroll(app: &mut App) -> bool {
+    let mut moving = false;
+    for which in [Which::Settings, Which::Privacy] {
+        let fs = &mut forms_mut(app, which).form_state;
+        if let Some(t) = fs.scroll_target {
+            let d = t - fs.scroll;
+            if d.abs() < 0.75 {
+                fs.scroll = t;
+                fs.scroll_target = None;
+            } else {
+                fs.scroll += d * 0.32;
+                moving = true;
+            }
+        }
+    }
+    moving
+}
+
 fn rebuild(app: &mut App, which: Which) {
     match which {
         Which::Settings => settings::rebuild(app),

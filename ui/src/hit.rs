@@ -110,6 +110,9 @@ pub enum PanelItem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HitTarget {
     None,
+    /// The scrolling content area of a form (Settings, Privacy, popovers): not clickable, it
+    /// tells input handling how tall the visible part is.
+    FormArea,
     TerminalArea,
     TerminalTab(usize),
     TerminalTabClose(usize),

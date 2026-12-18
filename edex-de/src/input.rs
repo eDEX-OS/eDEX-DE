@@ -401,6 +401,7 @@ fn hoverable(t: HitTarget) -> bool {
         t,
         HitTarget::None
             | HitTarget::OverlayClose
+            | HitTarget::FormArea
             | HitTarget::OverlayPanel
             | HitTarget::TerminalArea
             | HitTarget::FilesystemArea
@@ -803,6 +804,7 @@ fn canvas_click(
         HitTarget::Sidebar(_) | HitTarget::Dock(_) | HitTarget::Approve(_) => {}
         HitTarget::None
         | HitTarget::OverlayClose
+        | HitTarget::FormArea
         | HitTarget::OverlayPanel
         | HitTarget::Toast(_)
         | HitTarget::ToastAction(_) => {}

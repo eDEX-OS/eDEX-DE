@@ -464,7 +464,7 @@ pub fn click(
             app.close_overlay(platform);
             return;
         }
-        HitTarget::OverlayPanel => return,
+        HitTarget::OverlayPanel | HitTarget::FormArea => return,
         _ => {}
     }
     match kind {
@@ -597,19 +597,11 @@ pub fn scroll(app: &mut App, lines: i32) {
                 as usize;
         }
         Some(OverlayKind::Settings) => {
-            let fs = &mut app.state.settings.form_state;
-            fs.scroll = (fs.scroll + lines as f32 * app.state.metrics.line * 3.0).max(0.0);
+            crate::forms::wheel(app, crate::forms::Which::Settings, lines)
         }
-        Some(OverlayKind::Privacy) => {
-            let fs = &mut app.state.privacy.form_state;
-            fs.scroll = (fs.scroll + lines as f32 * app.state.metrics.line * 3.0).max(0.0);
-        }
+        Some(OverlayKind::Privacy) => crate::forms::wheel(app, crate::forms::Which::Privacy, lines),
         Some(OverlayKind::Popover) => match crate::popover::which(app) {
-            Some(w) => {
-                let line = app.state.metrics.line;
-                let fs = &mut crate::forms::forms_mut(app, w).form_state;
-                fs.scroll = (fs.scroll + lines as f32 * line * 3.0).max(0.0);
-            }
+            Some(w) => crate::forms::wheel(app, w, lines),
             None => app.state.calendar_offset += lines.signum(),
         },
         Some(OverlayKind::Terminal) => {

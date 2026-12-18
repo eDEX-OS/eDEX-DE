@@ -86,6 +86,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sat Dec 19 2026 eDEX-OS <edex-de@github.com> - 4.5.0-1
+- Smooth, bounded form scrolling
+
 * Sat Dec 19 2026 eDEX-OS <edex-de@github.com> - 4.4.0-1
 - Hover feedback, album art, status bar readout
 

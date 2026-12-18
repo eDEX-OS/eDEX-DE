@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.5.0 — 2026-12-19
+
+* **Smooth scrolling** in Settings, Privacy and bar popovers: the wheel glides to the new
+  position instead of jumping three lines, and scrolling stops at the end of the page (before,
+  it could run past the last row into empty space and needed as many turns back).
+* Rows that are half scrolled out are no longer drawn over the window frame and title.
+
 ## 4.4.0 — 2026-12-18
 
 * **Hover feedback everywhere.** Buttons, chips, list rows, tabs, bar items and tray icons get a

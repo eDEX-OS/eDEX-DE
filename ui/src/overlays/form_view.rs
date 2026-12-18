@@ -104,6 +104,7 @@ pub fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
     let line = ctx.line();
     let row_h = line * 1.9;
     let fs = &forms.form_state;
+    ctx.hits.push(area, HitTarget::FormArea);
     let mut y = area.y - fs.scroll;
     let label_w = (area.w * 0.42).round();
     let value_x = area.x + label_w + 12.0;
@@ -111,7 +112,7 @@ pub fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
 
     for section in &forms.form.sections {
         if !section.title.is_empty() {
-            if y + line > area.y && y < area.bottom() {
+            if y >= area.y - 1.0 && y + line * 1.2 <= area.bottom() + 1.0 {
                 ctx.heading(Rect::new(area.x, y, area.w, line * 1.2), &section.title);
                 ctx.scene
                     .hline(area.x, y + line * 1.2, area.w, with_alpha(t.border, 0.35));
@@ -121,7 +122,11 @@ pub fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
         for control in &section.controls {
             let height = control_height(control, line, row_h, value_w, ctx.metrics.cell_w);
             let r = Rect::new(area.x, y, area.w, height);
-            if r.bottom() > area.y && r.y < area.bottom() {
+            // Only rows that fit entirely: a half-scrolled row would spill over the window frame.
+            let list = matches!(control.kind, ControlKind::List { .. });
+            if (list && r.bottom() > area.y && r.y < area.bottom())
+                || (r.y >= area.y - 1.0 && r.bottom() <= area.bottom() + 1.0)
+            {
                 let focused = fs.focused == Some(control.id);
                 if focused {
                     // Tall controls (long lists) extend past the visible area: only tint the
