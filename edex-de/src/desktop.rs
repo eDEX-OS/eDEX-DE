@@ -63,11 +63,10 @@ pub fn effective(app: &App) -> Preset {
     }
 }
 
-/// Fill `state.look` and the layout config from the effective preset.
-pub fn apply_look(app: &mut App) {
-    let p = effective(app);
+/// The shell look for a preset (pure; the preset name is the preset's own).
+pub fn look_from_preset(p: &Preset) -> Look {
     let l = &p.layout;
-    let look = Look {
+    Look {
         mode: if p.is_desktop() {
             LayoutMode::Desktop
         } else {
@@ -97,20 +96,30 @@ pub fn apply_look(app: &mut App) {
         shadows: p.surfaces.shadows,
         animations: p.animations.enabled,
         anim_speed: p.animations.speed,
-        preset_name: if app.desktop.saving {
-            format!("{} · battery saver", p.name)
-        } else {
-            p.name.clone()
-        },
-    };
-    let line = app.state.metrics.line;
-    app.state.layout_cfg.desktop_bar = if look.is_desktop() {
+        preset_name: p.name.clone(),
+    }
+}
+
+/// Set the look-dependent parts of the layout config (desktop bar height and edge, dock
+/// reserve) for a UI line height.
+pub fn apply_look_layout(look: &Look, line: f32, cfg: &mut ui::LayoutConfig) {
+    cfg.desktop_bar = if look.is_desktop() {
         look.bar_h(line)
     } else {
         0.0
     };
-    app.state.layout_cfg.bar_bottom = look.bar_bottom;
-    app.state.layout_cfg.dock_reserve = 0.0;
+    cfg.bar_bottom = look.bar_bottom;
+    cfg.dock_reserve = 0.0;
+}
+
+/// Fill `state.look` and the layout config from the effective preset.
+pub fn apply_look(app: &mut App) {
+    let p = effective(app);
+    let mut look = look_from_preset(&p);
+    if app.desktop.saving {
+        look.preset_name = format!("{} · battery saver", p.name);
+    }
+    apply_look_layout(&look, app.state.metrics.line, &mut app.state.layout_cfg);
     if !look.left_sidebar.is_empty() {
         app.state.left_tab = app.state.left_tab.min(look.left_sidebar.len() - 1);
     }

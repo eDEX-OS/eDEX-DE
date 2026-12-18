@@ -1,0 +1,232 @@
+//! `edex-de render-preview`: render a look preset with demo data offscreen to a PNG (website
+//! screenshots, preset thumbnails, CI artifacts). Needs a GPU or a software Vulkan/GL driver,
+//! but no Wayland display.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{bail, Context, Result};
+use renderer::{GpuContext, Layer, OffscreenRenderer};
+use settings::preset::{Preset, PresetStore};
+use ui::{
+    shell::{dock_size, render_canvas, render_dock, render_overlay, render_strip},
+    state::{OverlayKind, ShellState},
+    Metrics, Scene, Theme,
+};
+
+use crate::desktop::{apply_look_layout, look_from_preset};
+
+pub struct PreviewOptions {
+    pub preset: String,
+    pub overlay: Option<OverlayKind>,
+    /// Physical pixels.
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub out: PathBuf,
+}
+
+/// `none|left|right|launcher|terminal|cheatsheet|settings`.
+pub fn parse_overlay(s: &str) -> Result<Option<OverlayKind>, String> {
+    Ok(Some(match s {
+        "none" => return Ok(None),
+        "left" => OverlayKind::LeftSidebar,
+        "right" => OverlayKind::RightSidebar,
+        "launcher" => OverlayKind::Launcher,
+        "terminal" => OverlayKind::Terminal,
+        "cheatsheet" => OverlayKind::Cheatsheet,
+        "settings" => OverlayKind::Settings,
+        "notifications" => OverlayKind::Notifications,
+        "power" => OverlayKind::Power,
+        other => return Err(format!("unknown overlay {other:?}")),
+    }))
+}
+
+/// `WIDTHxHEIGHT`.
+pub fn parse_size(s: &str) -> Result<(u32, u32), String> {
+    let (w, h) = s
+        .split_once(['x', 'X'])
+        .ok_or_else(|| format!("expected WIDTHxHEIGHT, got {s:?}"))?;
+    let n = |v: &str| {
+        v.trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=16384).contains(n))
+            .ok_or_else(|| format!("bad dimension {v:?}"))
+    };
+    Ok((n(w)?, n(h)?))
+}
+
+/// Every theme the shell would see, plus the repository's `themes/` for development checkouts
+/// (lowest priority).
+fn themes() -> BTreeMap<String, Theme> {
+    let repo = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../themes"));
+    let system = settings::system_share_dir().join("themes");
+    let user = settings::user_theme_dir();
+    ui::theme::load_themes(&[repo.as_path(), system.as_path(), user.as_path()])
+}
+
+/// The theme the shell would use for `preset`: the palette's theme with the preset's glow and
+/// accent override (a wallpaper accent needs a wallpaper; previews have none).
+pub fn theme_for(preset: &Preset, themes: &BTreeMap<String, Theme>) -> Theme {
+    let mut theme = themes
+        .get(&preset.palette.theme)
+        .cloned()
+        .unwrap_or_else(ui::theme::builtin_tron);
+    theme.glow = preset.surfaces.glow;
+    if let Some(c) = ui::geometry::parse_color(&preset.palette.accent) {
+        theme.border = c;
+        theme.cursor = c;
+    }
+    theme
+}
+
+/// The demo shell state for `preset` (what the shell would show with that look applied).
+pub fn preview_state(preset: &Preset, theme: Theme, metrics: Metrics) -> ShellState {
+    let look = look_from_preset(preset);
+    let mut state = ui::demo::state(look, theme, metrics);
+    let mut cfg = ui::LayoutConfig::default();
+    apply_look_layout(&state.look, metrics.line, &mut cfg);
+    state.layout_cfg = cfg;
+    state
+}
+
+/// The scenes the compositor would stack for `state` on a `width`×`height` logical output:
+/// the canvas, the classic tab strip, the dock (bottom centre) and the overlay, as
+/// (scene, x, y).
+pub fn scenes(state: &ShellState, width: f32, height: f32) -> Vec<(Scene, f32, f32)> {
+    let (canvas, layout) = render_canvas(state, width, height);
+    let mut out = vec![(canvas.scene, 0.0, 0.0)];
+    if !state.look.is_desktop() {
+        // The centre panel's tab strip is its own surface in the shell (`sync_strip_surfaces`).
+        let r = layout.tab_strip;
+        let (x, y) = (r.x.round(), r.y.round());
+        let (w, h) = (r.w.round().max(1.0), r.h.round().max(1.0));
+        out.push((render_strip(state, w, h).scene, x, y));
+    }
+    if state.look.is_desktop() && state.look.dock && !state.dock_items.is_empty() {
+        let (dw, dh) = dock_size(state);
+        let dock = render_dock(state, dw, dh).scene;
+        out.push((dock, ((width - dw) / 2.0).round(), height - dh));
+    }
+    if let Some(o) = render_overlay(state, width, height) {
+        out.push((o.scene, 0.0, 0.0));
+    }
+    out
+}
+
+pub fn run(opts: &PreviewOptions) -> Result<()> {
+    let store = PresetStore::default();
+    let preset = store
+        .resolve(&opts.preset)
+        .with_context(|| format!("preset {:?}", opts.preset))?;
+    let theme = theme_for(&preset, &themes());
+    let font = Some(preset.typography.ui_font.clone()).filter(|f| !f.is_empty());
+    let mut gpu = GpuContext::new(font);
+    let metrics = gpu.metrics(preset.typography.ui_size, preset.typography.mono_size);
+    let mut state = preview_state(&preset, theme, metrics);
+    state.overlay = opts.overlay;
+
+    let mut target = OffscreenRenderer::new(&mut gpu, opts.width, opts.height, opts.scale)?;
+    if let Some(info) = gpu.adapter_info() {
+        tracing::info!(adapter = %info, "rendering preview");
+    }
+    let (lw, lh) = target.logical_size();
+    let scenes = scenes(&state, lw, lh);
+    let layers: Vec<Layer> = scenes
+        .iter()
+        .map(|(scene, x, y)| Layer {
+            scene,
+            x: *x,
+            y: *y,
+        })
+        .collect();
+    let pixels = target.render_layers(&mut gpu, &layers)?;
+    write_png(&opts.out, opts.width, opts.height, &pixels)
+}
+
+fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<()> {
+    if pixels.len() != (width * height * 4) as usize {
+        bail!("readback size mismatch");
+    }
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    image::save_buffer_with_format(
+        path,
+        pixels,
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .with_context(|| format!("writing {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_presets_produce_scenes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PresetStore::new(dir.path().join("sys"), dir.path().join("user"));
+        let themes =
+            ui::theme::load_themes(&[Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../themes"))]);
+        let overlays = [
+            None,
+            Some(OverlayKind::LeftSidebar),
+            Some(OverlayKind::RightSidebar),
+            Some(OverlayKind::Launcher),
+            Some(OverlayKind::Terminal),
+            Some(OverlayKind::Cheatsheet),
+            Some(OverlayKind::Settings),
+        ];
+        for (id, _) in settings::preset::BUILTIN {
+            let preset = store.resolve(id).unwrap();
+            let theme = theme_for(&preset, &themes);
+            let mut state = preview_state(&preset, theme, Metrics::default());
+            assert_eq!(state.look.is_desktop(), preset.is_desktop(), "{id}");
+            for overlay in overlays {
+                state.overlay = overlay;
+                let layers = scenes(&state, 1920.0, 1200.0);
+                let (canvas, _, _) = &layers[0];
+                assert!(
+                    !canvas.rects.is_empty() && !canvas.texts.is_empty(),
+                    "{id}: empty canvas"
+                );
+                if let Some(kind) = overlay {
+                    let (top, _, _) = layers.last().unwrap();
+                    assert!(
+                        !top.rects.is_empty() || !top.texts.is_empty(),
+                        "{id}: empty {kind:?} overlay"
+                    );
+                }
+                for (scene, x, y) in &layers {
+                    assert!(*x >= 0.0 && *y >= 0.0);
+                    assert!(x + scene.width <= 1920.0 && y + scene.height <= 1200.0);
+                }
+            }
+            let dock = preset.is_desktop() && preset.layout.dock.mode != "off";
+            let strip = !preset.is_desktop();
+            state.overlay = None;
+            assert_eq!(
+                scenes(&state, 1920.0, 1200.0).len(),
+                1 + dock as usize + strip as usize,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_cli_values() {
+        assert_eq!(parse_size("1920x1200"), Ok((1920, 1200)));
+        assert!(parse_size("0x10").is_err());
+        assert!(parse_size("1920").is_err());
+        assert_eq!(parse_overlay("right"), Ok(Some(OverlayKind::RightSidebar)));
+        assert_eq!(parse_overlay("none"), Ok(None));
+        assert!(parse_overlay("bogus").is_err());
+    }
+}
