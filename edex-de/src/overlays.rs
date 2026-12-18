@@ -8,7 +8,7 @@ use ui::{
         launcher::VISIBLE_RESULTS,
         notifications::{HIT_CLEAR_ALL, HIT_TOGGLE_DND},
     },
-    state::{LauncherResult, NotificationRow, OverlayKind, PowerAction},
+    state::{LauncherResult, NotificationRow, OverlayKind, PanelFocus, PowerAction},
 };
 use xkbcommon::xkb::keysyms as ks;
 
@@ -19,6 +19,7 @@ pub fn prepare(app: &mut App, kind: OverlayKind) {
     match kind {
         OverlayKind::Launcher => {
             app.state.launcher.reset();
+            app.providers.opened();
             app.apps = launcher::scan_applications();
             refresh_launcher(app);
         }
@@ -65,20 +66,20 @@ pub fn prepare(app: &mut App, kind: OverlayKind) {
 }
 
 pub fn refresh_launcher(app: &mut App) {
-    let results = app.search.search(
-        &app.state.launcher.query,
-        &app.apps,
-        &app.launch_history,
-        40,
-    );
-    app.state.launcher.results = results
+    let items = app
+        .providers
+        .query(&app.state.launcher.query, &app.apps, &app.launch_history);
+    app.state.launcher.results = items
         .iter()
-        .map(|a| LauncherResult {
-            name: a.name.clone(),
-            comment: a.comment.clone(),
-            category: a.category(),
+        .map(|i| LauncherResult {
+            title: i.title.clone(),
+            subtitle: i.subtitle.clone(),
+            badge: i.kind.badge().to_string(),
+            detail: i.detail.clone(),
         })
         .collect();
+    app.state.launcher.hint = launcher::providers::hint(&app.state.launcher.query);
+    app.launcher_items = items;
     let l = &mut app.state.launcher;
     if l.selected >= l.results.len() {
         l.selected = l.results.len().saturating_sub(1);
@@ -114,34 +115,82 @@ pub fn refresh_notifications(app: &mut App) {
     }
 }
 
-fn launch_selected(app: &mut App, platform: &mut Platform<AppEvent>, force_terminal: bool) {
+/// Activate the selected launcher row. `ctrl` is Ctrl+Enter: apps start in a terminal and `>`
+/// commands run in a new eDEX terminal tab.
+fn launch_selected(app: &mut App, platform: &mut Platform<AppEvent>, ctrl: bool) {
+    use launcher::Action;
     let idx = app.state.launcher.selected;
-    let results = app.search.search(
-        &app.state.launcher.query,
-        &app.apps,
-        &app.launch_history,
-        40,
-    );
-    let Some(entry) = results.get(idx).cloned().cloned() else {
-        // No app: run the query as a shell command in a terminal tab.
-        let q = app.state.launcher.query.trim().to_string();
-        if !q.is_empty() {
-            app.terminal.write_input(format!("{q}\n").as_bytes());
-        }
-        app.close_overlay(platform);
+    let Some(item) = app.launcher_items.get(idx).cloned() else {
         return;
     };
-    let opts = launcher::LaunchOptions {
-        terminal_command: app.config.launcher.terminal_command.clone(),
-        via_hyprland: app.hypr.is_some(),
-        force_terminal,
-        dgpu: launcher::runner::wants_dgpu(&entry, &app.config.display.dgpu_apps),
-    };
-    match launcher::launch(&entry, &opts) {
-        Ok(()) => app.launch_history.record(&entry.id),
-        Err(e) => tracing::warn!("launch {}: {e:#}", entry.id),
+    let via_hyprland = app.hypr.is_some();
+    match item.action {
+        Action::None => return,
+        Action::LaunchApp(id) => {
+            if let Some(entry) = app.apps.iter().find(|a| a.id == id).cloned() {
+                let opts = launcher::LaunchOptions {
+                    terminal_command: app.config.launcher.terminal_command.clone(),
+                    via_hyprland,
+                    force_terminal: ctrl,
+                    dgpu: launcher::runner::wants_dgpu(&entry, &app.config.display.dgpu_apps),
+                };
+                match launcher::launch(&entry, &opts) {
+                    Ok(()) => app.launch_history.record(&entry.id),
+                    Err(e) => tracing::warn!("launch {}: {e:#}", entry.id),
+                }
+            }
+        }
+        Action::Copy(text) => platform.copy_to_clipboard(text),
+        Action::RunCommand(cmd) => {
+            if ctrl {
+                if let Err(e) = app.terminal.new_tab() {
+                    tracing::warn!("new tab: {e:#}");
+                } else {
+                    app.terminal.write_input(format!("{cmd}\n").as_bytes());
+                    app.state.focus = PanelFocus::Terminal;
+                    app.mark_canvas_dirty();
+                }
+            } else if let Err(e) = launcher::runner::spawn_detached(&cmd, via_hyprland) {
+                tracing::warn!("run `{cmd}`: {e:#}");
+            }
+        }
+        Action::RestoreClipboard(id) => {
+            if let Some(cmd) = launcher::clipboard::restore_command(&id) {
+                if let Err(e) = launcher::runner::spawn_detached(&cmd, false) {
+                    tracing::warn!("cliphist decode: {e:#}");
+                }
+            }
+        }
+        Action::Open(target) => {
+            let cmd = format!("xdg-open {}", launcher::desktop::shell_quote(&target));
+            if let Err(e) = launcher::runner::spawn_detached(&cmd, via_hyprland) {
+                tracing::warn!("open {target}: {e:#}");
+            }
+        }
+        Action::AskAetheris(question) => {
+            app.close_overlay(platform);
+            ask_aetheris(app, platform, &question);
+            return;
+        }
+        Action::TypeInTerminal(text) => {
+            app.terminal.write_input(format!("{text}\n").as_bytes());
+            app.state.focus = PanelFocus::Terminal;
+            app.mark_canvas_dirty();
+        }
     }
     app.close_overlay(platform);
+}
+
+/// Hook for the Aetheris assistant (`?` in the launcher). Pairing and the transport arrive in a
+/// later milestone (which also sets `app.providers.aetheris_paired`); until then this says so.
+fn ask_aetheris(app: &mut App, platform: &mut Platform<AppEvent>, question: &str) {
+    tracing::debug!(%question, "Aetheris question: not paired");
+    crate::status::push_local_notification(
+        app,
+        platform,
+        "Aetheris is not paired",
+        "Pair eDEX-DE with Aetheris to ask questions from the launcher.",
+    );
 }
 
 fn run_power(app: &mut App, platform: &mut Platform<AppEvent>, action: PowerAction) {

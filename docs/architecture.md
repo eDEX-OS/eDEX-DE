@@ -39,7 +39,12 @@ sized from the primary output's terminal rect using measured cell metrics.
 * `hypr` — IPC socket client (`j/` JSON requests, dispatch, eval, reload) and event stream parser.
 * `ipc` — newline-delimited JSON protocol, server and CLI parser.
 * `settings` — config schema with defaults, atomic save, file watcher, Lua/hypridle export.
-* `launcher` — desktop entry scanning, fuzzy search with history, detached launching via Hyprland.
+* `launcher` — desktop entry scanning, fuzzy search with history, detached launching via Hyprland, and
+  the result providers mixed into one ranked list (`providers`): calculator (`calc`, hand-written
+  parser), `>` shell commands, `:` emoji (bundled Unicode/CLDR table, `data/emoji.tsv`), `;` cliphist
+  history, `/` files under `$HOME` (index and matching on worker threads), `!` web search/URLs, `?`
+  Aetheris hook. The crate is pure apart from those workers; `ui` draws the rows, `edex-de` runs the
+  `Action`s.
 * `notifications` — zbus server for `org.freedesktop.Notifications` and the store/history.
 * `sysmon` — sysinfo-based collector, battery, privacy probes.
 * `system` — `CommandRunner` abstraction with real/fake runners; audio, brightness, network, bluetooth,

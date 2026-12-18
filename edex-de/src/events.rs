@@ -12,6 +12,8 @@ pub enum AppEvent {
     HyprReadable,
     IpcReadable,
     Tick(Tick),
+    /// Background launcher results (clipboard history, file search) changed.
+    LauncherUpdated,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

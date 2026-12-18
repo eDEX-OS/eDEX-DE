@@ -184,13 +184,19 @@ pub struct LauncherState {
     pub results: Vec<LauncherResult>,
     pub selected: usize,
     pub scroll: usize,
+    /// Hint line under the results (prefix list when the query is empty, key help otherwise).
+    pub hint: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// One launcher row (apps, calculator, emoji, files, …), already formatted for display.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LauncherResult {
-    pub name: String,
-    pub comment: Option<String>,
-    pub category: Option<String>,
+    pub title: String,
+    pub subtitle: Option<String>,
+    /// Kind badge (`APP`, `CALC`, `EMOJI`, …); empty for status rows.
+    pub badge: String,
+    /// Extra right-aligned text left of the badge (an app's category).
+    pub detail: Option<String>,
 }
 
 impl LauncherState {
