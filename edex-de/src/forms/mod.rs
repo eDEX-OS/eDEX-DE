@@ -503,6 +503,7 @@ pub mod build {
             detail: detail.into(),
             selected,
             badge: badge.map(|s| s.to_string()),
+            action: None,
         }
     }
     pub fn secs(v: u32) -> String {

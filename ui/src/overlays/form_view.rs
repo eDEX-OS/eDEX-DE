@@ -118,7 +118,14 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
             if r.bottom() > area.y && r.y < area.bottom() {
                 let focused = fs.focused == Some(control.id);
                 if focused {
-                    ctx.scene.fill(r, with_alpha(t.border, 0.08));
+                    // Tall controls (long lists) extend past the visible area: only tint the
+                    // part that is on screen.
+                    let top = r.y.max(area.y);
+                    let bottom = r.bottom().min(area.bottom());
+                    ctx.scene.fill(
+                        Rect::new(r.x, top, r.w, bottom - top),
+                        with_alpha(t.border, 0.08),
+                    );
                 }
                 let fg = if control.enabled {
                     t.text_primary
@@ -291,11 +298,13 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                         action_label,
                         empty,
                     } => {
-                        ctx.label(
-                            Rect::new(r.x + 6.0, r.y + 2.0, area.w, line),
-                            &control.label,
-                            t.text_secondary,
-                        );
+                        if r.y >= area.y {
+                            ctx.label(
+                                Rect::new(r.x + 6.0, r.y + 2.0, area.w, line),
+                                &control.label,
+                                t.text_secondary,
+                            );
+                        }
                         let mut ly = r.y + line + 4.0;
                         if items.is_empty() {
                             ctx.label_small(
@@ -307,6 +316,13 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                         let cursor = fs.list_cursor(control.id);
                         for (i, item) in items.iter().enumerate() {
                             let ir = Rect::new(r.x + 10.0, ly, r.w - 20.0, line * 1.5);
+                            // Long lists (services) scroll with the form: rows outside the
+                            // content area are neither drawn nor clickable.
+                            if ir.y < area.y || ir.bottom() > area.bottom() {
+                                ly += line * 1.5 + 2.0;
+                                continue;
+                            }
+                            let action_label = item.action.as_ref().or(action_label.as_ref());
                             let highlighted = focused && cursor == i;
                             if item.selected {
                                 ctx.scene.fill(ir, with_alpha(t.accent, 0.12));
@@ -323,8 +339,14 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                                 if item.selected { t.accent } else { fg },
                             );
                             let s = ctx.small();
-                            let detail_w =
-                                ir.w * 0.5 - if action_label.is_some() { 110.0 } else { 8.0 };
+                            let detail_w = ir.w * 0.5
+                                - if action_label.is_some()
+                                    || (item.selected && item.badge.is_some())
+                                {
+                                    110.0
+                                } else {
+                                    8.0
+                                };
                             ctx.scene.text_aligned(
                                 Rect::new(
                                     ir.x + ir.w * 0.5,
@@ -337,30 +359,35 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                                 Align::Right,
                                 item.detail.clone(),
                             );
-                            if let Some(badge) = &item.badge {
-                                let bw = (badge.chars().count() as f32 * ctx.metrics.cell_w * 0.8)
-                                    .round()
-                                    + 10.0;
-                                let br = Rect::new(
-                                    ir.x + ir.w * 0.5 - bw - 4.0,
-                                    ir.y + 4.0,
-                                    bw,
-                                    ir.h - 8.0,
-                                );
-                                let _ = br;
-                            }
-                            if let Some(al) = action_label {
-                                let ar =
-                                    Rect::new(ir.right() - 100.0, ir.y + 3.0, 94.0, ir.h - 6.0);
-                                ctx.button(
-                                    ar,
-                                    al,
-                                    HitTarget::OverlayItem(
-                                        hit_id(control.id, PART_ACTION) + i as u32 * 0x0100_0000,
-                                    ),
-                                    false,
-                                    control.enabled,
-                                );
+                            let ar = Rect::new(ir.right() - 100.0, ir.y + 3.0, 94.0, ir.h - 6.0);
+                            match (&item.badge, action_label) {
+                                // The current choice shows its badge ("IN USE") instead of a
+                                // button that would do nothing.
+                                (Some(badge), al)
+                                    if item.selected
+                                        && al.is_none_or(|a| a == "USE" || a == "CONNECT") =>
+                                {
+                                    ctx.scene.text_aligned(
+                                        ar,
+                                        ctx.small(),
+                                        t.accent,
+                                        Align::Center,
+                                        badge.clone(),
+                                    );
+                                }
+                                (_, Some(al)) => {
+                                    ctx.button(
+                                        ar,
+                                        al,
+                                        HitTarget::OverlayItem(
+                                            hit_id(control.id, PART_ACTION)
+                                                + i as u32 * 0x0100_0000,
+                                        ),
+                                        false,
+                                        control.enabled,
+                                    );
+                                }
+                                _ => {}
                             }
                             ly += line * 1.5 + 2.0;
                         }

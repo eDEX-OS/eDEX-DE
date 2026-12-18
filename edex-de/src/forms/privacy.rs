@@ -135,6 +135,14 @@ fn tor(app: &App) -> Form {
     // torrc); without it the panel only shows the daemon's state.
     let helper = std::path::Path::new("/usr/bin/edex-tor-mode").exists();
     let mut mode = vec![info(id::TOR_STATUS, "Daemon", status)];
+    if !t.installed {
+        // Nothing below can work without tor itself; don't show dead controls.
+        mode.push(note(
+            0,
+            "Install the tor package to use Tor (Arch: sudo pacman -S tor). Switching between socks5 and transparent mode also needs the eDEX-OS helper edex-tor-mode.",
+        ));
+        return Form::default().section("Tor", mode);
+    }
     if helper {
         mode.push(choice(
             id::TOR_MODE,
@@ -151,28 +159,35 @@ fn tor(app: &App) -> Form {
     if helper && s.pending_transparent {
         mode.push(button(id::TOR_CONFIRM, "Transparent mode routes ALL traffic through Tor and blocks anything that cannot be. Confirm?", "ENABLE TRANSPARENT"));
     }
-    mode.extend([
-        progress(
-            id::TOR_BOOT,
-            "Bootstrap",
-            t.bootstrap_pct as f32 / 100.0,
-            &format!("{}%", t.bootstrap_pct),
-        ),
-        info(
-            id::TOR_CIRCUIT,
-            "Circuit",
-            if t.circuit_established {
-                "established"
-            } else {
-                "not established"
-            },
-        ),
-        button(
-            id::TOR_NEWNYM,
-            "Request a new identity (NEWNYM)",
-            "NEW IDENTITY",
-        ),
-    ]);
+    if !t.running {
+        mode.push(note(
+            0,
+            "tor is installed but not running. Start it (sudo systemctl start tor) to see bootstrap progress and request new identities.",
+        ));
+    } else {
+        mode.extend([
+            progress(
+                id::TOR_BOOT,
+                "Bootstrap",
+                t.bootstrap_pct as f32 / 100.0,
+                &format!("{}%", t.bootstrap_pct),
+            ),
+            info(
+                id::TOR_CIRCUIT,
+                "Circuit",
+                if t.circuit_established {
+                    "established"
+                } else {
+                    "not established"
+                },
+            ),
+            button(
+                id::TOR_NEWNYM,
+                "Request a new identity (NEWNYM)",
+                "NEW IDENTITY",
+            ),
+        ]);
+    }
     if helper {
         mode.push(toggle(
             id::TOR_ON_LOGIN,
@@ -190,6 +205,43 @@ fn tor(app: &App) -> Form {
         ])
 }
 
+/// Only the buttons that make sense in the current backend state.
+fn ts_buttons(app: &App) -> Vec<ui::form::Control> {
+    let t = &app.sys.privacy.tailscale;
+    if !t.installed {
+        return vec![note(
+            0,
+            "Install the tailscale package and enable tailscaled to join a tailnet.",
+        )];
+    }
+    match t.backend_state.as_str() {
+        "Running" => vec![button(
+            id::TS_DOWN,
+            if app.pscratch.ts_down_armed {
+                "Really disconnect? This machine leaves the tailnet (SSH and Aetheris over Tailscale stop)"
+            } else {
+                "Disconnect from the tailnet"
+            },
+            if app.pscratch.ts_down_armed {
+                "CONFIRM DOWN"
+            } else {
+                "DOWN"
+            },
+        )],
+        "NeedsLogin" | "NoState" | "" => {
+            vec![button(id::TS_LOGIN, "Log in (opens the browser)", "LOGIN")]
+        }
+        _ => vec![
+            button(id::TS_UP, "Connect to the tailnet", "UP"),
+            button(
+                id::TS_LOGIN,
+                "Log in as someone else (opens the browser)",
+                "LOGIN",
+            ),
+        ],
+    }
+}
+
 fn tailscale(app: &App) -> Form {
     let t = &app.sys.privacy.tailscale;
     let peers = t
@@ -199,17 +251,18 @@ fn tailscale(app: &App) -> Form {
             item(
                 p.name.clone(),
                 format!(
-                    "{}  {}{}",
+                    "{}  {}  {}{}",
+                    if p.online { "online" } else { "offline" },
                     p.ip,
                     p.os,
                     if p.exit_node_option {
-                        "  exit-node"
+                        "  exit node"
                     } else {
                         ""
                     }
                 ),
                 p.exit_node_active,
-                Some(if p.online { "online" } else { "offline" }),
+                None,
             )
         })
         .collect();
@@ -252,18 +305,10 @@ fn tailscale(app: &App) -> Form {
                         t.tailnet.clone()
                     },
                 ),
-                button(id::TS_LOGIN, "Log in (opens the browser)", "LOGIN"),
-                button(id::TS_UP, "Connect", "UP"),
-                button(
-                    id::TS_DOWN,
-                    if app.pscratch.ts_down_armed {
-                        "Really disconnect? This laptop leaves the tailnet (SSH and Aetheris over Tailscale stop)"
-                    } else {
-                        "Disconnect"
-                    },
-                    if app.pscratch.ts_down_armed { "CONFIRM DOWN" } else { "DOWN" },
-                ),
-            ],
+            ]
+            .into_iter()
+            .chain(ts_buttons(app))
+            .collect(),
         )
         .section(
             "Exit node",
@@ -307,12 +352,18 @@ fn other_vpns(app: &App) -> Vec<&system::network::Connection> {
 
 fn vpn(app: &App) -> Form {
     let conn_item = |c: &&system::network::Connection| {
-        item(
+        let mut it = item(
             c.name.clone(),
-            c.kind.clone(),
+            if c.active {
+                format!("connected  {}", c.kind)
+            } else {
+                c.kind.clone()
+            },
             c.active,
-            if c.active { Some("connected") } else { None },
-        )
+            None,
+        );
+        it.action = Some(if c.active { "DISCONNECT" } else { "CONNECT" }.into());
+        it
     };
     let tunnels = wireguard_tunnels(app);
     let wg_items = tunnels.iter().map(conn_item).collect();
@@ -329,24 +380,24 @@ fn vpn(app: &App) -> Form {
     let w = &app.pscratch.wg;
     let other_items = other_vpns(app).iter().map(conn_item).collect();
     Form::default()
-        .section(
-            "WireGuard",
-            vec![
-                list(
-                    id::WG_LIST,
-                    "Tunnels",
-                    wg_items,
-                    Some("TOGGLE"),
-                    "no tunnels yet: create one below or import a .conf",
-                ),
-                info(
+        .section("WireGuard", {
+            let mut v = vec![list(
+                id::WG_LIST,
+                "Tunnels (click one to highlight it)",
+                wg_items,
+                None,
+                "no tunnels yet: create one below or import a .conf",
+            )];
+            if let Some(name) = selected.map(|c| c.name.clone()) {
+                v.push(info(
                     0,
-                    "Public key of the selected tunnel (add it on the server)",
+                    "Public key of the highlighted tunnel (add it on the server)",
                     public_key,
-                ),
-                button(id::WG_DELETE, "Selected tunnel", "DELETE"),
-            ],
-        )
+                ));
+                v.push(button(id::WG_DELETE, &format!("Delete {name}"), "DELETE"));
+            }
+            v
+        })
         .section(
             "New WireGuard tunnel",
             vec![
@@ -384,14 +435,13 @@ fn vpn(app: &App) -> Form {
                 button(id::WG_CREATE, "Generate keys and create", "CREATE"),
             ],
         )
-        .section(
-            "Import and other VPNs (NetworkManager)",
-            vec![
+        .section("Import and other VPNs (NetworkManager)", {
+            let mut v = vec![
                 list(
                     id::VPN_LIST,
                     "OpenVPN and other connections",
                     other_items,
-                    Some("TOGGLE"),
+                    None,
                     "no other VPN connections",
                 ),
                 text(
@@ -401,9 +451,17 @@ fn vpn(app: &App) -> Form {
                     "/path/to/config.ovpn or wg0.conf",
                 ),
                 button(id::VPN_IMPORT, "Import OpenVPN / WireGuard file", "IMPORT"),
-                button(id::VPN_DELETE, "Selected connection", "DELETE"),
-            ],
-        )
+            ];
+            let others = other_vpns(app);
+            if let Some(c) = others.get(app.state.privacy.form_state.list_cursor(id::VPN_LIST)) {
+                v.push(button(
+                    id::VPN_DELETE,
+                    &format!("Delete {}", c.name),
+                    "DELETE",
+                ));
+            }
+            v
+        })
 }
 
 fn dns(app: &App) -> Form {
@@ -417,7 +475,11 @@ fn dns(app: &App) -> Form {
         ])
         .section("Firewall", vec![
             info(0, "nftables", if app.sys.privacy.firewall_active { "active" } else { "inactive" }),
-            note(0, "Inbound connections are dropped except on the Tailscale interface. Tor transparent mode adds a fail-closed output policy."),
+            note(0, if app.sys.privacy.firewall_active {
+                "With the eDEX-OS rules, inbound connections are dropped except on the Tailscale interface. Tor transparent mode adds a fail-closed output policy."
+            } else {
+                "No nftables firewall is loaded, so nothing filters inbound connections. Enable it with: sudo systemctl enable --now nftables (eDEX-OS ships rules that only allow Tailscale in)."
+            }),
         ])
 }
 
@@ -427,7 +489,7 @@ fn devices(app: &App) -> Form {
     let enrolled = f
         .enrolled
         .iter()
-        .map(|e| item(e.clone(), "", false, None))
+        .map(|e| item(super::settings::finger_label(e), "", false, None))
         .collect();
     Form::default()
         .section(
@@ -466,29 +528,29 @@ fn devices(app: &App) -> Form {
                         "disconnected"
                     },
                 ),
-                info(0, "VPN", if s.vpn_active { "active" } else { "inactive" }),
+                info(
+                    0,
+                    "Any VPN (Tailscale counts)",
+                    if s.vpn_active { "active" } else { "inactive" },
+                ),
             ],
         )
         .section(
             "Fingerprint",
-            vec![
-                info(
-                    0,
-                    "Reader",
-                    if f.available {
-                        f.device.clone()
-                    } else {
-                        "none".into()
-                    },
-                ),
-                list(
-                    id::FP_ENROLLED,
-                    "Enrolled fingers",
-                    enrolled,
-                    None,
-                    "none — enrol under Settings → Security",
-                ),
-            ],
+            if f.available {
+                vec![
+                    info(0, "Reader", f.device.clone()),
+                    list(
+                        id::FP_ENROLLED,
+                        "Enrolled fingers",
+                        enrolled,
+                        None,
+                        "none: enrol under Settings → Security",
+                    ),
+                ]
+            } else {
+                vec![info(0, "Reader", "none found")]
+            },
         )
 }
 

@@ -36,7 +36,18 @@ fn parse_status(text: &str) -> (Vec<AudioDevice>, Vec<AudioDevice>) {
     let mut sinks = Vec::new();
     let mut sources = Vec::new();
     let mut section = "";
+    // Only the top-level "Audio" block: "Video" also has Sinks/Sources (cameras).
+    let mut in_audio = false;
     for line in text.lines() {
+        let top = line.trim_end();
+        if !top.is_empty() && !top.starts_with([' ', '│', '├', '└']) {
+            in_audio = top == "Audio";
+            section = "";
+            continue;
+        }
+        if !in_audio {
+            continue;
+        }
         let l = line.trim_start_matches(['│', '├', '└', '─', ' ']).trim();
         if l.starts_with("Sinks:") {
             section = "sinks";
@@ -148,7 +159,7 @@ mod tests {
 
     #[test]
     fn parses_wpctl() {
-        let status = "PipeWire 'pipewire-0' [1.2.0]\nAudio\n ├─ Devices:\n │      44. Built-in Audio [alsa]\n │  \n ├─ Sinks:\n │  *   49. Built-in Audio Analog Stereo [vol: 0.42]\n │      52. HDMI Output [vol: 1.00 MUTED]\n │  \n ├─ Sources:\n │  *   50. Built-in Audio Mic [vol: 0.80]\n │  \nVideo\n ├─ Devices:\n";
+        let status = "PipeWire 'pipewire-0' [1.2.0]\nAudio\n ├─ Devices:\n │      44. Built-in Audio [alsa]\n │  \n ├─ Sinks:\n │  *   49. Built-in Audio Analog Stereo [vol: 0.42]\n │      52. HDMI Output [vol: 1.00 MUTED]\n │  \n ├─ Sources:\n │  *   50. Built-in Audio Mic [vol: 0.80]\n │  \nVideo\n ├─ Devices:\n │      57. Cam [v4l2]\n ├─ Sources:\n │  *   82. Cam (V4L2)\n";
         let r = FakeRunner::default()
             .with("wpctl get-volume @DEFAULT_AUDIO_SINK@", "Volume: 0.42\n")
             .with(
@@ -164,6 +175,8 @@ mod tests {
         assert!(s.sinks[0].default);
         assert_eq!(s.sinks[1].name, "HDMI Output");
         assert_eq!(s.sources[0].id, 50);
+        // Camera sources from the Video block are not microphones.
+        assert_eq!(s.sources.len(), 1);
         adjust_volume(&r, -5).unwrap_err();
         assert!(r.calls().iter().any(|c| c.contains("5%-")));
     }

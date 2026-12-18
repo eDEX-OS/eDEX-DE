@@ -6,6 +6,8 @@ pub struct ListItem {
     pub detail: String,
     pub selected: bool,
     pub badge: Option<String>,
+    /// Per-row action label, overriding the list's shared one (e.g. START vs STOP).
+    pub action: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

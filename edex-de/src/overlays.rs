@@ -584,11 +584,11 @@ pub fn scroll(app: &mut App, lines: i32) {
         }
         Some(OverlayKind::Settings) => {
             let fs = &mut app.state.settings.form_state;
-            fs.scroll = (fs.scroll + lines as f32 * app.state.metrics.line * 2.0).max(0.0);
+            fs.scroll = (fs.scroll + lines as f32 * app.state.metrics.line * 3.0).max(0.0);
         }
         Some(OverlayKind::Privacy) => {
             let fs = &mut app.state.privacy.form_state;
-            fs.scroll = (fs.scroll + lines as f32 * app.state.metrics.line * 2.0).max(0.0);
+            fs.scroll = (fs.scroll + lines as f32 * app.state.metrics.line * 3.0).max(0.0);
         }
         Some(OverlayKind::Terminal) => {
             app.terminal.scroll(-lines * 3);
