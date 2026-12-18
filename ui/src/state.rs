@@ -475,6 +475,8 @@ pub enum PopoverSource {
     /// The current Privacy page.
     Privacy,
     Calendar,
+    /// Notification history with do-not-disturb controls.
+    Notifications,
     /// Live machine data (the System panel's sections).
     System,
     /// Now playing, with album art and controls.
@@ -572,6 +574,8 @@ pub struct NotificationsView {
     pub rows: Vec<NotificationRow>,
     pub selected: usize,
     pub dnd: bool,
+    /// When a timed do-not-disturb ends ("14:30"), if one is running.
+    pub dnd_until: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

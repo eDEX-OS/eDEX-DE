@@ -64,6 +64,9 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
         }
         (None, PopoverSource::System) => line * 44.0,
         (None, PopoverSource::Media) => line * 4.2,
+        (None, PopoverSource::Notifications) => {
+            line * 4.6 + line * 3.4 * state.notifications.rows.len().clamp(1, 7) as f32
+        }
         (None, PopoverSource::Capture | PopoverSource::Clipboard) => {
             row_h * p.rows.len().max(1) as f32 + 4.0
         }
@@ -99,6 +102,9 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     match (forms, p.source) {
         (Some(f), _) => draw_form(ctx, body, f),
         (None, PopoverSource::System) => crate::panels::sysinfo::draw_body(ctx, body, state, false),
+        (None, PopoverSource::Notifications) => {
+            crate::overlays::notifications::draw_list(ctx, body, state)
+        }
         (None, PopoverSource::Media) => {
             if state.media.is_some() {
                 crate::overlays::sidebar::media(ctx, body, state);

@@ -10,6 +10,10 @@ use crate::{
 
 pub const HIT_CLEAR_ALL: u32 = 0xffff_0001;
 pub const HIT_TOGGLE_DND: u32 = 0xffff_0002;
+/// Do not disturb for an hour.
+pub const HIT_DND_HOUR: u32 = 0xffff_0003;
+/// Do not disturb until 08:00.
+pub const HIT_DND_MORNING: u32 = 0xffff_0004;
 
 pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     let w = (screen.w * 0.42).clamp(380.0, 640.0);
@@ -28,10 +32,14 @@ pub fn draw_list(ctx: &mut Ctx, inner: Rect, state: &ShellState) {
     let n = &state.notifications;
 
     let btn_h = line * 1.5;
-    let dnd_label = if n.dnd {
-        "DO NOT DISTURB: ON"
-    } else {
-        "DO NOT DISTURB: OFF"
+    let until;
+    let dnd_label = match (&n.dnd_until, n.dnd) {
+        (Some(u), true) => {
+            until = format!("DND UNTIL {u}");
+            until.as_str()
+        }
+        (_, true) => "DO NOT DISTURB: ON",
+        _ => "DO NOT DISTURB: OFF",
     };
     ctx.button(
         Rect::new(inner.x, inner.y, inner.w * 0.55 - 4.0, btn_h),
@@ -53,12 +61,26 @@ pub fn draw_list(ctx: &mut Ctx, inner: Rect, state: &ShellState) {
         !n.rows.is_empty(),
     );
 
-    let list = Rect::new(
-        inner.x,
-        inner.y + btn_h + 10.0,
-        inner.w,
-        inner.h - btn_h - 10.0,
+    // Timed quiet: an hour, or until the morning.
+    let chip_h = (line * 1.2).round();
+    let cy = inner.y + btn_h + 6.0;
+    let half = (inner.w - 6.0) / 2.0;
+    ctx.chip_sized(
+        Rect::new(inner.x, cy, half, chip_h),
+        "quiet for 1 hour",
+        false,
+        HitTarget::OverlayItem(HIT_DND_HOUR),
+        ctx.small(),
     );
+    ctx.chip_sized(
+        Rect::new(inner.x + half + 6.0, cy, half, chip_h),
+        "quiet until 08:00",
+        false,
+        HitTarget::OverlayItem(HIT_DND_MORNING),
+        ctx.small(),
+    );
+    let top = cy + chip_h + 10.0;
+    let list = Rect::new(inner.x, top, inner.w, (inner.bottom() - top).max(0.0));
     if n.rows.is_empty() {
         ctx.label(
             Rect::new(list.x + 6.0, list.y, list.w, line),

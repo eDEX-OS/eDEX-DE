@@ -6,7 +6,7 @@ use ui::{
     hit::HitTarget,
     overlays::{
         launcher::VISIBLE_RESULTS,
-        notifications::{HIT_CLEAR_ALL, HIT_TOGGLE_DND},
+        notifications::{HIT_CLEAR_ALL, HIT_DND_HOUR, HIT_DND_MORNING, HIT_TOGGLE_DND},
     },
     state::{LauncherResult, NotificationRow, OverlayKind, PanelFocus, PowerAction},
 };
@@ -139,6 +139,10 @@ pub fn refresh_notifications(app: &mut App) {
     let v = &mut app.state.notifications;
     v.rows = rows;
     v.dnd = app.store.dnd;
+    v.dnd_until = app
+        .dnd_until
+        .filter(|_| app.store.dnd)
+        .map(|u| u.format("%H:%M").to_string());
     if v.selected >= v.rows.len() {
         v.selected = v.rows.len().saturating_sub(1);
     }
@@ -444,7 +448,51 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
     }
 }
 
+/// Quiet for an hour (`morning` = false) or until the next 08:00.
+pub fn dnd_timed(app: &mut App, platform: &mut Platform<AppEvent>, morning: bool) {
+    use chrono::{Duration, Local, NaiveTime, TimeZone};
+    let now = Local::now();
+    let until = if morning {
+        let eight = NaiveTime::from_hms_opt(8, 0, 0).unwrap_or_default();
+        let mut day = now.date_naive();
+        if now.time() >= eight {
+            day = day.succ_opt().unwrap_or(day);
+        }
+        Local
+            .from_local_datetime(&day.and_time(eight))
+            .earliest()
+            .unwrap_or(now + Duration::hours(8))
+    } else {
+        now + Duration::hours(1)
+    };
+    app.dnd_until = Some(until);
+    app.store.dnd = true;
+    app.config.notifications.dnd = true;
+    app.commit_config(platform, false);
+    refresh_notifications(app);
+    crate::status::sync_toasts(app);
+}
+
+/// Once a second: end a timed do-not-disturb.
+pub fn dnd_tick(app: &mut App, platform: &mut Platform<AppEvent>) {
+    if app.dnd_until.is_some_and(|u| chrono::Local::now() >= u) {
+        app.dnd_until = None;
+        app.store.dnd = false;
+        app.config.notifications.dnd = false;
+        app.commit_config(platform, false);
+        refresh_notifications(app);
+        crate::status::sync_toasts(app);
+        crate::status::push_local_notification(
+            app,
+            platform,
+            "Do not disturb is over",
+            "Notifications show again.",
+        );
+    }
+}
+
 pub fn toggle_dnd(app: &mut App, platform: &mut Platform<AppEvent>) {
+    app.dnd_until = None;
     app.store.dnd = !app.store.dnd;
     app.config.notifications.dnd = app.store.dnd;
     app.commit_config(platform, false);
@@ -509,6 +557,8 @@ pub fn click(
         OverlayKind::Notifications => match target {
             HitTarget::OverlayItem(HIT_CLEAR_ALL) => clear_notifications(app, platform),
             HitTarget::OverlayItem(HIT_TOGGLE_DND) => toggle_dnd(app, platform),
+            HitTarget::OverlayItem(HIT_DND_HOUR) => dnd_timed(app, platform, false),
+            HitTarget::OverlayItem(HIT_DND_MORNING) => dnd_timed(app, platform, true),
             HitTarget::OverlayItem(id) => {
                 if let Some(i) = app.state.notifications.rows.iter().position(|r| r.id == id) {
                     app.state.notifications.selected = i;
@@ -540,6 +590,8 @@ pub fn click(
                 }
                 HitTarget::OverlayItem(HIT_CLEAR_ALL) => clear_notifications(app, platform),
                 HitTarget::OverlayItem(HIT_TOGGLE_DND) => toggle_dnd(app, platform),
+                HitTarget::OverlayItem(HIT_DND_HOUR) => dnd_timed(app, platform, false),
+                HitTarget::OverlayItem(HIT_DND_MORNING) => dnd_timed(app, platform, true),
                 HitTarget::OverlayItem(id) => {
                     if let Some(i) = app.state.notifications.rows.iter().position(|r| r.id == id) {
                         app.state.notifications.selected = i;

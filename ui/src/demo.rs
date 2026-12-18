@@ -309,6 +309,7 @@ fn notifications() -> NotificationsView {
         ],
         selected: 0,
         dnd: false,
+        dnd_until: None,
     }
 }
 

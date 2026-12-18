@@ -15,6 +15,7 @@ pub enum Pop {
     Settings(usize),
     Privacy(usize),
     Calendar,
+    Notifications,
     System,
     Media,
     Capture,
@@ -47,6 +48,7 @@ fn title(pop: Pop) -> &'static str {
         Pop::Privacy(p::TAB_DNS) => "DNS & FIREWALL",
         Pop::Privacy(_) => "PRIVACY",
         Pop::Calendar => "CALENDAR",
+        Pop::Notifications => "NOTIFICATIONS",
         Pop::System => "SYSTEM",
         Pop::Media => "NOW PLAYING",
         Pop::Capture => "CAPTURE",
@@ -90,6 +92,12 @@ pub fn open(app: &mut App, platform: &mut Platform<AppEvent>, pop: Pop, anchor_x
         Pop::Calendar => {
             app.state.calendar_offset = 0;
             (PopoverSource::Calendar, None)
+        }
+        Pop::Notifications => {
+            app.store.mark_read();
+            crate::overlays::refresh_notifications(app);
+            app.state.status.unread_notifications = 0;
+            (PopoverSource::Notifications, None)
         }
         Pop::System => (PopoverSource::System, None),
         Pop::Media => (PopoverSource::Media, None),
@@ -162,7 +170,8 @@ pub fn sync_rows(app: &mut App) {
 
 pub fn click(app: &mut App, platform: &mut Platform<AppEvent>, target: HitTarget, x: f64, y: f64) {
     if let HitTarget::OverlayItem(raw) = target {
-        if (ui::overlays::popover::HIT_ROW..ui::overlays::popover::HIT_MORE).contains(&raw) {
+        if (ui::overlays::popover::HIT_ROW..ui::overlays::popover::HIT_ROW + 0x1000).contains(&raw)
+        {
             row_click(
                 app,
                 platform,
@@ -188,6 +197,30 @@ pub fn click(app: &mut App, platform: &mut Platform<AppEvent>, target: HitTarget
             Some(Pop::Privacy(tab)) => {
                 app.open_overlay(platform, OverlayKind::Privacy);
                 crate::forms::privacy::select_tab(app, tab);
+            }
+            _ => {}
+        }
+        return;
+    }
+    if app.popover == Some(Pop::Notifications) {
+        use ui::overlays::notifications::{
+            HIT_CLEAR_ALL, HIT_DND_HOUR, HIT_DND_MORNING, HIT_TOGGLE_DND,
+        };
+        match target {
+            HitTarget::OverlayItem(HIT_CLEAR_ALL) => {
+                crate::overlays::clear_notifications(app, platform)
+            }
+            HitTarget::OverlayItem(HIT_TOGGLE_DND) => crate::overlays::toggle_dnd(app, platform),
+            HitTarget::OverlayItem(HIT_DND_HOUR) => {
+                crate::overlays::dnd_timed(app, platform, false)
+            }
+            HitTarget::OverlayItem(HIT_DND_MORNING) => {
+                crate::overlays::dnd_timed(app, platform, true)
+            }
+            HitTarget::OverlayItem(id) => {
+                if let Some(i) = app.state.notifications.rows.iter().position(|r| r.id == id) {
+                    app.state.notifications.selected = i;
+                }
             }
             _ => {}
         }
