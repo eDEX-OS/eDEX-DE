@@ -17,7 +17,7 @@ use calloop::{
 };
 use hypr::{events::EventStream, HyprSocket, HyprState};
 use ipc::IpcServer;
-use launcher::{AppEntry, AppSearch, LaunchHistory};
+use launcher::{AppEntry, LaunchHistory, Providers};
 use notifications::{server::ServerEvent, NotificationServer, NotificationStore};
 use platform::{Edge, LayerSpec, OutputId, Platform, PlatformEvent, SurfaceId, SurfaceRole};
 use renderer::{GpuContext, SurfaceRenderer};
@@ -108,7 +108,10 @@ pub struct App {
     pub system: SystemBackend,
     pub sys: SysCache,
     pub apps: Vec<AppEntry>,
-    pub search: AppSearch,
+    /// Launcher result providers (apps, calculator, emoji, clipboard, files, web, Aetheris).
+    pub providers: Providers,
+    /// The rows currently listed in the launcher, with their actions.
+    pub launcher_items: Vec<launcher::Item>,
     pub launch_history: LaunchHistory,
     pub pointer: HashMap<SurfaceId, (f64, f64)>,
     pub last_click: Option<(Instant, f64, f64, u8)>,
@@ -247,6 +250,18 @@ impl App {
         // Launcher
         let apps = launcher::scan_applications();
         let launch_history = LaunchHistory::load(launcher::runner::history_path());
+        // Background providers (clipboard history, file index) report new results through here.
+        let ltx = tx.clone();
+        let providers = Providers::new(
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/")),
+            Arc::new(move || {
+                if let Ok(t) = ltx.lock() {
+                    let _ = t.send(AppEvent::LauncherUpdated);
+                }
+            }),
+        );
 
         let mut sysmon = SysmonCollector::new();
         sysmon.refresh();
@@ -281,7 +296,8 @@ impl App {
                 ..SysCache::default()
             },
             apps,
-            search: AppSearch::new(),
+            providers,
+            launcher_items: Vec::new(),
             launch_history,
             pointer: HashMap::new(),
             last_click: None,
@@ -1414,6 +1430,12 @@ impl App {
             AppEvent::HyprReadable => self.drain_hypr(platform),
             AppEvent::IpcReadable => crate::ipc_handler::drain(self, platform),
             AppEvent::Tick(t) => self.handle_tick(platform, t),
+            AppEvent::LauncherUpdated => {
+                if self.state.overlay == Some(OverlayKind::Launcher) {
+                    crate::overlays::refresh_launcher(self);
+                    self.mark_overlay_dirty();
+                }
+            }
         }
     }
 
