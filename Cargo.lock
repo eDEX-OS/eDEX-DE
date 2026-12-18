@@ -547,6 +547,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "desktop-bus"
+version = "3.4.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "futures-util",
+ "serde",
+ "tracing",
+ "zbus",
+]
+
+[[package]]
 name = "dispatch2"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
