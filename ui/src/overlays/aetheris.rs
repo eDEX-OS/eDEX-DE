@@ -16,7 +16,11 @@ pub const SHARE: [&str; 4] = ["SCREEN", "REGION", "WINDOW", "CLIPBOARD"];
 fn wrapped_lines(text: &str, width: f32, cell: f32) -> usize {
     let cols = (width / cell).floor().max(8.0) as usize;
     text.lines()
-        .map(|l| unicode_width::UnicodeWidthStr::width(l).div_ceil(cols).max(1))
+        .map(|l| {
+            unicode_width::UnicodeWidthStr::width(l)
+                .div_ceil(cols)
+                .max(1)
+        })
         .sum::<usize>()
         .max(1)
 }
@@ -53,7 +57,9 @@ pub fn draw_chat(ctx: &mut Ctx, body: Rect, state: &ShellState) {
         };
         let q = if th.pending_questions > 0 { " ?" } else { "" };
         let label = format!("{dot}{}{q}", th.title);
-        let w = ((unicode_width::UnicodeWidthStr::width(label.as_str()) as f32 + 2.0) * ctx.metrics.cell_w * 0.85)
+        let w = ((unicode_width::UnicodeWidthStr::width(label.as_str()) as f32 + 2.0)
+            * ctx.metrics.cell_w
+            * 0.85)
             .min(body.right() - x);
         if w < 30.0 {
             break;
@@ -85,7 +91,12 @@ pub fn draw_chat(ctx: &mut Ctx, body: Rect, state: &ShellState) {
     let bottom = body.bottom();
     let btn_y = bottom - btn_h;
     let input_y = btn_y - 4.0 - input_h;
-    let pend_y = input_y - if ae.pending.is_empty() { 0.0 } else { line + 2.0 };
+    let pend_y = input_y
+        - if ae.pending.is_empty() {
+            0.0
+        } else {
+            line + 2.0
+        };
     let n_btn = SHARE.len() + 2;
     let bw = (body.w - 4.0 * (n_btn as f32 - 1.0)) / n_btn as f32;
     for (i, label) in SHARE.iter().enumerate() {
@@ -103,10 +114,19 @@ pub fn draw_chat(ctx: &mut Ctx, body: Rect, state: &ShellState) {
         HitTarget::Sidebar(SidebarItem::AeMic),
     );
     ctx.chip(
-        Rect::new(body.x + (SHARE.len() + 1) as f32 * (bw + 4.0), btn_y, bw, btn_h),
+        Rect::new(
+            body.x + (SHARE.len() + 1) as f32 * (bw + 4.0),
+            btn_y,
+            bw,
+            btn_h,
+        ),
         if ae.turn_open { "STOP" } else { "SEND" },
         ae.turn_open,
-        HitTarget::Sidebar(if ae.turn_open { SidebarItem::AeStop } else { SidebarItem::AeSend }),
+        HitTarget::Sidebar(if ae.turn_open {
+            SidebarItem::AeStop
+        } else {
+            SidebarItem::AeSend
+        }),
     );
     ctx.text_input(
         Rect::new(body.x, input_y, body.w, input_h),
@@ -131,20 +151,41 @@ pub fn draw_chat(ctx: &mut Ctx, body: Rect, state: &ShellState) {
     let mut blocks: Vec<(f32, usize)> = Vec::new(); // (height, item index or usize::MAX for stream)
     for (i, it) in ae.items.iter().enumerate() {
         let h = match it {
-            AeItem::Message { text, attachments, .. } => {
+            AeItem::Message {
+                text, attachments, ..
+            } => {
                 (wrapped_lines(text, area.w - 16.0, cell) as f32 + 1.0) * lh
                     + if attachments.is_empty() { 0.0 } else { lh }
                     + 8.0
             }
-            AeItem::Turn { details, expanded, .. } => {
-                lh * (1.0 + if *expanded { details.len().min(20) as f32 } else { 0.0 }) + 6.0
+            AeItem::Turn {
+                details, expanded, ..
+            } => {
+                lh * (1.0
+                    + if *expanded {
+                        details.len().min(20) as f32
+                    } else {
+                        0.0
+                    })
+                    + 6.0
             }
-            AeItem::Question { text, options, answered, .. } => {
+            AeItem::Question {
+                text,
+                options,
+                answered,
+                ..
+            } => {
                 (wrapped_lines(text, area.w - 16.0, cell) as f32 + 1.0) * lh
-                    + if answered.is_some() { lh } else { (lh * 1.3) * options.len().max(1) as f32 }
+                    + if answered.is_some() {
+                        lh
+                    } else {
+                        (lh * 1.3) * options.len().max(1) as f32
+                    }
                     + 10.0
             }
-            AeItem::Notice { text, .. } => wrapped_lines(text, area.w - 16.0, cell) as f32 * lh + 6.0,
+            AeItem::Notice { text, .. } => {
+                wrapped_lines(text, area.w - 16.0, cell) as f32 * lh + 6.0
+            }
         };
         blocks.push((h, i));
     }
@@ -168,16 +209,30 @@ pub fn draw_chat(ctx: &mut Ctx, body: Rect, state: &ShellState) {
         if *idx == usize::MAX {
             ctx.scene.fill_rounded(r, with_alpha(t.border, 0.06), 4.0);
             let spin = ["◐", "◓", "◑", "◒"][((ctx.pulse * 8.0) as usize) % 4];
-            ctx.label_small(Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh), &format!("{spin} working…"), t.border);
+            ctx.label_small(
+                Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh),
+                &format!("{spin} working…"),
+                t.border,
+            );
             let mut text = ae.stream_text.clone();
             if ae.show_thinking && !ae.stream_thinking.is_empty() {
                 text = format!("{}\n{}", ae.stream_thinking, text);
             }
-            ctx.scene.paragraph(Rect::new(r.x + 8.0, r.y + 2.0 + lh, r.w - 16.0, r.h - lh), small, t.text_secondary, text);
+            ctx.scene.paragraph(
+                Rect::new(r.x + 8.0, r.y + 2.0 + lh, r.w - 16.0, r.h - lh),
+                small,
+                t.text_secondary,
+                text,
+            );
             continue;
         }
         match &ae.items[*idx] {
-            AeItem::Message { role, source, text, attachments } => {
+            AeItem::Message {
+                role,
+                source,
+                text,
+                attachments,
+            } => {
                 let mine = role == "user" && source != "aetheris";
                 let (bg, who, c) = if mine {
                     (with_alpha(t.accent, 0.08), "YOU", t.accent)
@@ -189,14 +244,34 @@ pub fn draw_chat(ctx: &mut Ctx, body: Rect, state: &ShellState) {
                     (with_alpha(t.border, 0.1), "AETHERIS", t.border)
                 };
                 ctx.scene.fill_rounded(r, bg, 4.0);
-                ctx.scene.text_bold(Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh), (small * 0.85).round(), c, Align::Left, who);
-                ctx.scene.paragraph(Rect::new(r.x + 8.0, r.y + 2.0 + lh, r.w - 16.0, r.h - lh), small, t.text_primary, text.clone());
+                ctx.scene.text_bold(
+                    Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh),
+                    (small * 0.85).round(),
+                    c,
+                    Align::Left,
+                    who,
+                );
+                ctx.scene.paragraph(
+                    Rect::new(r.x + 8.0, r.y + 2.0 + lh, r.w - 16.0, r.h - lh),
+                    small,
+                    t.text_primary,
+                    text.clone(),
+                );
                 if !attachments.is_empty() {
-                    ctx.label_small(Rect::new(r.x + 8.0, r.bottom() - lh, r.w - 16.0, lh), &format!("📎 {}", attachments.join(", ")), t.text_secondary);
+                    ctx.label_small(
+                        Rect::new(r.x + 8.0, r.bottom() - lh, r.w - 16.0, lh),
+                        &format!("📎 {}", attachments.join(", ")),
+                        t.text_secondary,
+                    );
                 }
             }
-            AeItem::Turn { summary, details, expanded } => {
-                ctx.hits.push(r, HitTarget::Sidebar(SidebarItem::AeItem(*idx)));
+            AeItem::Turn {
+                summary,
+                details,
+                expanded,
+            } => {
+                ctx.hits
+                    .push(r, HitTarget::Sidebar(SidebarItem::AeItem(*idx)));
                 ctx.label_small(
                     Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh),
                     &format!("{} {summary}", if *expanded { "▾" } else { "▸" }),
@@ -204,27 +279,60 @@ pub fn draw_chat(ctx: &mut Ctx, body: Rect, state: &ShellState) {
                 );
                 if *expanded {
                     for (j, d) in details.iter().take(20).enumerate() {
-                        ctx.label_small(Rect::new(r.x + 20.0, r.y + 2.0 + lh * (j + 1) as f32, r.w - 28.0, lh), d, t.text_secondary);
+                        ctx.label_small(
+                            Rect::new(r.x + 20.0, r.y + 2.0 + lh * (j + 1) as f32, r.w - 28.0, lh),
+                            d,
+                            t.text_secondary,
+                        );
                     }
                 }
             }
-            AeItem::Question { text, options, answered, .. } => {
+            AeItem::Question {
+                text,
+                options,
+                answered,
+                ..
+            } => {
                 ctx.scene.fill_rounded(r, with_alpha(t.warning, 0.1), 4.0);
                 ctx.scene.stroke(r, with_alpha(t.warning, 0.6), 1.0);
-                ctx.scene.text_bold(Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh), (small * 0.85).round(), t.warning, Align::Left, "QUESTION");
+                ctx.scene.text_bold(
+                    Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh),
+                    (small * 0.85).round(),
+                    t.warning,
+                    Align::Left,
+                    "QUESTION",
+                );
                 let qh = wrapped_lines(text, r.w - 16.0, cell) as f32 * lh;
-                ctx.scene.paragraph(Rect::new(r.x + 8.0, r.y + 2.0 + lh, r.w - 16.0, qh), small, t.text_primary, text.clone());
+                ctx.scene.paragraph(
+                    Rect::new(r.x + 8.0, r.y + 2.0 + lh, r.w - 16.0, qh),
+                    small,
+                    t.text_primary,
+                    text.clone(),
+                );
                 let mut oy = r.y + 2.0 + lh + qh + 2.0;
                 if let Some(a) = answered {
-                    ctx.label_small(Rect::new(r.x + 8.0, oy, r.w - 16.0, lh), &format!("answered: {a}"), t.text_dim);
+                    ctx.label_small(
+                        Rect::new(r.x + 8.0, oy, r.w - 16.0, lh),
+                        &format!("answered: {a}"),
+                        t.text_dim,
+                    );
                 } else {
                     for (j, o) in options.iter().enumerate() {
                         let b = Rect::new(r.x + 8.0, oy, r.w - 16.0, lh * 1.2);
-                        ctx.chip(b, &format!("{}. {o}", j + 1), false, HitTarget::Sidebar(SidebarItem::AeOption(*idx, j)));
+                        ctx.chip(
+                            b,
+                            &format!("{}. {o}", j + 1),
+                            false,
+                            HitTarget::Sidebar(SidebarItem::AeOption(*idx, j)),
+                        );
                         oy += lh * 1.3;
                     }
                     if options.is_empty() {
-                        ctx.label_small(Rect::new(r.x + 8.0, oy, r.w - 16.0, lh), "type your answer below and press Enter", t.text_dim);
+                        ctx.label_small(
+                            Rect::new(r.x + 8.0, oy, r.w - 16.0, lh),
+                            "type your answer below and press Enter",
+                            t.text_dim,
+                        );
                     }
                 }
             }
@@ -234,12 +342,21 @@ pub fn draw_chat(ctx: &mut Ctx, body: Rect, state: &ShellState) {
                     "warn" => t.warning,
                     _ => t.text_dim,
                 };
-                ctx.scene.paragraph(Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, r.h), small, c, format!("· {text}"));
+                ctx.scene.paragraph(
+                    Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, r.h),
+                    small,
+                    c,
+                    format!("· {text}"),
+                );
             }
         }
     }
     if skip > 0 {
-        ctx.label_small(Rect::new(area.x, area.bottom() - lh, area.w, lh), "▼ newer below (scroll)", t.text_dim);
+        ctx.label_small(
+            Rect::new(area.x, area.bottom() - lh, area.w, lh),
+            "▼ newer below (scroll)",
+            t.text_dim,
+        );
     }
     let _ = AetherisStatus::Idle;
 }
@@ -267,25 +384,51 @@ pub fn draw_approval(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     let inner = ctx.frame(panel, Some(title));
     ctx.hits.push(panel, HitTarget::OverlayPanel);
     let mut y = inner.y;
-    ctx.scene.paragraph(Rect::new(inner.x, y, inner.w, line * 2.0), ctx.small(), t.text_secondary, format!("Why: {}", a.reason));
+    ctx.scene.paragraph(
+        Rect::new(inner.x, y, inner.w, line * 2.0),
+        ctx.small(),
+        t.text_secondary,
+        format!("Why: {}", a.reason),
+    );
     y += line * 2.0;
     if !a.cwd.is_empty() {
-        ctx.label_small(Rect::new(inner.x, y, inner.w, line), &format!("in {}", a.cwd), t.text_dim);
+        ctx.label_small(
+            Rect::new(inner.x, y, inner.w, line),
+            &format!("in {}", a.cwd),
+            t.text_dim,
+        );
         y += line;
     }
     let box_h = detail_lines as f32 * (ctx.small() * 1.4).round() + 12.0;
     let dr = Rect::new(inner.x, y, inner.w, box_h);
     ctx.scene.fill(dr, with_alpha(t.background, 0.9));
     ctx.scene.stroke(dr, with_alpha(t.warning, 0.7), 1.0);
-    ctx.scene.paragraph(dr.inset(6.0), ctx.small(), t.text_primary, a.detail.clone());
+    ctx.scene
+        .paragraph(dr.inset(6.0), ctx.small(), t.text_primary, a.detail.clone());
     y += box_h + 10.0;
     let bw = (inner.w - 16.0) / 3.0;
     let bh = line * 1.5;
-    ctx.button(Rect::new(inner.x, y, bw, bh), "APPROVE ONCE", HitTarget::Approve(0), false, true);
-    ctx.button(Rect::new(inner.x + bw + 8.0, y, bw, bh), "DENY", HitTarget::Approve(1), false, true);
+    ctx.button(
+        Rect::new(inner.x, y, bw, bh),
+        "APPROVE ONCE",
+        HitTarget::Approve(0),
+        false,
+        true,
+    );
+    ctx.button(
+        Rect::new(inner.x + bw + 8.0, y, bw, bh),
+        "DENY",
+        HitTarget::Approve(1),
+        false,
+        true,
+    );
     ctx.button(
         Rect::new(inner.x + 2.0 * (bw + 8.0), y, bw, bh),
-        if a.action == "exec" { "ALWAYS ALLOW THIS" } else { "ALWAYS ALLOW" },
+        if a.action == "exec" {
+            "ALWAYS ALLOW THIS"
+        } else {
+            "ALWAYS ALLOW"
+        },
         HitTarget::Approve(2),
         false,
         true,

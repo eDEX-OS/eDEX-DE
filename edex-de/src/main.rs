@@ -1,6 +1,7 @@
 //! eDEX-DE: the shell process. `edex-de run` draws the panels on Hyprland's layer shell;
 //! `edex-de ipc …` talks to a running shell.
 
+mod aetheris_ui;
 mod app;
 mod desktop;
 mod events;

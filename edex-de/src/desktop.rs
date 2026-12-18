@@ -686,6 +686,16 @@ pub fn sidebar_click(
         | SidebarItem::FsEntry(_)
         | SidebarItem::FsParent
         | SidebarItem::Panel => {}
+        SidebarItem::AeThread(_)
+        | SidebarItem::AeInput
+        | SidebarItem::AeSend
+        | SidebarItem::AeStop
+        | SidebarItem::AeShare(_)
+        | SidebarItem::AeMic
+        | SidebarItem::AeItem(_)
+        | SidebarItem::AeOption(..)
+        | SidebarItem::AeScrollUp
+        | SidebarItem::AeScrollDown => crate::aetheris_ui::sidebar_click(app, platform, item),
     }
     app.mark_overlay_dirty();
 }

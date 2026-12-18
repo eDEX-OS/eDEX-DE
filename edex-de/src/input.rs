@@ -647,7 +647,7 @@ fn canvas_click(
         HitTarget::Status(item) => status_click(app, platform, item, btn),
         HitTarget::Bar(item) => crate::desktop::bar_click(app, platform, item, btn),
         HitTarget::Tray(i) => crate::desktop::tray_click(app, platform, i, btn, x as i32, y as i32),
-        HitTarget::Sidebar(_) | HitTarget::Dock(_) => {}
+        HitTarget::Sidebar(_) | HitTarget::Dock(_) | HitTarget::Approve(_) => {}
         HitTarget::None
         | HitTarget::OverlayItem(_)
         | HitTarget::OverlayClose
