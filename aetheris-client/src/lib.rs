@@ -1,0 +1,556 @@
+//! Client for the Aetheris app protocol, as a paired **desktop** device: pairing and token rotation,
+//! threads and their events, writing, attachments, voice, the event stream and the device channel.
+//!
+//! Everything is blocking (run it on worker threads). Written from the protocol document
+//! (`docs/protocol.md` of the Aetheris app) only.
+
+mod client;
+pub mod secret;
+pub mod sse;
+
+pub use client::Client;
+
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+// ---------------------------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------------------------
+
+/// What went wrong with a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// `401`: bad, expired or revoked token (the device was removed on the website).
+    Unauthorized,
+    /// `403`: the device lacks a scope (`scope` names it when the server said which).
+    Forbidden { scope: Option<String> },
+    /// `404`: unknown thread, question, attachment or request (or voice is off, for `tts`).
+    NotFound,
+    /// `409`: the state does not allow it; the server's `error` text.
+    Conflict(String),
+    /// Any other non-success status, with the server's `error` text (or the body).
+    Http(u16, String),
+    /// Could not connect, TLS failed, the connection broke, or the URL is unusable.
+    Network(String),
+    /// The response (or input) could not be understood.
+    Parse(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Unauthorized => write!(f, "not authorised (the token is invalid or expired)"),
+            Error::Forbidden { scope: Some(s) } => write!(f, "this device lacks the {s} scope"),
+            Error::Forbidden { scope: None } => write!(f, "forbidden"),
+            Error::NotFound => write!(f, "not found"),
+            Error::Conflict(m) => write!(f, "conflict: {m}"),
+            Error::Http(code, m) if m.is_empty() => write!(f, "HTTP {code}"),
+            Error::Http(code, m) => write!(f, "HTTP {code}: {m}"),
+            Error::Network(m) => write!(f, "network error: {m}"),
+            Error::Parse(m) => write!(f, "invalid response: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+// ---------------------------------------------------------------------------------------------
+// Instance URL
+// ---------------------------------------------------------------------------------------------
+
+fn is_loopback(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+fn valid_host(host: &str) -> bool {
+    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return inner.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
+}
+
+/// Normalises what the owner typed into an instance base URL: `"aetheris.example.com/"` →
+/// `"https://aetheris.example.com"`. `https://` is always used, except that `http://` is kept for
+/// `localhost`, `127.0.0.1` and `[::1]` (also chosen when such a host is typed without a scheme); an
+/// `http://` URL for any other host is upgraded. A port and a path prefix are kept, trailing slashes,
+/// query and fragment dropped. Empty input, other schemes, credentials and malformed hosts are errors.
+pub fn normalise_url(input: &str) -> Result<String> {
+    let bad = |why: &str| Error::Parse(format!("not an instance URL ({why}): {input:?}"));
+    let s = input.trim();
+    if s.is_empty() {
+        return Err(bad("empty"));
+    }
+    if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(bad("contains spaces"));
+    }
+    let (scheme, rest) = match s.find("://") {
+        Some(i) => {
+            let scheme = s[..i].to_ascii_lowercase();
+            if scheme != "https" && scheme != "http" {
+                return Err(bad("only https:// is supported"));
+            }
+            (Some(scheme), &s[i + 3..])
+        }
+        None => (None, s),
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    if authority.contains('@') {
+        return Err(bad("credentials are not allowed"));
+    }
+    // Split host and port; IPv6 literals are bracketed.
+    let (host, port) = if authority.starts_with('[') {
+        match authority.find(']') {
+            Some(end) => {
+                let host = &authority[..=end];
+                match &authority[end + 1..] {
+                    "" => (host, None),
+                    p => match p.strip_prefix(':') {
+                        Some(p) => (host, Some(p)),
+                        None => return Err(bad("malformed host")),
+                    },
+                }
+            }
+            None => return Err(bad("malformed host")),
+        }
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        }
+    };
+    let host = host.to_ascii_lowercase();
+    if !valid_host(&host) {
+        return Err(bad("malformed host"));
+    }
+    let port = match port {
+        None => None,
+        Some(p) => match p.parse::<u16>() {
+            Ok(n) if n > 0 && p.chars().all(|c| c.is_ascii_digit()) => Some(n),
+            _ => return Err(bad("bad port")),
+        },
+    };
+    let scheme = if is_loopback(&host) {
+        scheme.unwrap_or_else(|| "http".into())
+    } else {
+        "https".into()
+    };
+    let path = path.trim_end_matches('/');
+    if path.contains("//") {
+        return Err(bad("malformed path"));
+    }
+    let mut out = format!("{scheme}://{host}");
+    if let Some(p) = port {
+        out.push_str(&format!(":{p}"));
+    }
+    out.push_str(path);
+    Ok(out)
+}
+
+/// Parses a pairing link (`aetheris://pair?server=<PUBLIC_URL>&code=<code>`, the Devices page's QR)
+/// into the normalised server URL and the code.
+pub fn parse_pair_link(link: &str) -> Option<(String, String)> {
+    let query = link.trim().strip_prefix("aetheris://pair?")?;
+    let mut server = None;
+    let mut code = None;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let v = client::percent_decode(v);
+        match k {
+            "server" => server = Some(v),
+            "code" => code = Some(v),
+            _ => {}
+        }
+    }
+    let server = normalise_url(&server?).ok()?;
+    let code = code.filter(|c| !c.is_empty())?;
+    Some((server, code))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Data
+// ---------------------------------------------------------------------------------------------
+
+fn null_as_default<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+fn lenient_u64<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<u64>, D::Error> {
+    Ok(match Option::<Value>::deserialize(d)? {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_f64().filter(|f| *f >= 0.0).map(|f| f.round() as u64)),
+        Some(Value::String(s)) => s.trim().parse().ok(),
+        _ => None,
+    })
+}
+
+/// The instance, from `GET /api/instance` (or the `instance` of a pairing; `version` is then empty).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct Instance {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub url: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub version: String,
+}
+
+/// This device as the server knows it.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct DeviceInfo {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub scopes: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub caps: Vec<String>,
+    /// Unix seconds when the token stops working, or `None` (never).
+    #[serde(default)]
+    pub expires_at: Option<f64>,
+}
+
+/// The result of pairing.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Paired {
+    pub token: String,
+    pub device: DeviceInfo,
+    #[serde(default)]
+    pub instance: Instance,
+}
+
+/// Something that happened in a thread. `id` is present on persisted events only (live deltas have
+/// none); `turn` groups the events of one turn.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct Event {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    pub ts: f64,
+    pub thread: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+    #[serde(default)]
+    pub data: serde_json::Value,
+}
+
+impl Event {
+    /// Whether the event is stored and replayed (it has an id).
+    pub fn is_persisted(&self) -> bool {
+        self.id.is_some()
+    }
+}
+
+/// A project's worker. Unknown `state`s are to be treated like `idle`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct Worker {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub state: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub activity: String,
+}
+
+/// A conversation: `main` or `project:<key>`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(from = "RawThread")]
+pub struct Thread {
+    pub id: String,
+    /// `main` or `project`.
+    pub kind: String,
+    pub title: String,
+    pub project: Option<String>,
+    pub worker: Option<Worker>,
+    pub paused: bool,
+    pub pending_questions: u32,
+    pub archived: bool,
+    /// The newest event's preview line (`last.preview`).
+    pub last_preview: Option<String>,
+    /// The weekly usage object (on `main`, newer servers only).
+    pub usage: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct RawLast {
+    #[serde(default)]
+    preview: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawThread {
+    id: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    worker: Option<Worker>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    paused: bool,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    pending_questions: Option<u64>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    archived: bool,
+    #[serde(default)]
+    last: Option<RawLast>,
+    #[serde(default)]
+    usage: Option<Value>,
+}
+
+impl From<RawThread> for Thread {
+    fn from(r: RawThread) -> Self {
+        let kind = r.kind.filter(|k| !k.is_empty()).unwrap_or_else(|| {
+            if r.id.starts_with("project:") {
+                "project".into()
+            } else {
+                r.id.clone()
+            }
+        });
+        let title = r
+            .title
+            .filter(|t| !t.is_empty())
+            .or_else(|| r.project.clone())
+            .unwrap_or_else(|| r.id.clone());
+        Thread {
+            id: r.id,
+            kind,
+            title,
+            project: r.project,
+            worker: r.worker,
+            paused: r.paused,
+            pending_questions: r.pending_questions.unwrap_or(0).min(u32::MAX as u64) as u32,
+            archived: r.archived,
+            last_preview: r.last.and_then(|l| l.preview),
+            usage: r.usage.filter(|u| !u.is_null()),
+        }
+    }
+}
+
+/// An uploaded image or document.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct Attachment {
+    pub id: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub mime: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub size: u64,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
+impl Attachment {
+    /// Images show inline; everything else is a document chip.
+    pub fn is_image(&self) -> bool {
+        self.mime.starts_with("image/")
+    }
+}
+
+/// What Aetheris asks of this device over the channel.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct DeviceRequest {
+    pub rid: String,
+    /// `exec`, `open_url`, `screenshot`, `clipboard` or `notify`.
+    pub action: String,
+    #[serde(default)]
+    pub args: serde_json::Value,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub reason: String,
+    /// Seconds Aetheris waits (default 300).
+    #[serde(default = "default_timeout", deserialize_with = "lenient_timeout")]
+    pub timeout: u64,
+}
+
+fn default_timeout() -> u64 {
+    300
+}
+
+fn lenient_timeout<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<u64, D::Error> {
+    Ok(lenient_u64(d)?.unwrap_or(300))
+}
+
+/// An event on the device channel.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChannelEvent {
+    /// First event: what may actually be asked (`actions`) and the device's scopes.
+    Hello {
+        actions: Vec<String>,
+        scopes: Vec<String>,
+    },
+    Request(DeviceRequest),
+    /// Aetheris stopped waiting: close the card, don't run it any more.
+    Cancel {
+        rid: String,
+    },
+}
+
+/// The answer to a [`DeviceRequest`] (`POST /api/device/results`). `None` fields are left out.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct DeviceResult {
+    pub rid: String,
+    /// `approved`, `denied` or `error`.
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stderr: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Parsing helpers (shared by the client and tests)
+// ---------------------------------------------------------------------------------------------
+
+/// Parses one event's JSON (an SSE `data` payload or an element of `events`).
+pub fn parse_event(data: &str) -> Result<Event> {
+    serde_json::from_str(data).map_err(|e| Error::Parse(format!("event: {e}")))
+}
+
+fn strings(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Parses a device channel SSE event (`event:` name and `data`). `None` for unknown kinds or
+/// malformed payloads (they are skipped).
+pub fn parse_channel_event(event: &str, data: &str) -> Option<ChannelEvent> {
+    let v: Value = serde_json::from_str(data).ok()?;
+    let kind = v
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|k| !k.is_empty())
+        .unwrap_or(event);
+    let body = v.get("data").cloned().unwrap_or(Value::Null);
+    match kind {
+        "hello" => {
+            let device = body.get("device");
+            Some(ChannelEvent::Hello {
+                actions: strings(device.and_then(|d| d.get("actions"))),
+                scopes: strings(device.and_then(|d| d.get("scopes"))),
+            })
+        }
+        "request" => serde_json::from_value::<DeviceRequest>(body)
+            .ok()
+            .filter(|r| !r.rid.is_empty())
+            .map(ChannelEvent::Request),
+        "cancel" => body
+            .get("rid")
+            .and_then(Value::as_str)
+            .map(|rid| ChannelEvent::Cancel { rid: rid.into() }),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Turn summary
+// ---------------------------------------------------------------------------------------------
+
+fn plural(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn duration(secs: f64) -> String {
+    let s = (secs.round() as u64).max(1);
+    if s < 60 {
+        format!("{s} s")
+    } else if s.is_multiple_of(60) {
+        format!("{} min", s / 60)
+    } else {
+        format!("{} min {} s", s / 60, s % 60)
+    }
+}
+
+fn num(v: &Value, key: &str) -> f64 {
+    match v.get(key) {
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+        Some(Value::String(s)) => s.trim().parse().unwrap_or(0.0),
+        _ => 0.0,
+    }
+    .max(0.0)
+}
+
+/// The collapsed line for a finished turn, from its `turn_end` data (the event's `data` object, or
+/// the whole event, whose `data` is then used):
+/// `"Thought for 12 s, ran 3 tool calls and 1 bash script"`. Zero parts are left out ("Thought for
+/// 4 s", "Ran 1 tool call"); a turn with neither says how long it took ("Finished in 3 s"). An
+/// `error` or `interrupted` status is appended ("… · interrupted").
+pub fn turn_summary(turn_end: &serde_json::Value) -> String {
+    let d = match turn_end.get("data") {
+        Some(inner) if inner.is_object() && turn_end.get("kind").is_some() => inner,
+        _ => turn_end,
+    };
+    let thinking = num(d, "thinking_seconds");
+    let tools = num(d, "tool_calls").round() as u64;
+    let bash = num(d, "bash_calls").round() as u64;
+    let seconds = num(d, "seconds");
+
+    let mut calls = Vec::new();
+    if tools > 0 {
+        calls.push(plural(tools, "tool call", "tool calls"));
+    }
+    if bash > 0 {
+        calls.push(plural(bash, "bash script", "bash scripts"));
+    }
+    let calls = calls.join(" and ");
+
+    let mut line = match (thinking > 0.0, calls.is_empty()) {
+        (true, false) => format!("Thought for {}, ran {calls}", duration(thinking)),
+        (true, true) => format!("Thought for {}", duration(thinking)),
+        (false, false) => format!("Ran {calls}"),
+        (false, true) if seconds > 0.0 => format!("Finished in {}", duration(seconds)),
+        (false, true) => "Finished".to_string(),
+    };
+    match d.get("status").and_then(Value::as_str) {
+        Some("error") => line.push_str(" · error"),
+        Some("interrupted") => line.push_str(" · interrupted"),
+        _ => {}
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests;

@@ -15,6 +15,7 @@ members = [
     "ipc",
     "system",
     "desktop-bus",
+    "aetheris-client",
 ]
 resolver = "2"
 
