@@ -16,6 +16,7 @@ mod id {
     pub const EXPORT: u32 = 2002;
     pub const IMPORT_PATH: u32 = 2003;
     pub const IMPORT: u32 = 2004;
+    pub const GALLERY: u32 = 2005;
     pub const THEME: u32 = 2010;
     pub const ACCENT: u32 = 2011;
     pub const ACCENT_WALL: u32 = 2012;
@@ -113,6 +114,7 @@ pub fn sections(app: &App, form: Form) -> Form {
         .position(|t| *t == p.palette.theme)
         .unwrap_or(0);
     let mut gallery = vec![
+        button(id::GALLERY, "See every preset side by side", "GALLERY"),
         choice_owned(id::PRESET, "Preset (applies live)", names, sel),
         note(
             0,
@@ -407,6 +409,11 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
                     }
                 }
             }
+            return;
+        }
+        id::GALLERY => {
+            app.close_overlay(platform);
+            app.open_overlay(platform, ui::state::OverlayKind::Gallery);
             return;
         }
         id::RESET => {

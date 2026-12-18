@@ -230,3 +230,31 @@ mod tests {
         assert!(parse_overlay("bogus").is_err());
     }
 }
+
+/// Render a small thumbnail of `preset` with the shell's own GPU context (Settings gallery).
+/// `width`×`height` are physical pixels of a 1920×1200 logical screen.
+pub fn thumbnail(
+    gpu: &mut GpuContext,
+    preset: &Preset,
+    themes: &BTreeMap<String, Theme>,
+    width: u32,
+    height: u32,
+) -> Result<ui::scene::ImageData> {
+    let theme = theme_for(preset, themes);
+    let metrics = gpu.metrics(preset.typography.ui_size, preset.typography.mono_size);
+    let state = preview_state(preset, theme, metrics);
+    let scale = width as f32 / 1920.0;
+    let mut target = OffscreenRenderer::new(gpu, width, height, scale)?;
+    let (lw, lh) = target.logical_size();
+    let scenes = scenes(&state, lw, lh);
+    let layers: Vec<Layer> = scenes
+        .iter()
+        .map(|(scene, x, y)| Layer {
+            scene,
+            x: *x,
+            y: *y,
+        })
+        .collect();
+    let pixels = target.render_layers(gpu, &layers)?;
+    Ok(ui::scene::ImageData::new(width, height, pixels))
+}

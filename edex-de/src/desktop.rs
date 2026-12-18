@@ -36,6 +36,8 @@ pub struct DesktopState {
     pub menu: Option<(String, desktop_bus::MenuNode, Vec<i32>)>,
     /// Wallpaper path currently loaded (or loading).
     pub wallpaper_path: Option<PathBuf>,
+    /// Gallery thumbnails by preset id + content.
+    pub thumbs: std::collections::HashMap<String, std::sync::Arc<ui::scene::ImageData>>,
 }
 
 impl DesktopState {
@@ -1014,6 +1016,58 @@ pub fn dock_click(app: &mut App, platform: &mut Platform<AppEvent>, index: usize
         warn!("dock launch {}: {e:#}", item.id);
     }
     let _ = platform;
+}
+
+// ─── Gallery ─────────────────────────────────────────────────────────────────
+
+/// Fill the gallery: every preset with a thumbnail rendered offscreen (cached per preset).
+pub fn prepare_gallery(app: &mut App) {
+    let store = app.desktop.store().clone();
+    let active = app.config.appearance.preset.clone();
+    let mut items = Vec::new();
+    for info in store.list() {
+        let Ok(preset) = store.resolve(&info.id) else {
+            continue;
+        };
+        let key = format!("{}:{:x}", info.id, hash(format!("{preset:?}").as_bytes()));
+        let image = match app.desktop.thumbs.get(&key) {
+            Some(img) => Some(img.clone()),
+            None => match crate::preview::thumbnail(&mut app.gpu, &preset, &app.themes, 480, 300) {
+                Ok(img) => {
+                    let img = std::sync::Arc::new(img);
+                    app.desktop.thumbs.insert(key, img.clone());
+                    Some(img)
+                }
+                Err(e) => {
+                    warn!("thumbnail {}: {e:#}", info.id);
+                    None
+                }
+            },
+        };
+        items.push(ui::state::GalleryItem {
+            active: info.id == active,
+            id: info.id,
+            name: info.name,
+            description: info.description,
+            image,
+        });
+    }
+    // Thumbnails reset the shared font family's metrics: restore the shell's own.
+    let c = &app.config;
+    app.state.metrics = app
+        .gpu
+        .metrics(c.appearance.font_size, c.terminal.font_size);
+    app.state.gallery = items;
+}
+
+pub fn gallery_click(app: &mut App, platform: &mut Platform<AppEvent>, i: u32) {
+    let Some(id) = app.state.gallery.get(i as usize).map(|g| g.id.clone()) else {
+        return;
+    };
+    app.close_overlay(platform);
+    if let Err(e) = set_preset(app, platform, &id) {
+        warn!("preset {id}: {e}");
+    }
 }
 
 // ─── Overview ────────────────────────────────────────────────────────────────

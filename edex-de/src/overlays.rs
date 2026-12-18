@@ -63,6 +63,7 @@ pub fn prepare(app: &mut App, kind: OverlayKind) {
         }
         OverlayKind::Overview => crate::desktop::prepare_overview(app),
         OverlayKind::Approval => {}
+        OverlayKind::Gallery => crate::desktop::prepare_gallery(app),
         OverlayKind::LeftSidebar | OverlayKind::Cheatsheet | OverlayKind::TrayMenu => {}
     }
 }
@@ -304,7 +305,8 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
         | OverlayKind::Cheatsheet
         | OverlayKind::TrayMenu
         | OverlayKind::Overview
-        | OverlayKind::Approval => {}
+        | OverlayKind::Approval
+        | OverlayKind::Gallery => {}
         OverlayKind::Launcher => {
             let l = &mut app.state.launcher;
             match key.keysym {
@@ -539,6 +541,11 @@ pub fn click(
         OverlayKind::Overview => {
             if let HitTarget::OverlayItem(i) = target {
                 crate::desktop::overview_click(app, platform, i);
+            }
+        }
+        OverlayKind::Gallery => {
+            if let HitTarget::OverlayItem(i) = target {
+                crate::desktop::gallery_click(app, platform, i);
             }
         }
         OverlayKind::Approval => {

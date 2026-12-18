@@ -121,6 +121,16 @@ pub struct TrayView {
     pub icon: Option<String>,
 }
 
+/// One card in the look-preset gallery.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GalleryItem {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub active: bool,
+    pub image: Option<std::sync::Arc<crate::scene::ImageData>>,
+}
+
 /// Workspace overview (SUPER+Tab).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OverviewView {
@@ -314,6 +324,8 @@ pub enum OverlayKind {
     Overview,
     /// Aetheris asks to run something on this desktop.
     Approval,
+    /// Look presets with live thumbnails.
+    Gallery,
     Launcher,
     Settings,
     Privacy,
@@ -528,6 +540,7 @@ pub struct ShellState {
     pub dock_items: Vec<DockItemView>,
     pub overview: OverviewView,
     pub ae: AetherisView,
+    pub gallery: Vec<GalleryItem>,
     pub approvals: Vec<ApprovalView>,
     /// The autohide dock is showing.
     pub dock_shown: bool,
@@ -591,6 +604,7 @@ impl ShellState {
             dock_items: Vec::new(),
             overview: OverviewView::default(),
             ae: AetherisView::default(),
+            gallery: Vec::new(),
             approvals: Vec::new(),
             dock_shown: false,
         }
