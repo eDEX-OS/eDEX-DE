@@ -57,6 +57,17 @@ pub enum SidebarItem {
     FsEntry(usize),
     FsParent,
     Panel,
+    /// Aetheris chat controls.
+    AeThread(usize),
+    AeInput,
+    AeSend,
+    AeStop,
+    AeShare(u8),
+    AeMic,
+    AeItem(usize),
+    AeOption(usize, usize),
+    AeScrollUp,
+    AeScrollDown,
 }
 
 /// What a pointer position resolves to.
@@ -88,6 +99,8 @@ pub enum HitTarget {
     Status(StatusItem),
     Bar(BarItem),
     Tray(usize),
+    /// Approval card buttons: 0 approve once, 1 deny, 2 always allow.
+    Approve(u8),
     Dock(usize),
     Sidebar(SidebarItem),
     Clock,

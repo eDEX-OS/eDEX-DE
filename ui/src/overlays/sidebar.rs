@@ -117,7 +117,7 @@ pub fn draw_left(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
         "calendar" => calendar(ctx, body, state),
         "media" => media(ctx, body, state),
         "quick-toggles" => toggles(ctx, body, state),
-        _ => aetheris(ctx, body, state),
+        _ => crate::overlays::aetheris::draw_chat(ctx, body, state),
     }
 }
 

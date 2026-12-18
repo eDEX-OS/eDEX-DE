@@ -184,6 +184,78 @@ pub struct TrayMenuRow {
     pub submenu: bool,
 }
 
+/// The Aetheris chat in the left sidebar.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AetherisView {
+    pub paired: bool,
+    pub connected: bool,
+    pub instance: String,
+    pub threads: Vec<AeThreadView>,
+    /// Current thread id (`main` or `project:<key>`).
+    pub thread: String,
+    pub items: Vec<AeItem>,
+    /// Text streaming in for the open turn (thinking is only kept when shown).
+    pub stream_thinking: String,
+    pub stream_text: String,
+    pub turn_open: bool,
+    pub show_thinking: bool,
+    pub input: String,
+    pub editing: bool,
+    /// Context the owner chose to attach to the next message (labels).
+    pub pending: Vec<String>,
+    /// Lines scrolled up from the bottom.
+    pub scroll: usize,
+    pub status_line: String,
+    pub usage_line: Option<String>,
+    pub recording: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AeThreadView {
+    pub id: String,
+    pub title: String,
+    /// Worker state (`running`, `background`, `idle`, …) or empty.
+    pub state: String,
+    pub pending_questions: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AeItem {
+    Message {
+        role: String,
+        source: String,
+        text: String,
+        attachments: Vec<String>,
+    },
+    /// A finished turn, collapsed ("Thought for …"); `details` shown when expanded.
+    Turn {
+        summary: String,
+        details: Vec<String>,
+        expanded: bool,
+    },
+    Question {
+        qid: String,
+        text: String,
+        options: Vec<String>,
+        answered: Option<String>,
+    },
+    Notice {
+        text: String,
+        level: String,
+    },
+}
+
+/// A request from Aetheris to act on this desktop, waiting for the owner.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ApprovalView {
+    pub rid: String,
+    pub action: String,
+    /// The command, URL or app, shown in full.
+    pub detail: String,
+    pub cwd: String,
+    pub reason: String,
+}
+
 /// Aetheris connection state for the bar dot and the left sidebar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AetherisStatus {
@@ -240,6 +312,8 @@ pub enum OverlayKind {
     TrayMenu,
     /// Workspaces and their windows.
     Overview,
+    /// Aetheris asks to run something on this desktop.
+    Approval,
     Launcher,
     Settings,
     Privacy,
@@ -453,6 +527,8 @@ pub struct ShellState {
     pub tray_menu: Option<TrayMenuView>,
     pub dock_items: Vec<DockItemView>,
     pub overview: OverviewView,
+    pub ae: AetherisView,
+    pub approvals: Vec<ApprovalView>,
     /// The autohide dock is showing.
     pub dock_shown: bool,
     /// Desktop wallpaper (desktop mode).
@@ -514,6 +590,8 @@ impl ShellState {
             tray_menu: None,
             dock_items: Vec::new(),
             overview: OverviewView::default(),
+            ae: AetherisView::default(),
+            approvals: Vec::new(),
             dock_shown: false,
         }
     }

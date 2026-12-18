@@ -1,0 +1,303 @@
+//! The Aetheris chat (left sidebar tab) and the approval card for desktop actions.
+
+use crate::{
+    geometry::{with_alpha, Rect},
+    hit::{HitTarget, SidebarItem},
+    panels::bar::glyph,
+    scene::Align,
+    state::{AeItem, AetherisStatus, ShellState},
+    widgets::Ctx,
+};
+
+/// Labels of the context-sharing buttons, in `AeShare(i)` order.
+pub const SHARE: [&str; 4] = ["SCREEN", "REGION", "WINDOW", "CLIPBOARD"];
+
+/// Rough wrapped line count for `text` in `width` (mono-width estimate).
+fn wrapped_lines(text: &str, width: f32, cell: f32) -> usize {
+    let cols = (width / cell).floor().max(8.0) as usize;
+    text.lines()
+        .map(|l| unicode_width::UnicodeWidthStr::width(l).div_ceil(cols).max(1))
+        .sum::<usize>()
+        .max(1)
+}
+
+pub fn draw_chat(ctx: &mut Ctx, body: Rect, state: &ShellState) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let ae = &state.ae;
+    let small = ctx.small();
+    if !ae.paired {
+        ctx.scene.text_bold(
+            Rect::new(body.x, body.y, body.w, line * 1.4),
+            (ctx.font() * 1.2).round(),
+            t.border,
+            Align::Left,
+            format!("{} AETHERIS", glyph::AETHERIS),
+        );
+        ctx.scene.paragraph(
+            Rect::new(body.x, body.y + line * 2.0, body.w, line * 6.0),
+            small,
+            t.text_secondary,
+            "Not paired. Open Settings → Aetheris, enter your instance URL and the 8-character code from the web app's Settings → Devices (choose Desktop).",
+        );
+        return;
+    }
+    // Thread chips.
+    let chip_h = (line * 1.25).round();
+    let mut x = body.x;
+    for (i, th) in ae.threads.iter().enumerate().take(6) {
+        let dot = match th.state.as_str() {
+            "running" => "● ",
+            "background" => "◌ ",
+            _ => "",
+        };
+        let q = if th.pending_questions > 0 { " ?" } else { "" };
+        let label = format!("{dot}{}{q}", th.title);
+        let w = ((unicode_width::UnicodeWidthStr::width(label.as_str()) as f32 + 2.0) * ctx.metrics.cell_w * 0.85)
+            .min(body.right() - x);
+        if w < 30.0 {
+            break;
+        }
+        ctx.chip(
+            Rect::new(x, body.y, w, chip_h),
+            &label,
+            th.id == ae.thread,
+            HitTarget::Sidebar(SidebarItem::AeThread(i)),
+        );
+        x += w + 4.0;
+    }
+    let status = if ae.connected {
+        ae.status_line.clone()
+    } else {
+        "offline: reconnecting…".to_string()
+    };
+    ctx.label_small(
+        Rect::new(body.x, body.y + chip_h + 2.0, body.w, line),
+        &match &ae.usage_line {
+            Some(u) => format!("{status}  ·  {u}"),
+            None => status,
+        },
+        if ae.connected { t.text_dim } else { t.warning },
+    );
+    // Composer at the bottom: pending attachments, input, buttons.
+    let btn_h = (line * 1.2).round();
+    let input_h = (line * 1.6).round();
+    let bottom = body.bottom();
+    let btn_y = bottom - btn_h;
+    let input_y = btn_y - 4.0 - input_h;
+    let pend_y = input_y - if ae.pending.is_empty() { 0.0 } else { line + 2.0 };
+    let n_btn = SHARE.len() + 2;
+    let bw = (body.w - 4.0 * (n_btn as f32 - 1.0)) / n_btn as f32;
+    for (i, label) in SHARE.iter().enumerate() {
+        ctx.chip(
+            Rect::new(body.x + i as f32 * (bw + 4.0), btn_y, bw, btn_h),
+            label,
+            false,
+            HitTarget::Sidebar(SidebarItem::AeShare(i as u8)),
+        );
+    }
+    ctx.chip(
+        Rect::new(body.x + SHARE.len() as f32 * (bw + 4.0), btn_y, bw, btn_h),
+        if ae.recording { "● REC" } else { "MIC" },
+        ae.recording,
+        HitTarget::Sidebar(SidebarItem::AeMic),
+    );
+    ctx.chip(
+        Rect::new(body.x + (SHARE.len() + 1) as f32 * (bw + 4.0), btn_y, bw, btn_h),
+        if ae.turn_open { "STOP" } else { "SEND" },
+        ae.turn_open,
+        HitTarget::Sidebar(if ae.turn_open { SidebarItem::AeStop } else { SidebarItem::AeSend }),
+    );
+    ctx.text_input(
+        Rect::new(body.x, input_y, body.w, input_h),
+        &ae.input,
+        "message Aetheris…  (Enter sends)",
+        ae.editing,
+        false,
+        HitTarget::Sidebar(SidebarItem::AeInput),
+    );
+    if !ae.pending.is_empty() {
+        ctx.label_small(
+            Rect::new(body.x, pend_y, body.w, line),
+            &format!("attached: {}", ae.pending.join(", ")),
+            t.accent,
+        );
+    }
+    // Timeline, bottom-aligned, newest last.
+    let top = body.y + chip_h + line + 6.0;
+    let area = Rect::new(body.x, top, body.w, (pend_y - 6.0 - top).max(0.0));
+    let cell = ctx.metrics.cell_w * 0.9;
+    let lh = (small * 1.4).round();
+    let mut blocks: Vec<(f32, usize)> = Vec::new(); // (height, item index or usize::MAX for stream)
+    for (i, it) in ae.items.iter().enumerate() {
+        let h = match it {
+            AeItem::Message { text, attachments, .. } => {
+                (wrapped_lines(text, area.w - 16.0, cell) as f32 + 1.0) * lh
+                    + if attachments.is_empty() { 0.0 } else { lh }
+                    + 8.0
+            }
+            AeItem::Turn { details, expanded, .. } => {
+                lh * (1.0 + if *expanded { details.len().min(20) as f32 } else { 0.0 }) + 6.0
+            }
+            AeItem::Question { text, options, answered, .. } => {
+                (wrapped_lines(text, area.w - 16.0, cell) as f32 + 1.0) * lh
+                    + if answered.is_some() { lh } else { (lh * 1.3) * options.len().max(1) as f32 }
+                    + 10.0
+            }
+            AeItem::Notice { text, .. } => wrapped_lines(text, area.w - 16.0, cell) as f32 * lh + 6.0,
+        };
+        blocks.push((h, i));
+    }
+    if ae.turn_open {
+        let mut text = ae.stream_text.clone();
+        if ae.show_thinking && !ae.stream_thinking.is_empty() {
+            text = format!("{}\n{}", ae.stream_thinking, text);
+        }
+        let h = (wrapped_lines(&text, area.w - 16.0, cell) as f32 + 1.0) * lh + 8.0;
+        blocks.push((h, usize::MAX));
+    }
+    // Skip `scroll` blocks from the bottom, then fill upwards.
+    let skip = ae.scroll.min(blocks.len().saturating_sub(1));
+    let mut y = area.bottom();
+    for (h, idx) in blocks.iter().rev().skip(skip) {
+        if y - h < area.y {
+            break;
+        }
+        y -= h;
+        let r = Rect::new(area.x, y, area.w, *h - 4.0);
+        if *idx == usize::MAX {
+            ctx.scene.fill_rounded(r, with_alpha(t.border, 0.06), 4.0);
+            let spin = ["◐", "◓", "◑", "◒"][((ctx.pulse * 8.0) as usize) % 4];
+            ctx.label_small(Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh), &format!("{spin} working…"), t.border);
+            let mut text = ae.stream_text.clone();
+            if ae.show_thinking && !ae.stream_thinking.is_empty() {
+                text = format!("{}\n{}", ae.stream_thinking, text);
+            }
+            ctx.scene.paragraph(Rect::new(r.x + 8.0, r.y + 2.0 + lh, r.w - 16.0, r.h - lh), small, t.text_secondary, text);
+            continue;
+        }
+        match &ae.items[*idx] {
+            AeItem::Message { role, source, text, attachments } => {
+                let mine = role == "user" && source != "aetheris";
+                let (bg, who, c) = if mine {
+                    (with_alpha(t.accent, 0.08), "YOU", t.accent)
+                } else if role == "system" {
+                    (with_alpha(t.text_dim, 0.06), "SYSTEM", t.text_dim)
+                } else if source == "worker" {
+                    (with_alpha(t.border, 0.06), "WORKER", t.border)
+                } else {
+                    (with_alpha(t.border, 0.1), "AETHERIS", t.border)
+                };
+                ctx.scene.fill_rounded(r, bg, 4.0);
+                ctx.scene.text_bold(Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh), (small * 0.85).round(), c, Align::Left, who);
+                ctx.scene.paragraph(Rect::new(r.x + 8.0, r.y + 2.0 + lh, r.w - 16.0, r.h - lh), small, t.text_primary, text.clone());
+                if !attachments.is_empty() {
+                    ctx.label_small(Rect::new(r.x + 8.0, r.bottom() - lh, r.w - 16.0, lh), &format!("📎 {}", attachments.join(", ")), t.text_secondary);
+                }
+            }
+            AeItem::Turn { summary, details, expanded } => {
+                ctx.hits.push(r, HitTarget::Sidebar(SidebarItem::AeItem(*idx)));
+                ctx.label_small(
+                    Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh),
+                    &format!("{} {summary}", if *expanded { "▾" } else { "▸" }),
+                    t.text_dim,
+                );
+                if *expanded {
+                    for (j, d) in details.iter().take(20).enumerate() {
+                        ctx.label_small(Rect::new(r.x + 20.0, r.y + 2.0 + lh * (j + 1) as f32, r.w - 28.0, lh), d, t.text_secondary);
+                    }
+                }
+            }
+            AeItem::Question { text, options, answered, .. } => {
+                ctx.scene.fill_rounded(r, with_alpha(t.warning, 0.1), 4.0);
+                ctx.scene.stroke(r, with_alpha(t.warning, 0.6), 1.0);
+                ctx.scene.text_bold(Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh), (small * 0.85).round(), t.warning, Align::Left, "QUESTION");
+                let qh = wrapped_lines(text, r.w - 16.0, cell) as f32 * lh;
+                ctx.scene.paragraph(Rect::new(r.x + 8.0, r.y + 2.0 + lh, r.w - 16.0, qh), small, t.text_primary, text.clone());
+                let mut oy = r.y + 2.0 + lh + qh + 2.0;
+                if let Some(a) = answered {
+                    ctx.label_small(Rect::new(r.x + 8.0, oy, r.w - 16.0, lh), &format!("answered: {a}"), t.text_dim);
+                } else {
+                    for (j, o) in options.iter().enumerate() {
+                        let b = Rect::new(r.x + 8.0, oy, r.w - 16.0, lh * 1.2);
+                        ctx.chip(b, &format!("{}. {o}", j + 1), false, HitTarget::Sidebar(SidebarItem::AeOption(*idx, j)));
+                        oy += lh * 1.3;
+                    }
+                    if options.is_empty() {
+                        ctx.label_small(Rect::new(r.x + 8.0, oy, r.w - 16.0, lh), "type your answer below and press Enter", t.text_dim);
+                    }
+                }
+            }
+            AeItem::Notice { text, level } => {
+                let c = match level.as_str() {
+                    "error" => t.error,
+                    "warn" => t.warning,
+                    _ => t.text_dim,
+                };
+                ctx.scene.paragraph(Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, r.h), small, c, format!("· {text}"));
+            }
+        }
+    }
+    if skip > 0 {
+        ctx.label_small(Rect::new(area.x, area.bottom() - lh, area.w, lh), "▼ newer below (scroll)", t.text_dim);
+    }
+    let _ = AetherisStatus::Idle;
+}
+
+/// The approval card for the first pending desktop action.
+pub fn draw_approval(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    ctx.backdrop(screen);
+    let Some(a) = state.approvals.first() else {
+        return;
+    };
+    let cell = ctx.metrics.cell_w * 0.9;
+    let w = (screen.w * 0.5).clamp(480.0, 860.0);
+    let detail_lines = wrapped_lines(&a.detail, w - 40.0, cell).min(16);
+    let h = line * (8.0 + detail_lines as f32) + 20.0;
+    let panel = screen.centered(w, h).round();
+    let title = match a.action.as_str() {
+        "exec" => "AETHERIS WANTS TO RUN A COMMAND",
+        "open_url" => "AETHERIS WANTS TO OPEN SOMETHING",
+        "screenshot" => "AETHERIS WANTS A SCREENSHOT",
+        "clipboard" => "AETHERIS WANTS YOUR CLIPBOARD",
+        _ => "AETHERIS REQUEST",
+    };
+    let inner = ctx.frame(panel, Some(title));
+    ctx.hits.push(panel, HitTarget::OverlayPanel);
+    let mut y = inner.y;
+    ctx.scene.paragraph(Rect::new(inner.x, y, inner.w, line * 2.0), ctx.small(), t.text_secondary, format!("Why: {}", a.reason));
+    y += line * 2.0;
+    if !a.cwd.is_empty() {
+        ctx.label_small(Rect::new(inner.x, y, inner.w, line), &format!("in {}", a.cwd), t.text_dim);
+        y += line;
+    }
+    let box_h = detail_lines as f32 * (ctx.small() * 1.4).round() + 12.0;
+    let dr = Rect::new(inner.x, y, inner.w, box_h);
+    ctx.scene.fill(dr, with_alpha(t.background, 0.9));
+    ctx.scene.stroke(dr, with_alpha(t.warning, 0.7), 1.0);
+    ctx.scene.paragraph(dr.inset(6.0), ctx.small(), t.text_primary, a.detail.clone());
+    y += box_h + 10.0;
+    let bw = (inner.w - 16.0) / 3.0;
+    let bh = line * 1.5;
+    ctx.button(Rect::new(inner.x, y, bw, bh), "APPROVE ONCE", HitTarget::Approve(0), false, true);
+    ctx.button(Rect::new(inner.x + bw + 8.0, y, bw, bh), "DENY", HitTarget::Approve(1), false, true);
+    ctx.button(
+        Rect::new(inner.x + 2.0 * (bw + 8.0), y, bw, bh),
+        if a.action == "exec" { "ALWAYS ALLOW THIS" } else { "ALWAYS ALLOW" },
+        HitTarget::Approve(2),
+        false,
+        true,
+    );
+    let more = state.approvals.len().saturating_sub(1);
+    ctx.label_small(
+        Rect::new(inner.x, y + bh + 6.0, inner.w, line),
+        &if more > 0 {
+            format!("{more} more waiting  ·  Enter approves once, Escape denies")
+        } else {
+            "Enter approves once, Escape denies. Nothing runs without your click.".to_string()
+        },
+        t.text_dim,
+    );
+}
