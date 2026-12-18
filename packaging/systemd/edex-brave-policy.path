@@ -1,0 +1,10 @@
+[Unit]
+Description=Follow the eDEX accent colour in Brave's theme policy
+Documentation=https://github.com/eDEX-OS/eDEX-DE#brave
+
+[Path]
+PathModified=/var/lib/edex-de/brave-accent
+Unit=edex-brave-policy.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,6 +1,7 @@
 # Fallbacks for rpm without systemd-rpm-macros (e.g. building on Debian/Ubuntu).
 %{!?_userunitdir:%global _userunitdir %{_prefix}/lib/systemd/user}
 %{!?_tmpfilesdir:%global _tmpfilesdir %{_prefix}/lib/tmpfiles.d}
+%{!?_unitdir:%global _unitdir %{_prefix}/lib/systemd/system}
 
 Name:           edex-de
 Version:        3.4.0
@@ -42,6 +43,12 @@ install -Dm644 packaging/session/edex-de.desktop %{buildroot}%{_datadir}/wayland
 install -Dm644 -t %{buildroot}%{_datadir}/applications packaging/applications/*.desktop
 install -Dm644 packaging/session/edex-de-portals.conf %{buildroot}%{_datadir}/xdg-desktop-portal/edex-de-portals.conf
 install -Dm644 packaging/systemd/edex-de.service %{buildroot}%{_userunitdir}/edex-de.service
+%{_unitdir}/edex-brave-policy.path
+%{_unitdir}/edex-brave-policy.service
+%{_tmpfilesdir}/edex-de-brave.conf
+install -Dm644 -t %{buildroot}%{_datadir}/edex-de/brave/extension share/brave/extension/*
+install -Dm644 packaging/tmpfiles/edex-de-brave.conf %{buildroot}%{_tmpfilesdir}/edex-de-brave.conf
+install -Dm644 -t %{buildroot}%{_unitdir} packaging/systemd/edex-brave-policy.path packaging/systemd/edex-brave-policy.service
 install -Dm644 packaging/tmpfiles/edex-greeter.conf %{buildroot}%{_datadir}/edex-de/greetd/edex-greeter.tmpfiles
 install -Dm644 packaging/polkit/50-edex-greeter-power.rules %{buildroot}%{_datadir}/polkit-1/rules.d/50-edex-greeter-power.rules
 install -Dm644 packaging/greeter/greeter.toml %{buildroot}%{_sysconfdir}/edex-greeter/greeter.toml
@@ -70,10 +77,16 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 %{_datadir}/applications/edex-aetheris-pair.desktop
 %{_datadir}/xdg-desktop-portal/edex-de-portals.conf
 %{_userunitdir}/edex-de.service
+%{_unitdir}/edex-brave-policy.path
+%{_unitdir}/edex-brave-policy.service
+%{_tmpfilesdir}/edex-de-brave.conf
 %{_datadir}/polkit-1/rules.d/50-edex-greeter-power.rules
 %config(noreplace) %{_sysconfdir}/edex-greeter/greeter.toml
 %{_datadir}/edex-de/
 %{_datadir}/icons/hicolor/*/apps/edex-de.*
+
+%post
+systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
 * Fri Dec 18 2026 eDEX-OS <edex-de@github.com> - 4.0.2-1

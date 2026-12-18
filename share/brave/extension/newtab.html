@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>New Tab</title>
+  <link rel="stylesheet" href="newtab.css">
+</head>
+<body>
+  <div class="grid" aria-hidden="true"></div>
+  <header class="top">
+    <span class="brand">eDEX<span class="sep">//</span>NEW TAB</span>
+    <span class="status" id="status" title="Connection to eDEX-DE">
+      <span class="dot"></span><span id="status-text">LOCAL</span>
+    </span>
+  </header>
+  <main>
+    <section class="clock panel" aria-label="Clock">
+      <div class="label">LOCAL TIME</div>
+      <div class="time" id="time">--:--</div>
+      <div class="date" id="date"></div>
+    </section>
+    <form class="search panel" id="search" autocomplete="off">
+      <span class="prompt" aria-hidden="true">&gt;</span>
+      <input id="q" type="text" spellcheck="false" placeholder="search or enter address" aria-label="Search or enter address" autofocus>
+    </form>
+    <section class="sites" aria-label="Shortcuts">
+      <div class="label">SHORTCUTS</div>
+      <nav id="sites"></nav>
+    </section>
+  </main>
+  <footer class="bottom">
+    <span id="theme-name">theme: edex</span>
+    <span id="accent-hex">#00d4ff</span>
+  </footer>
+  <script src="newtab.js"></script>
+</body>
+</html>

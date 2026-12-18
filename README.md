@@ -317,6 +317,47 @@ See [docs/ipc.md](docs/ipc.md) for the wire format.
 Themes are TOML files (see `themes/tron.toml` for the full schema). Switch live with
 `edex-de ipc theme <name>` or from Settings → Appearance.
 
+## Brave
+
+Brave (and Brave Origin) can follow the eDEX theme. Run once, as your user, then restart Brave:
+
+```sh
+edex-de brave-setup            # every profile under ~/.config/BraveSoftware/
+edex-de brave-setup --remove   # undo
+```
+
+This installs two extensions, packed and signed locally (per-user keys under
+`~/.local/share/edex-de/brave/`) and registered in each profile's `External Extensions/`
+directory, so neither the Web Store nor developer mode is involved:
+
+* **eDEX Theme**: a Chromium theme built from the active eDEX theme (dark frame, panel-coloured
+  toolbar, accent icons and links). The shell repacks it when the theme or accent changes; Brave
+  installs the new version at its next start (Chromium cannot change a theme at runtime).
+* **eDEX for Brave** (`/usr/share/edex-de/brave/extension`): the new tab page with clock,
+  search box and shortcuts in the eDEX style. Its colours and fonts come live from
+  `edex-de brave-host`, a native messaging host registered in
+  `~/.config/BraveSoftware/<flavour>/NativeMessagingHosts/com.edex_os.edex_de.json`. Brave shows
+  its own "Customize Brave" strip under extension new tab pages; that cannot be hidden.
+
+If you remove one of the extensions in `brave://extensions`, Brave remembers that and will not
+reinstall it; run `edex-de brave-setup --remove` and then `edex-de brave-setup` to get it back.
+For development, the new tab page also loads unpacked ("Load unpacked" in developer mode, or
+`--load-extension`); its fixed key gives it the id `ddmioiklcmdebecbglfgcggimkecipma`, which
+the host allows too.
+
+**Live toolbar colour (optional, root):** Brave's `BrowserThemeColor` policy applies at once,
+but it derives a whole palette from the accent (pastel in light mode), replaces the eDEX Theme
+and makes Brave report that it is managed by an organisation. To use it anyway:
+
+```sh
+sudo systemctl enable --now edex-brave-policy.path
+sudo systemctl start edex-brave-policy.service   # apply the current accent now
+```
+
+The shell writes the accent to `/var/lib/edex-de/brave-accent` (created by tmpfiles); the root
+service accepts only `#rrggbb` (or `off`, which removes the policy) and writes nothing but
+`{"BrowserThemeColor": …}` to `/etc/brave/policies/managed/edex-de.json`.
+
 ## Testing
 
 * `cargo test --workspace` — unit tests including a real PTY, a private D-Bus notification round-trip,
