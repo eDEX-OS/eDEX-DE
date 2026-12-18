@@ -106,6 +106,10 @@ pub fn scenes(state: &ShellState, width: f32, height: f32) -> Vec<(Scene, f32, f
         let (w, h) = (r.w.round().max(1.0), r.h.round().max(1.0));
         out.push((render_strip(state, w, h).scene, x, y));
     }
+    if layout.is_desktop() {
+        let r = layout.status_bar;
+        out.push((ui::shell::render_bar(state, r.w, r.h).scene, r.x, r.y));
+    }
     if state.look.is_desktop() && state.look.dock && !state.dock_items.is_empty() {
         let (dw, dh) = dock_size(state);
         let dock = render_dock(state, dw, dh).scene;
@@ -238,7 +242,8 @@ mod tests {
                 }
             }
             let dock = preset.is_desktop() && preset.layout.dock.mode != "off";
-            let strip = !preset.is_desktop();
+            // Classic: the tab strip; desktop: the bar (both are Top-layer surfaces).
+            let strip = true;
             state.overlay = None;
             assert_eq!(
                 scenes(&state, 1920.0, 1200.0).len(),

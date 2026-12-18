@@ -59,7 +59,8 @@ pub fn render_canvas_for(
                 pulse,
             };
             draw_wallpaper(&mut ctx, Rect::new(0.0, 0.0, width, height), &layout, state);
-            panels::bar::draw(&mut ctx, layout.status_bar, state);
+            // The bar itself is a Top-layer surface (`render_bar`) so it stays clickable over
+            // maximized windows.
             if !state.boot.done {
                 draw_boot(&mut ctx, Rect::new(0.0, 0.0, width, height), state);
             }
@@ -219,6 +220,23 @@ fn draw_boot(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
         Align::Center,
         format!("eDEX-DE {}  //  press any key to skip", state.version),
     );
+}
+
+/// Build the desktop bar surface (Top layer over the bar area).
+pub fn render_bar(state: &ShellState, width: f32, height: f32) -> Rendered {
+    let mut scene = Scene::new(width, height, [0.0, 0.0, 0.0, 0.0]);
+    let mut hits = HitMap::default();
+    {
+        let mut ctx = Ctx {
+            scene: &mut scene,
+            hits: &mut hits,
+            theme: &state.theme,
+            metrics: &state.metrics,
+            pulse: state.pulse(),
+        };
+        panels::bar::draw(&mut ctx, Rect::new(0.0, 0.0, width, height), state);
+    }
+    Rendered { scene, hits }
 }
 
 /// Build the tab strip surface (`width` × `height` logical pixels, placed over the strip).

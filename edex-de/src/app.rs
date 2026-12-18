@@ -601,35 +601,17 @@ impl App {
     /// Create or move each output's tab strip surface to cover its strip (full width on the
     /// primary output while apps have the side panels' space).
     pub fn sync_strip_surfaces(&mut self, platform: &mut Platform<AppEvent>) {
-        if self.state.look.is_desktop() {
-            // Desktop mode has no centre panel: no tab strip surfaces.
-            for shell in &mut self.outputs {
-                if let Some((id, _)) = shell.strip.take() {
-                    platform.destroy_surface(id);
-                    self.renderers.remove(&id);
-                    self.dirty.remove(&id);
-                    self.hits.remove(&id);
-                    self.pointer.remove(&id);
-                }
-            }
-            return;
-        }
+        // A Top-layer surface over the classic tab strip (primary output) or over the desktop
+        // bar (desktop mode, and every secondary output): Hyprland stops sending pointer input
+        // to background layers while a window is maximized, so clickable chrome lives up here.
         let wide = self.state.wide_tab_strip;
         for (i, shell) in self.outputs.iter_mut().enumerate() {
-            if i > 0 {
-                // Secondary outputs show the bar only (no centre panel, no strip).
-                if let Some((id, _)) = shell.strip.take() {
-                    platform.destroy_surface(id);
-                    self.renderers.remove(&id);
-                    self.dirty.remove(&id);
-                    self.hits.remove(&id);
-                }
-                continue;
-            }
             let Some(layout) = shell.layout.as_ref() else {
                 continue;
             };
-            let rect = if wide && i == 0 {
+            let rect = if layout.is_desktop() {
+                layout.status_bar
+            } else if wide && i == 0 {
                 ui::layout::wide_tab_strip(layout)
             } else {
                 layout.tab_strip
@@ -903,9 +885,19 @@ impl App {
             SurfaceRole::Toast => render_toasts(&self.state, wf, hf),
             SurfaceRole::Dock => Some(ui::shell::render_dock(&self.state, wf, hf)),
             SurfaceRole::Strip => {
-                self.state.terminal.tabs = self.terminal.tab_infos();
-                self.state.terminal.active = self.terminal.active_index();
-                Some(render_strip(&self.state, wf, hf))
+                let bar = self
+                    .outputs
+                    .iter()
+                    .find(|o| o.strip.is_some_and(|(s, _)| s == id))
+                    .and_then(|o| o.layout.as_ref())
+                    .is_some_and(|l| l.is_desktop());
+                if bar {
+                    Some(ui::shell::render_bar(&self.state, wf, hf))
+                } else {
+                    self.state.terminal.tabs = self.terminal.tab_infos();
+                    self.state.terminal.active = self.terminal.active_index();
+                    Some(render_strip(&self.state, wf, hf))
+                }
             }
             SurfaceRole::Reserver(_) | SurfaceRole::Window => None,
         };
