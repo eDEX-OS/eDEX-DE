@@ -1,3 +1,9 @@
+edex-de (4.0.2-1) unstable; urgency=medium
+
+  * Classic layout: tabbed side panels (Aetheris chat, agents, …), configurable System panel.
+
+ -- eDEX-OS <edex-de@github.com>  Fri, 18 Dec 2026 08:00:00 +0000
+
 edex-de (4.0.1-1) unstable; urgency=medium
 
   * Aetheris may drive the eDEX interface (opt-in); settings labels wrap; live toggle state.
