@@ -4,6 +4,8 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 V=$(grep -m1 '^version' "$ROOT/Cargo.toml" | cut -d'"' -f2)
+# pkgver cannot contain hyphens: 4.0.0-beta.1 becomes 4.0.0_beta.1.
+V=${V//-/_}
 cd "$ROOT/packaging/aur"
 rm -rf src pkg "edex-de-$V.tar.gz"
 git -C "$ROOT" archive --format=tar.gz --prefix="eDEX-DE-$V/" HEAD > "edex-de-$V.tar.gz"
