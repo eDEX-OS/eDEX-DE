@@ -1,0 +1,29 @@
+name: AUR key check
+
+# Manual check that the AUR_SSH_PRIVATE_KEY secret still authenticates (and as whom), without
+# publishing anything: `ssh aur@aur.archlinux.org help` and the package's current pkgver.
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    env:
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Key present
+        run: '[ -n "$AUR_SSH_PRIVATE_KEY" ] || { echo "::error::AUR_SSH_PRIVATE_KEY is not set"; exit 1; }'
+      - name: Authenticate
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur && chmod 600 ~/.ssh/aur
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          for i in 1 2 3; do
+            if ssh -i ~/.ssh/aur -o IdentitiesOnly=yes aur@aur.archlinux.org help 2>&1 | tee out.txt | grep -qi "commands"; then
+              echo "AUR SSH authentication works"; exit 0
+            fi
+            cat out.txt; sleep 20
+          done
+          echo "::error::AUR SSH authentication failed"; exit 1
+      - name: Current AUR version
+        run: curl -fsS 'https://aur.archlinux.org/rpc/v5/info?arg[]=edex-de' | python3 -c "import json,sys; r=json.load(sys.stdin)['results']; print(r[0]['Version'], 'maintainer', r[0]['Maintainer']) if r else print('not found')"
