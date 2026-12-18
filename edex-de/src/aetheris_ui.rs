@@ -10,7 +10,11 @@ pub fn sidebar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: Sid
     let ae = &mut app.state.ae;
     match item {
         SidebarItem::AeThread(i) => crate::aetheris::select_thread(app, i),
-        SidebarItem::AeInput => ae.editing = true,
+        SidebarItem::AeInput => {
+            ae.editing = true;
+            ae.caret = ae.input.chars().count();
+            ae.anchor = None;
+        }
         SidebarItem::AeSend => crate::aetheris::send_input(app),
         SidebarItem::AeStop => crate::aetheris::stop_turn(app),
         SidebarItem::AeShare(i) => crate::aetheris::share(app, i),
@@ -29,7 +33,7 @@ pub fn sidebar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: Sid
 }
 
 /// Keys while the left sidebar shows the Aetheris chat. True when handled.
-pub fn chat_key(app: &mut App, key: &KeyInput) -> bool {
+pub fn chat_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) -> bool {
     let on_chat = app
         .state
         .look
@@ -39,32 +43,44 @@ pub fn chat_key(app: &mut App, key: &KeyInput) -> bool {
     if !on_chat || !app.state.ae.paired {
         return false;
     }
-    let ae = &mut app.state.ae;
     match key.keysym {
         ks::KEY_Return | ks::KEY_KP_Enter if !key.modifiers.shift => {
             crate::aetheris::send_input(app);
+            app.state.ae.caret = 0;
+            app.state.ae.anchor = None;
+            return true;
         }
-        ks::KEY_Return | ks::KEY_KP_Enter => ae.input.push('\n'),
-        ks::KEY_BackSpace => {
-            if key.modifiers.ctrl {
-                ae.input.clear();
-            } else {
-                ae.input.pop();
-            }
+        ks::KEY_Page_Up => {
+            app.state.ae.scroll += 3;
+            return true;
         }
-        ks::KEY_Page_Up => ae.scroll += 3,
-        ks::KEY_Page_Down => ae.scroll = ae.scroll.saturating_sub(3),
+        ks::KEY_Page_Down => {
+            app.state.ae.scroll = app.state.ae.scroll.saturating_sub(3);
+            return true;
+        }
         ks::KEY_Tab => return false,
-        _ => {
-            let Some(t) = key.text.as_deref() else {
-                return false;
-            };
-            if key.modifiers.ctrl || key.modifiers.alt || t.chars().any(|c| c.is_control()) {
-                return false;
-            }
-            ae.input.push_str(t);
-            ae.editing = true;
+        _ => {}
+    }
+    let ae = &mut app.state.ae;
+    let mut cur = crate::textedit::Cursor {
+        caret: ae.caret,
+        anchor: ae.anchor,
+    };
+    let outcome = if matches!(key.keysym, ks::KEY_Return | ks::KEY_KP_Enter) {
+        crate::textedit::insert(&mut ae.input, &mut cur, " ");
+        crate::textedit::Outcome::Changed
+    } else {
+        crate::textedit::key(&mut ae.input, &mut cur, key)
+    };
+    ae.caret = cur.caret;
+    ae.anchor = cur.anchor;
+    match outcome {
+        crate::textedit::Outcome::Unhandled => return false,
+        crate::textedit::Outcome::Copy(t) | crate::textedit::Outcome::Cut(t) => {
+            platform.copy_to_clipboard(t)
         }
+        crate::textedit::Outcome::Paste => platform.request_paste(),
+        _ => ae.editing = true,
     }
     true
 }

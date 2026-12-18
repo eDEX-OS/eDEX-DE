@@ -130,6 +130,9 @@ pub struct FormState {
     pub scroll: f32,
     /// Control currently being edited as text.
     pub editing: Option<u32>,
+    /// Caret and selection anchor (char indices) in the edited text.
+    pub caret: usize,
+    pub anchor: Option<usize>,
     /// Which list item is highlighted per list control.
     pub list_cursor: Vec<(u32, usize)>,
 }

@@ -98,11 +98,29 @@ pub fn insert_text(app: &mut App, which: Which, text: &str) {
     let Some(id) = f.form_state.editing else {
         return;
     };
+    let mut cur = crate::textedit::Cursor {
+        caret: f.form_state.caret,
+        anchor: f.form_state.anchor,
+    };
     if let Some(c) = f.form.control_mut(id) {
         if let ControlKind::Text { value, .. } = &mut c.kind {
-            value.push_str(text);
+            crate::textedit::insert(value, &mut cur, text);
         }
     }
+    f.form_state.caret = cur.caret;
+    f.form_state.anchor = cur.anchor;
+}
+
+/// Start editing text control `id` with the caret at the end (or at a clicked position).
+fn start_editing(app: &mut App, which: Which, id: u32, caret: Option<usize>) {
+    let f = forms_mut(app, which);
+    let n = match f.form.control(id).map(|c| &c.kind) {
+        Some(ControlKind::Text { value, .. }) => value.chars().count(),
+        _ => 0,
+    };
+    f.form_state.editing = Some(id);
+    f.form_state.caret = caret.unwrap_or(n).min(n);
+    f.form_state.anchor = None;
 }
 
 fn adjust(form: &Form, id: u32, dir: i32) -> Option<Change> {
@@ -145,18 +163,6 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, which: Which, key: 
                 f.form_state.editing = None;
                 dispatch(app, platform, which, id, Change::Text(value));
             }
-            ks::KEY_BackSpace => {
-                let f = forms_mut(app, which);
-                if let Some(c) = f.form.control_mut(id) {
-                    if let ControlKind::Text { value, .. } = &mut c.kind {
-                        if key.modifiers.ctrl {
-                            value.clear();
-                        } else {
-                            value.pop();
-                        }
-                    }
-                }
-            }
             ks::KEY_Tab => {
                 commit_editing(app, platform, which);
                 let f = forms_mut(app, which);
@@ -165,13 +171,26 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, which: Which, key: 
                     .focus_next(&form, if key.modifiers.shift { -1 } else { 1 });
             }
             _ => {
-                if let Some(t) = key.text.as_deref() {
-                    if !key.modifiers.ctrl
-                        && !key.modifiers.alt
-                        && !t.chars().any(|c| c.is_control())
-                    {
-                        insert_text(app, which, t);
+                // Caret, selection, word jumps and the clipboard keys.
+                let f = forms_mut(app, which);
+                let mut cur = crate::textedit::Cursor {
+                    caret: f.form_state.caret,
+                    anchor: f.form_state.anchor,
+                };
+                let mut outcome = crate::textedit::Outcome::Unhandled;
+                if let Some(c) = f.form.control_mut(id) {
+                    if let ControlKind::Text { value, .. } = &mut c.kind {
+                        outcome = crate::textedit::key(value, &mut cur, key);
                     }
+                }
+                f.form_state.caret = cur.caret;
+                f.form_state.anchor = cur.anchor;
+                match outcome {
+                    crate::textedit::Outcome::Copy(t) | crate::textedit::Outcome::Cut(t) => {
+                        platform.copy_to_clipboard(t)
+                    }
+                    crate::textedit::Outcome::Paste => platform.request_paste(),
+                    _ => {}
                 }
             }
         }
@@ -278,7 +297,7 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, which: Which, key: 
         ks::KEY_Return | ks::KEY_KP_Enter | ks::KEY_space => match kind {
             ControlKind::Toggle(v) => dispatch(app, platform, which, id, Change::Toggle(!v)),
             ControlKind::Button(_) => dispatch(app, platform, which, id, Change::Button),
-            ControlKind::Text { .. } => forms_mut(app, which).form_state.editing = Some(id),
+            ControlKind::Text { .. } => start_editing(app, which, id, None),
             ControlKind::Choice { .. } => {
                 if let Some(ch) = adjust(&forms(app, which).form, id, 1) {
                     dispatch(app, platform, which, id, ch);
@@ -332,8 +351,17 @@ pub fn click(
             dispatch(app, platform, which, id, Change::Toggle(!v))
         }
         (PART_MAIN, ControlKind::Button(_)) => dispatch(app, platform, which, id, Change::Button),
-        (PART_MAIN, ControlKind::Text { .. }) => {
-            forms_mut(app, which).form_state.editing = Some(id)
+        (PART_MAIN, ControlKind::Text { value, .. }) => {
+            // Put the caret where the click landed (8 px text inset, as drawn).
+            let rect = app.hits.values().find_map(|h| h.rect_of(target));
+            let caret = rect.map(|r| {
+                crate::textedit::index_at(
+                    &value,
+                    x as f32 - r.x - 8.0,
+                    ui::widgets::char_w(&app.state.metrics),
+                )
+            });
+            start_editing(app, which, id, caret);
         }
         (PART_SLIDER, ControlKind::Slider { min, max, step, .. }) => {
             let rect = app.hits.values().find_map(|h| h.rect_of(target));

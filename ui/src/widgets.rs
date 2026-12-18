@@ -8,6 +8,11 @@ use crate::{
     theme::Theme,
 };
 
+/// Approximate width of one UI-font character for `metrics` (the UI fonts are mono or close).
+pub fn char_w(metrics: &Metrics) -> f32 {
+    metrics.cell_w * metrics.ui_font / metrics.term_font.max(1.0)
+}
+
 /// Everything a drawing function needs.
 pub struct Ctx<'a> {
     pub scene: &'a mut Scene,
@@ -210,6 +215,11 @@ impl Ctx<'_> {
         self.hits.push(rect, target);
     }
 
+    /// Approximate width of one UI-font character (mono estimate, for carets and clicks).
+    pub fn char_w(&self) -> f32 {
+        char_w(self.metrics)
+    }
+
     pub fn text_input(
         &mut self,
         rect: Rect,
@@ -217,6 +227,23 @@ impl Ctx<'_> {
         placeholder: &str,
         editing: bool,
         secret: bool,
+        target: HitTarget,
+    ) {
+        let n = value.chars().count();
+        self.text_input_at(rect, value, placeholder, editing, secret, n, None, target);
+    }
+
+    /// A text box with the caret at char `caret` and an optional selection (start, end).
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_input_at(
+        &mut self,
+        rect: Rect,
+        value: &str,
+        placeholder: &str,
+        editing: bool,
+        secret: bool,
+        caret: usize,
+        selection: Option<(usize, usize)>,
         target: HitTarget,
     ) {
         let t = self.theme;
@@ -246,12 +273,26 @@ impl Ctx<'_> {
         if shown.is_empty() && !editing {
             self.label(text_rect, placeholder, t.text_dim);
         } else {
-            let caret = if editing && (self.pulse * 4.0) as i32 % 2 == 0 {
-                "▏"
-            } else {
-                " "
-            };
-            self.label(text_rect, &format!("{shown}{caret}"), t.text_primary);
+            let cw = self.char_w();
+            if editing {
+                if let Some((a, b)) = selection {
+                    let sel = Rect::new(
+                        text_rect.x + a as f32 * cw,
+                        text_rect.y,
+                        (b - a) as f32 * cw,
+                        text_rect.h,
+                    );
+                    self.scene.fill(sel, with_alpha(t.border, 0.35));
+                }
+                if (self.pulse * 4.0) as i32 % 2 == 0 || selection.is_some() {
+                    let x = (text_rect.x + caret as f32 * cw).min(text_rect.right());
+                    self.scene.fill(
+                        Rect::new(x, text_rect.y + 2.0, 1.5, text_rect.h - 4.0),
+                        t.border,
+                    );
+                }
+            }
+            self.label(text_rect, &shown, t.text_primary);
         }
         self.hits.push(rect, target);
     }

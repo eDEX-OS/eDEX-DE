@@ -13,6 +13,7 @@ mod ipc_handler;
 mod overlays;
 mod preview;
 mod status;
+mod textedit;
 mod toolkits;
 
 use std::{path::PathBuf, time::Duration};

@@ -393,6 +393,8 @@ fn launcher() -> LauncherState {
     };
     LauncherState {
         query: "b".into(),
+        caret: 1,
+        anchor: None,
         results: vec![
             app("Brave", "Browse the web", "Network"),
             app("Btop", "Resource monitor", "System"),

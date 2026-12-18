@@ -252,7 +252,11 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                     } => {
                         ctx.label(label_rect, &control.label, fg);
                         let editing = fs.editing == Some(control.id);
-                        ctx.text_input(
+                        let sel = fs
+                            .anchor
+                            .filter(|a| *a != fs.caret)
+                            .map(|a| (a.min(fs.caret), a.max(fs.caret)));
+                        ctx.text_input_at(
                             Rect::new(
                                 value_x,
                                 r.y + (row_h - line * 1.5) / 2.0,
@@ -263,6 +267,12 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                             placeholder,
                             editing,
                             *secret,
+                            if editing {
+                                fs.caret
+                            } else {
+                                value.chars().count()
+                            },
+                            if editing { sel } else { None },
                             HitTarget::OverlayItem(hit_id(control.id, PART_MAIN)),
                         );
                     }

@@ -128,12 +128,18 @@ pub fn draw_chat(ctx: &mut Ctx, body: Rect, state: &ShellState) {
             SidebarItem::AeSend
         }),
     );
-    ctx.text_input(
+    let sel = ae
+        .anchor
+        .filter(|a| *a != ae.caret)
+        .map(|a| (a.min(ae.caret), a.max(ae.caret)));
+    ctx.text_input_at(
         Rect::new(body.x, input_y, body.w, input_h),
         &ae.input,
         "message Aetheris…  (Enter sends)",
         ae.editing,
         false,
+        ae.caret.min(ae.input.chars().count()),
+        sel,
         HitTarget::Sidebar(SidebarItem::AeInput),
     );
     if !ae.pending.is_empty() {
