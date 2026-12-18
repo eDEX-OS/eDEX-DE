@@ -78,6 +78,11 @@ sized from the primary output's terminal rect using measured cell metrics.
   only; no code from the AGPL clients): REST over ureq/rustls, the SSE event stream and device
   channel, and token storage in the Secret Service over zbus.
 * `edex-de` — the application: event routing, rendering, input, overlays, forms, IPC handler.
+  `edex-de/src/brave/` makes Brave follow the theme: CRX3 packing (`crx.rs`, aws-lc RSA), the
+  native messaging host (`native.rs` framing, `edex-de brave-host`), the generated Chromium
+  theme and per-user install (`brave-setup`, kept current by `brave::sync` from
+  `apply_config_to_state`), and the root `BrowserThemeColor` bridge (`policy.rs`). The new tab
+  extension itself lives in `share/brave/extension`.
 * `edex-greeter` — greetd client, users/sessions, fullscreen login UI.
 
 ## Integrating `desktop-bus`

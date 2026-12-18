@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "eDEX for Brave",
+  "short_name": "eDEX",
+  "version": "4.1.0",
+  "description": "The eDEX-DE new tab page. Its colours and fonts follow the active eDEX theme.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwdKCYk/CMWcIG4xO+OIvmP6+o908bRBbC5gD3HHz4OGpWOF5dJti40NK+vyRWhqcwYYFzEeDHXZs/3virh5iStZL+5vRdDazQFrdP/HOHTIA5LJ/bgZyeNF6dBmbL9N1o7x2UtgHr0gZFjT+YRHxe6zS3C2zR9+MlfKPVHr2vgNf5P9tRcByHmpZ0z/OZgJ8uZr2ryOND6AE3poBKm4l5h78cCPNTtIRyTgsFoLA1j110LbWSmGK7PlT2T7n9m/Y234JoGb4n7W7xnpcMBBvhwmHDDlfY6/O4gotXzhIFaqD+rXEzgDcIHU78/e/jTVpDIs0BiF2uEwGhD/ARLvjfQIDAQAB",
+  "minimum_chrome_version": "120",
+  "permissions": ["nativeMessaging", "storage", "topSites", "search", "favicon"],
+  "chrome_url_overrides": { "newtab": "newtab.html" },
+  "icons": { "128": "icon128.png", "48": "icon48.png" }
+}

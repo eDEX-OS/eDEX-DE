@@ -36,6 +36,13 @@ tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
+serde = { workspace = true }
+libc = { workspace = true }
+# Brave extension packing (CRX3): RSA keys and signatures; the crate is already in the tree
+# through rustls.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
+base64 = "0.22"
+crc32fast = "1.5"
 
 [dev-dependencies]
 tempfile = { workspace = true }

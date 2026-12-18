@@ -15,6 +15,12 @@ post_install() {
       sudo systemd-tmpfiles --create edex-greeter.conf
       sudo cp /usr/share/edex-de/greetd/config.toml /etc/greetd/config.toml
       sudo systemctl enable greetd.service
+
+    Brave (and Brave Origin) can follow the eDEX theme and accent: run once, as your user,
+
+      edex-de brave-setup
+
+    and restart Brave (installs the eDEX Theme and the eDEX new tab page; see the README).
 MSG
 }
 
