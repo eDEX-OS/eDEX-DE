@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.1.3 — 2026-12-18
+
+* **Aetheris chat: the project chips fit the panel.** Chips are sized from the real font width,
+  wrap onto up to three rows, and never run past the panel edges; labels that are still too
+  long end in "…". The open thread is always visible, and threads that don't fit collapse into
+  a "+N" chip that opens the next one.
+* The status line under the chips stays inside the panel margins; when the connection status
+  and the usage figures don't fit on one line, usage moves to a second line.
+* The composer buttons (SCREEN / REGION / WINDOW / CLIPBOARD / MIC / SEND) use short labels or
+  two rows of three on narrow panels instead of overlapping, and every chip or button label is
+  cut to fit rather than spilling out of both sides.
+
 ## 4.1.2 — 2026-12-18
 
 Settings and Privacy sweep (every page clicked through):

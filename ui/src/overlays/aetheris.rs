@@ -215,50 +215,147 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
     if unpaired(ctx, body, state) {
         return;
     }
-    // Thread chips.
-    let chip_h = (line * 1.25).round();
-    let mut x = body.x;
-    for (i, th) in ae.threads.iter().enumerate().take(6) {
-        let dot = match th.state.as_str() {
-            "running" => "● ",
-            "background" => "◌ ",
-            _ => "",
-        };
-        let q = if th.pending_questions > 0 { " ?" } else { "" };
-        let label = format!("{dot}{}{q}", th.title);
-        let w = ((unicode_width::UnicodeWidthStr::width(label.as_str()) as f32 + 2.0)
-            * ctx.metrics.cell_w
-            * 0.85)
-            .min(body.right() - x);
-        if w < 30.0 {
-            break;
+    // Thread chips: measured, wrapped onto at most three rows, never wider than the panel.
+    // The open thread is always shown; threads that don't fit collapse into a "+N" chip that
+    // opens the next hidden one.
+    let chip_h = (line * 1.15).round();
+    let chip_font = small;
+    let gap = 4.0;
+    let pad = ctx.text_w("  ", chip_font) + 8.0;
+    let labels: Vec<String> = ae
+        .threads
+        .iter()
+        .map(|th| {
+            let dot = match th.state.as_str() {
+                "running" => "● ",
+                "background" => "◌ ",
+                _ => "",
+            };
+            let q = if th.pending_questions > 0 { " ?" } else { "" };
+            format!("{dot}{}{q}", th.title)
+        })
+        .collect();
+    let chip_w = |ctx: &Ctx, l: &str| (ctx.text_w(l, chip_font) + pad).min(body.w).round();
+    let layout = |order: &[usize], ctx: &Ctx| -> (Vec<Vec<(usize, f32)>>, usize) {
+        let mut rows: Vec<Vec<(usize, f32)>> = vec![Vec::new()];
+        let mut x = 0.0;
+        for (n, &i) in order.iter().enumerate() {
+            let w = chip_w(ctx, &labels[i]);
+            if x > 0.0 && x + w > body.w {
+                if rows.len() == 3 {
+                    return (rows, n);
+                }
+                rows.push(Vec::new());
+                x = 0.0;
+            }
+            rows.last_mut().unwrap().push((i, w));
+            x += w + gap;
         }
-        ctx.chip(
-            Rect::new(x, body.y, w, chip_h),
-            &label,
-            th.id == ae.thread,
-            HitTarget::Sidebar(SidebarItem::AeThread(i)),
-        );
-        x += w + 4.0;
+        (rows, order.len())
+    };
+    let active_idx = ae.threads.iter().position(|th| th.id == ae.thread);
+    let mut order: Vec<usize> = (0..labels.len()).collect();
+    let (mut rows, mut shown) = layout(&order, ctx);
+    let mut more: Option<(usize, f32)> = None;
+    if shown < order.len() {
+        // Reserve room for "+N" at the end of the last row and keep the open thread visible.
+        loop {
+            if let Some(a) = active_idx {
+                if !order[..shown].contains(&a) && shown > 0 {
+                    order.retain(|&i| i != a);
+                    order.insert(shown - 1, a);
+                }
+            }
+            let hidden = order.len() - shown;
+            let mw = chip_w(ctx, &format!("+{hidden}"));
+            let last_x: f32 = rows
+                .last()
+                .map(|r| r.iter().map(|(_, w)| w + gap).sum())
+                .unwrap_or(0.0);
+            if last_x + mw <= body.w || shown <= 1 {
+                more = Some((order[shown.min(order.len() - 1)], mw));
+                break;
+            }
+            shown -= 1;
+            (rows, _) = layout(&order[..shown], ctx);
+        }
+        (rows, _) = layout(&order[..shown], ctx);
     }
+    let mut y = body.y;
+    let n_rows = rows.len();
+    for (r, row) in rows.iter().enumerate() {
+        let mut x = body.x;
+        for (i, w) in row {
+            ctx.chip_sized(
+                Rect::new(x, y, *w, chip_h),
+                &labels[*i],
+                ae.threads[*i].id == ae.thread,
+                HitTarget::Sidebar(SidebarItem::AeThread(*i)),
+                chip_font,
+            );
+            x += w + gap;
+        }
+        if r + 1 == n_rows {
+            if let Some((next, mw)) = more {
+                let hidden = order.len() - shown;
+                ctx.chip_sized(
+                    Rect::new(x, y, mw, chip_h),
+                    &format!("+{hidden}"),
+                    false,
+                    HitTarget::Sidebar(SidebarItem::AeThread(next)),
+                    chip_font,
+                );
+            }
+        }
+        y += chip_h + gap;
+    }
+    // Status line(s): fitted inside the panel; usage moves to its own line when both don't fit.
     let status = if ae.connected {
         ae.status_line.clone()
     } else {
         "offline: reconnecting…".to_string()
     };
-    ctx.label_small(
-        Rect::new(body.x, body.y + chip_h + 2.0, body.w, line),
-        &match &ae.usage_line {
-            Some(u) => format!("{status}  ·  {u}"),
-            None => status,
-        },
-        if ae.connected { t.text_dim } else { t.warning },
-    );
-    // Composer at the bottom: pending attachments, input, buttons.
+    let status_color = if ae.connected { t.text_dim } else { t.warning };
+    let mut status_lines = vec![status.clone()];
+    if let Some(u) = &ae.usage_line {
+        let joined = format!("{status}  ·  {u}");
+        if ctx.text_w(&joined, small) <= body.w {
+            status_lines[0] = joined;
+        } else {
+            status_lines.push(u.clone());
+        }
+    }
+    for l in &status_lines {
+        let fitted = ctx.fit_text(l, body.w, small);
+        ctx.label_small(Rect::new(body.x, y, body.w, line), &fitted, status_color);
+        y += line;
+    }
+    let header_bottom = y;
+    // Composer at the bottom: pending attachments, input, buttons. The six buttons take one
+    // row with full labels when they fit, then short labels, then two rows of three.
     let btn_h = (line * 1.2).round();
     let input_h = (line * 1.6).round();
     let bottom = body.bottom();
-    let btn_y = bottom - btn_h;
+    let font = ctx.font();
+    let fits = |labels: &[&str], cols: usize, ctx: &Ctx| {
+        let bw = (body.w - gap * (cols as f32 - 1.0)) / cols as f32;
+        labels.iter().all(|l| ctx.text_w(l, font) + 8.0 <= bw)
+    };
+    let mic = if ae.recording { "● REC" } else { "MIC" };
+    let send = if ae.turn_open { "STOP" } else { "SEND" };
+    let long: Vec<&str> = SHARE.iter().copied().chain([mic, send]).collect();
+    let short: Vec<&str> = SHARE_SHORT.iter().copied().chain([mic, send]).collect();
+    let (labels, cols) = if fits(&long, 6, ctx) {
+        (long, 6)
+    } else if fits(&short, 6, ctx) {
+        (short, 6)
+    } else if fits(&long, 3, ctx) {
+        (long, 3)
+    } else {
+        (short, 3)
+    };
+    let btn_rows = 6 / cols;
+    let btn_y = bottom - btn_rows as f32 * (btn_h + gap) + gap;
     let input_y = btn_y - 4.0 - input_h;
     let pend_y = input_y
         - if ae.pending.is_empty() {
@@ -266,43 +363,33 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
         } else {
             line + 2.0
         };
-    let n_btn = SHARE.len() + 2;
-    let bw = (body.w - 4.0 * (n_btn as f32 - 1.0)) / n_btn as f32;
-    // Narrow panels (the classic side panels) get the short labels.
-    let labels = if bw < 9.5 * crate::widgets::char_w(ctx.metrics) {
-        SHARE_SHORT
-    } else {
-        SHARE
-    };
+    let bw = (body.w - gap * (cols as f32 - 1.0)) / cols as f32;
     for (i, label) in labels.iter().enumerate() {
+        let (active, target) = match i {
+            0..=3 => (false, HitTarget::Sidebar(SidebarItem::AeShare(i as u8))),
+            4 => (ae.recording, HitTarget::Sidebar(SidebarItem::AeMic)),
+            _ => (
+                ae.turn_open,
+                HitTarget::Sidebar(if ae.turn_open {
+                    SidebarItem::AeStop
+                } else {
+                    SidebarItem::AeSend
+                }),
+            ),
+        };
+        let (row, col) = (i / cols, i % cols);
         ctx.chip(
-            Rect::new(body.x + i as f32 * (bw + 4.0), btn_y, bw, btn_h),
+            Rect::new(
+                body.x + col as f32 * (bw + gap),
+                btn_y + row as f32 * (btn_h + gap),
+                bw,
+                btn_h,
+            ),
             label,
-            false,
-            HitTarget::Sidebar(SidebarItem::AeShare(i as u8)),
+            active,
+            target,
         );
     }
-    ctx.chip(
-        Rect::new(body.x + SHARE.len() as f32 * (bw + 4.0), btn_y, bw, btn_h),
-        if ae.recording { "● REC" } else { "MIC" },
-        ae.recording,
-        HitTarget::Sidebar(SidebarItem::AeMic),
-    );
-    ctx.chip(
-        Rect::new(
-            body.x + (SHARE.len() + 1) as f32 * (bw + 4.0),
-            btn_y,
-            bw,
-            btn_h,
-        ),
-        if ae.turn_open { "STOP" } else { "SEND" },
-        ae.turn_open,
-        HitTarget::Sidebar(if ae.turn_open {
-            SidebarItem::AeStop
-        } else {
-            SidebarItem::AeSend
-        }),
-    );
     let sel = ae
         .anchor
         .filter(|a| *a != ae.caret)
@@ -325,7 +412,7 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
         );
     }
     // Timeline, bottom-aligned, newest last.
-    let top = body.y + chip_h + line + 6.0;
+    let top = header_bottom + 6.0;
     let area = Rect::new(body.x, top, body.w, (pend_y - 6.0 - top).max(0.0));
     let cell = ctx.metrics.cell_w * 0.9;
     let lh = (small * 1.4).round();

@@ -123,11 +123,11 @@ fn aetheris() -> AetherisView {
         connected: true,
         instance: "https://aetheris.example".into(),
         threads: vec![
-            thread("main", "Main", "", 0),
-            thread("project:edex", "eDEX-DE", "running", 0),
-            thread("project:site", "Website", "running", 1),
-            thread("project:notes", "Notes", "background", 0),
-            thread("project:mail", "Mail triage", "idle", 0),
+            thread("main", "main", "", 0),
+            thread("project:slate", "Slate Rain", "running", 0),
+            thread("project:lapboard", "lapboard", "", 1),
+            thread("project:ghost", "ghost-kit-app", "background", 0),
+            thread("project:edex", "edex-de", "", 0),
         ],
         thread: "main".into(),
         items: vec![
@@ -153,7 +153,8 @@ fn aetheris() -> AetherisView {
                 "eDEX-DE: panels render; running the test suite now.",
             ),
         ],
-        status_line: "connected · 2 workers running".into(),
+        status_line: "connected · 0 working".into(),
+        usage_line: Some("week 78% (pace 78%)".into()),
         ..Default::default()
     }
 }

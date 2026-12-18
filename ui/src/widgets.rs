@@ -271,7 +271,8 @@ impl Ctx<'_> {
             self.line(),
         );
         if shown.is_empty() && !editing {
-            self.label(text_rect, placeholder, t.text_dim);
+            let p = self.fit_text(placeholder, text_rect.w, self.font());
+            self.label(text_rect, &p, t.text_dim);
         } else {
             let cw = self.char_w();
             if editing {
@@ -308,7 +309,51 @@ impl Ctx<'_> {
         self.hits.push(rect, target);
     }
 
+    /// Estimated drawn width of `text` at `size` (conservative: UI fonts are proportional and
+    /// caps run wider than the mono cell).
+    pub fn text_w(&self, text: &str, size: f32) -> f32 {
+        let per = char_w(self.metrics) * size / self.metrics.ui_font.max(1.0) * 1.08;
+        unicode_width::UnicodeWidthStr::width(text) as f32 * per
+    }
+
+    /// `text` cut with an ellipsis so that it fits in `width` at `size`.
+    pub fn fit_text(&self, text: &str, width: f32, size: f32) -> String {
+        if self.text_w(text, size) <= width {
+            return text.to_string();
+        }
+        let mut out = String::new();
+        for c in text.chars() {
+            let mut probe = out.clone();
+            probe.push(c);
+            probe.push('…');
+            if self.text_w(&probe, size) > width {
+                break;
+            }
+            out.push(c);
+        }
+        let out = out.trim_end().trim_end_matches(['…', '.', ' ']).to_string();
+        if out.is_empty() {
+            String::new()
+        } else {
+            out + "…"
+        }
+    }
+
     pub fn chip(&mut self, rect: Rect, text: &str, active: bool, target: HitTarget) {
+        let size = self.font();
+        self.chip_sized(rect, text, active, target, size);
+    }
+
+    /// A chip whose label is drawn at `size` and cut with an ellipsis to fit.
+    pub fn chip_sized(
+        &mut self,
+        rect: Rect,
+        text: &str,
+        active: bool,
+        target: HitTarget,
+        size: f32,
+    ) {
+        let text = &self.fit_text(text, rect.w - 8.0, size);
         let t = self.theme;
         let (fill, fg) = if active {
             (t.border, t.background)
@@ -316,15 +361,13 @@ impl Ctx<'_> {
             (with_alpha(t.border, 0.12), t.text_secondary)
         };
         self.scene.fill_rounded(rect, fill, 3.0);
-        self.label_center(
-            Rect::new(
-                rect.x,
-                rect.y + (rect.h - self.line()) / 2.0,
-                rect.w,
-                self.line(),
-            ),
-            text,
+        let lh = self.line() * size / self.font().max(1.0);
+        self.scene.text_aligned(
+            Rect::new(rect.x, rect.y + (rect.h - lh) / 2.0, rect.w, lh),
+            size,
             fg,
+            Align::Center,
+            text.to_string(),
         );
         self.hits.push(rect, target);
     }
