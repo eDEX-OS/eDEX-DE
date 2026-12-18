@@ -23,7 +23,7 @@ pub const TAB_TERMINAL: usize = 12;
 pub const TAB_ABOUT: usize = 13;
 
 const TABS: [&str; 14] = [
-    "Appearance",
+    "Look",
     "Display",
     "Input",
     "Audio",
@@ -173,6 +173,7 @@ pub struct SettingsScratch {
     pub mon_scale: f32,
     pub mon_transform: usize,
     pub mon_disabled: bool,
+    pub preset_import: String,
 }
 
 pub fn open(app: &mut App) {
@@ -266,42 +267,10 @@ fn index_of(options: &[&str], v: &str) -> usize {
 
 fn appearance(app: &App) -> Form {
     let c = &app.config;
-    let themes: Vec<String> = app.themes.keys().cloned().collect();
-    let sel = themes
-        .iter()
-        .position(|t| *t == c.appearance.theme)
-        .unwrap_or(0);
-    Form::default()
+    crate::forms::look::sections(app, Form::default())
         .section(
-            "Theme",
+            "Shell",
             vec![
-                choice_owned(id::THEME, "Theme", themes, sel),
-                text(
-                    id::FONT,
-                    "Font family",
-                    &c.appearance.font,
-                    "JetBrainsMono Nerd Font",
-                ),
-                slider(
-                    id::FONT_SIZE,
-                    "UI font size",
-                    c.appearance.font_size,
-                    8.0,
-                    32.0,
-                    1.0,
-                    " px",
-                ),
-                slider(
-                    id::GLOW,
-                    "Border glow",
-                    c.appearance.border_glow * 100.0,
-                    0.0,
-                    100.0,
-                    10.0,
-                    "%",
-                ),
-                toggle(id::SCANLINES, "Scanlines", c.appearance.scanlines),
-                toggle(id::ANIMATIONS, "Animations", c.appearance.animations),
                 toggle(id::BOOT, "Boot animation", c.appearance.boot_animation),
                 toggle(
                     id::THEME_APPS,
@@ -317,7 +286,7 @@ fn appearance(app: &App) -> Form {
             ],
         )
         .section(
-            "Layout",
+            "Classic layout",
             vec![
                 toggle(
                     id::KEYBOARD,
@@ -1355,6 +1324,11 @@ fn f_text(c: &Change) -> Option<String> {
 }
 
 pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: Change) {
+    if id >= crate::forms::look::FIRST_ID {
+        crate::forms::look::on_change(app, platform, id, ch);
+        rebuild(app);
+        return;
+    }
     let mut save = false;
     let mut hypr = false;
     {
