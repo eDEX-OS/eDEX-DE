@@ -75,7 +75,8 @@ pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyI
         anchor: ae.anchor,
     };
     let outcome = if matches!(key.keysym, ks::KEY_Return | ks::KEY_KP_Enter) {
-        crate::textedit::insert(&mut ae.input, &mut cur, " ");
+        // Shift+Enter: a new line in the message.
+        crate::textedit::insert(&mut ae.input, &mut cur, "\n");
         crate::textedit::Outcome::Changed
     } else {
         crate::textedit::key(&mut ae.input, &mut cur, key)

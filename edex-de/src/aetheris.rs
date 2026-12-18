@@ -437,6 +437,7 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
                 app.state.ae.turn_open = true;
                 app.state.ae.stream_text.clear();
                 app.state.ae.stream_thinking.clear();
+                app.state.ae.stream_steps.clear();
             }
             app.ae.turn_details.insert(e.thread.clone(), Vec::new());
         }
@@ -454,6 +455,9 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
             } else {
                 format!("{} · {summary}", str_of(d, "name"))
             };
+            if current {
+                app.state.ae.stream_steps.push(line.clone());
+            }
             app.ae
                 .turn_details
                 .entry(e.thread.clone())
@@ -477,6 +481,7 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
                 app.state.ae.turn_open = false;
                 app.state.ae.stream_text.clear();
                 app.state.ae.stream_thinking.clear();
+                app.state.ae.stream_steps.clear();
                 app.state.ae.items.push(AeItem::Turn {
                     summary: aetheris_client::turn_summary(d),
                     details,

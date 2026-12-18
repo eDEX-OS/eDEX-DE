@@ -11,6 +11,7 @@ pub mod layout;
 pub mod look;
 pub mod overlays;
 pub mod panels;
+pub mod rich;
 pub mod scene;
 pub mod shell;
 pub mod state;

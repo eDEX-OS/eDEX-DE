@@ -4,7 +4,8 @@ use crate::{
     geometry::{with_alpha, Rect},
     hit::{HitTarget, PanelItem, SidebarItem},
     panels::bar::glyph,
-    scene::Align,
+    rich,
+    scene::{Align, TextSpan},
     state::{AeItem, AetherisStatus, ShellState},
     widgets::Ctx,
 };
@@ -12,6 +13,182 @@ use crate::{
 /// Labels of the context-sharing buttons, in `AeShare(i)` order.
 pub const SHARE: [&str; 4] = ["SCREEN", "REGION", "WINDOW", "CLIPBOARD"];
 const SHARE_SHORT: [&str; 4] = ["SCRN", "AREA", "WIN", "CLIP"];
+
+/// Most lines the composer grows to before it scrolls.
+pub const COMPOSER_LINES: usize = 4;
+
+/// The composer's wrapped lines, the first one shown and how many are shown.
+pub struct ComposerLayout {
+    pub lines: Vec<(usize, usize)>,
+    pub first: usize,
+    pub visible: usize,
+}
+
+/// Lay the composer value out for an input `width` wide (8 px text inset each side), keeping
+/// the caret's line in view. Shared by drawing and click handling.
+pub fn composer_layout(input: &str, caret: usize, width: f32, char_w: f32) -> ComposerLayout {
+    let cols = ((width - 16.0) / char_w.max(1.0)).floor().max(4.0) as usize;
+    let lines = rich::wrap_input(input, cols);
+    let visible = lines.len().clamp(1, COMPOSER_LINES);
+    let cl = rich::caret_line(&lines, caret);
+    let first = cl.saturating_sub(visible - 1).min(lines.len() - visible);
+    ComposerLayout {
+        lines,
+        first,
+        visible,
+    }
+}
+
+/// Char index under a click at (`x`, `y`) relative to the composer rect's top-left.
+pub fn composer_index_at(comp: &ComposerLayout, x: f32, y: f32, line: f32, char_w: f32) -> usize {
+    let row = ((y - line * 0.3) / line).floor().max(0.0) as usize;
+    let li = (comp.first + row)
+        .min(comp.first + comp.visible - 1)
+        .min(comp.lines.len() - 1);
+    let (s, e) = comp.lines[li];
+    let col = ((x - 8.0) / char_w.max(1.0) + 0.5).floor().max(0.0) as usize;
+    (s + col).min(e)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_composer(
+    ctx: &mut Ctx,
+    rect: Rect,
+    input: &str,
+    comp: &ComposerLayout,
+    caret: usize,
+    anchor: Option<usize>,
+    editing: bool,
+) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let cw = crate::widgets::char_w(ctx.metrics);
+    ctx.scene.panel(
+        rect,
+        with_alpha(t.background, 0.8),
+        if editing {
+            t.border
+        } else {
+            with_alpha(t.border, 0.5)
+        },
+        1.0,
+        if editing { 0.6 } else { 0.0 },
+    );
+    ctx.hits
+        .push(rect, HitTarget::Sidebar(SidebarItem::AeInput));
+    let x0 = rect.x + 8.0;
+    let y0 = rect.y + line * 0.3;
+    if input.is_empty() && !editing {
+        let p = ctx.fit_text(
+            "message Aetheris…  (Enter sends, Shift+Enter new line)",
+            rect.w - 16.0,
+            ctx.font(),
+        );
+        ctx.label(Rect::new(x0, y0, rect.w - 16.0, line), &p, t.text_dim);
+        return;
+    }
+    let chars: Vec<char> = input.chars().collect();
+    let sel = anchor
+        .filter(|a| *a != caret)
+        .map(|a| (a.min(caret), a.max(caret)));
+    let caret_li = rich::caret_line(&comp.lines, caret);
+    for (row, li) in (comp.first..comp.first + comp.visible).enumerate() {
+        let Some(&(s, e)) = comp.lines.get(li) else {
+            break;
+        };
+        let ly = y0 + row as f32 * line;
+        if editing {
+            if let Some((a, b)) = sel {
+                let (a, b) = (a.max(s), b.min(e));
+                if a < b {
+                    ctx.scene.fill(
+                        Rect::new(x0 + (a - s) as f32 * cw, ly, (b - a) as f32 * cw, line),
+                        with_alpha(t.border, 0.35),
+                    );
+                }
+            }
+            if li == caret_li && ((ctx.pulse * 4.0) as i32 % 2 == 0 || sel.is_some()) {
+                let cx = (x0 + caret.saturating_sub(s) as f32 * cw).min(rect.right() - 6.0);
+                ctx.scene
+                    .fill(Rect::new(cx, ly + 2.0, 1.5, line - 4.0), t.border);
+            }
+        }
+        let text: String = chars[s..e].iter().collect();
+        ctx.label(
+            Rect::new(x0, ly, rect.w - 16.0, line),
+            text.trim_end_matches('\n'),
+            t.text_primary,
+        );
+    }
+    if comp.lines.len() > comp.visible {
+        // A thin scroll indicator on the right edge.
+        let n = comp.lines.len() as f32;
+        let track_h = rect.h - 6.0;
+        ctx.scene.fill(
+            Rect::new(
+                rect.right() - 4.0,
+                rect.y + 3.0 + track_h * comp.first as f32 / n,
+                2.0,
+                track_h * comp.visible as f32 / n,
+            ),
+            with_alpha(t.border, 0.7),
+        );
+    }
+}
+
+/// A laid-out timeline entry: its height and, for text blocks, its lines.
+struct Block {
+    h: f32,
+    /// Index into `items`, or `usize::MAX` for the open turn.
+    idx: usize,
+    lines: Vec<rich::Line>,
+}
+
+/// Draw laid-out lines from `y`, one line per `lh`, skipping lines `visible` rejects.
+#[allow(clippy::too_many_arguments)]
+fn draw_rich(
+    ctx: &mut Ctx,
+    lines: &[rich::Line],
+    x: f32,
+    y: f32,
+    width: f32,
+    cw: f32,
+    lh: f32,
+    size: f32,
+    color: crate::geometry::Color,
+    visible: &dyn Fn(f32) -> bool,
+) {
+    let t = ctx.theme;
+    for (k, line) in lines.iter().enumerate() {
+        let ly = y + k as f32 * lh;
+        if line.runs.is_empty() || !visible(ly) {
+            continue;
+        }
+        let spans = line
+            .runs
+            .iter()
+            .map(|(text, style)| {
+                let (c, bold, italic) = match style {
+                    rich::Style::Normal => (color, false, false),
+                    rich::Style::Bold => (color, true, false),
+                    rich::Style::Italic => (color, false, true),
+                    rich::Style::Code => (t.accent, false, false),
+                    rich::Style::Link => (t.accent, false, false),
+                    rich::Style::Quote => (t.text_secondary, false, true),
+                };
+                TextSpan {
+                    text: text.clone(),
+                    color: c,
+                    bold,
+                    italic,
+                }
+            })
+            .collect();
+        let ix = line.indent as f32 * cw;
+        ctx.scene
+            .spans(Rect::new(x + ix, ly, width - ix + cw, lh), size, lh, spans);
+    }
+}
 
 /// Rough wrapped line count for `text` in `width` (mono-width estimate).
 fn wrapped_lines(text: &str, width: f32, cell: f32) -> usize {
@@ -334,7 +511,14 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
     // Composer at the bottom: pending attachments, input, buttons. The six buttons take one
     // row with full labels when they fit, then short labels, then two rows of three.
     let btn_h = (line * 1.2).round();
-    let input_h = (line * 1.6).round();
+    // The input wraps and grows up to COMPOSER_LINES lines, then scrolls with the caret.
+    let comp = composer_layout(
+        &ae.input,
+        ae.caret,
+        body.w,
+        crate::widgets::char_w(ctx.metrics),
+    );
+    let input_h = (line * (comp.visible as f32 + 0.6)).round();
     let bottom = body.bottom();
     let font = ctx.font();
     let fits = |labels: &[&str], cols: usize, ctx: &Ctx| {
@@ -390,19 +574,14 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
             target,
         );
     }
-    let sel = ae
-        .anchor
-        .filter(|a| *a != ae.caret)
-        .map(|a| (a.min(ae.caret), a.max(ae.caret)));
-    ctx.text_input_at(
+    draw_composer(
+        ctx,
         Rect::new(body.x, input_y, body.w, input_h),
         &ae.input,
-        "message Aetheris…  (Enter sends)",
+        &comp,
+        ae.caret,
+        ae.anchor,
         editing,
-        false,
-        ae.caret.min(ae.input.chars().count()),
-        sel,
-        HitTarget::Sidebar(SidebarItem::AeInput),
     );
     if !ae.pending.is_empty() {
         ctx.label_small(
@@ -411,31 +590,39 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
             t.accent,
         );
     }
-    // Timeline, bottom-aligned, newest last.
+    // Timeline, bottom-aligned, newest last. Every block is laid out into lines first, so its
+    // height is exactly what gets drawn; blocks are separated by `GAP`.
+    const GAP: f32 = 8.0;
+    const PAD: f32 = 8.0;
     let top = header_bottom + 6.0;
     let area = Rect::new(body.x, top, body.w, (pend_y - 6.0 - top).max(0.0));
-    let cell = ctx.metrics.cell_w * 0.9;
     let lh = (small * 1.4).round();
-    let mut blocks: Vec<(f32, usize)> = Vec::new(); // (height, item index or usize::MAX for stream)
+    let cw = ctx.text_w("M", small);
+    let inner_w = area.w - 2.0 * PAD;
+    let cols = (inner_w / cw).floor().max(8.0) as usize;
+    let mut blocks: Vec<Block> = Vec::new();
     for (i, it) in ae.items.iter().enumerate() {
-        let h = match it {
+        let b = match it {
             AeItem::Message {
                 text, attachments, ..
             } => {
-                (wrapped_lines(text, area.w - 16.0, cell) as f32 + 1.0) * lh
+                let lines = rich::layout(text, cols);
+                let h = PAD
+                    + lh
+                    + lines.len() as f32 * lh
                     + if attachments.is_empty() { 0.0 } else { lh }
-                    + 8.0
+                    + PAD;
+                Block { h, idx: i, lines }
             }
             AeItem::Turn {
                 details, expanded, ..
             } => {
-                lh * (1.0
-                    + if *expanded {
-                        details.len().min(20) as f32
-                    } else {
-                        0.0
-                    })
-                    + 6.0
+                let n = if *expanded { details.len().min(20) } else { 0 };
+                Block {
+                    h: lh * (1 + n) as f32,
+                    idx: i,
+                    lines: Vec::new(),
+                }
             }
             AeItem::Question {
                 text,
@@ -443,63 +630,111 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
                 answered,
                 ..
             } => {
-                (wrapped_lines(text, area.w - 16.0, cell) as f32 + 1.0) * lh
-                    + if answered.is_some() {
+                let lines = rich::layout(text, cols);
+                let h = PAD
+                    + lh
+                    + lines.len() as f32 * lh
+                    + 2.0
+                    + if answered.is_some() || options.is_empty() {
                         lh
                     } else {
-                        (lh * 1.3) * options.len().max(1) as f32
+                        (lh * 1.3) * options.len() as f32
                     }
-                    + 10.0
+                    + PAD;
+                Block { h, idx: i, lines }
             }
             AeItem::Notice { text, .. } => {
-                wrapped_lines(text, area.w - 16.0, cell) as f32 * lh + 6.0
+                let lines = rich::layout(&format!("· {text}"), cols);
+                Block {
+                    h: lines.len() as f32 * lh,
+                    idx: i,
+                    lines,
+                }
             }
         };
-        blocks.push((h, i));
+        blocks.push(b);
     }
     if ae.turn_open {
+        // The open turn: a spinner, the latest tool steps, then the reply as it streams in.
         let mut text = ae.stream_text.clone();
         if ae.show_thinking && !ae.stream_thinking.is_empty() {
-            text = format!("{}\n{}", ae.stream_thinking, text);
+            text = format!("{}\n\n{}", ae.stream_thinking, text);
         }
-        let h = (wrapped_lines(&text, area.w - 16.0, cell) as f32 + 1.0) * lh + 8.0;
-        blocks.push((h, usize::MAX));
+        let lines = if text.trim().is_empty() {
+            Vec::new()
+        } else {
+            rich::layout(&text, cols)
+        };
+        let steps = ae.stream_steps.len().min(4);
+        let h = PAD + lh + steps as f32 * lh + lines.len() as f32 * lh + PAD;
+        blocks.push(Block {
+            h,
+            idx: usize::MAX,
+            lines,
+        });
     }
-    // Skip `scroll` blocks from the bottom, then fill upwards.
+    // Skip `scroll` blocks from the bottom, then fill upwards; the topmost block may be cut.
     let skip = ae.scroll.min(blocks.len().saturating_sub(1));
     let mut y = area.bottom();
-    for (h, idx) in blocks.iter().rev().skip(skip) {
-        if y - h < area.y {
+    for b in blocks.iter().rev().skip(skip) {
+        if y <= area.y {
             break;
         }
-        y -= h;
-        let r = Rect::new(area.x, y, area.w, *h - 4.0);
-        if *idx == usize::MAX {
-            ctx.scene.fill_rounded(r, with_alpha(t.border, 0.06), 4.0);
+        y -= b.h;
+        let r = Rect::new(area.x, y, area.w, b.h);
+        let shown = Rect::new(r.x, r.y.max(area.y), r.w, r.bottom() - r.y.max(area.y));
+        y -= GAP;
+        if shown.h < lh + PAD {
+            // Only a sliver of the oldest block would show: leave it out.
+            continue;
+        }
+        // Draw one line of text only when it is fully inside the timeline.
+        let visible = |ly: f32| ly >= area.y && ly + lh <= area.bottom() + 0.5;
+        if b.idx == usize::MAX {
+            ctx.scene
+                .fill_rounded(shown, with_alpha(t.border, 0.06), 4.0);
             let spin = ["◐", "◓", "◑", "◒"][((ctx.pulse * 8.0) as usize) % 4];
-            ctx.label_small(
-                Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh),
-                &format!("{spin} working…"),
-                t.border,
-            );
-            let mut text = ae.stream_text.clone();
-            if ae.show_thinking && !ae.stream_thinking.is_empty() {
-                text = format!("{}\n{}", ae.stream_thinking, text);
+            let mut ly = r.y + PAD;
+            if visible(ly) {
+                ctx.label_small(
+                    Rect::new(r.x + PAD, ly, inner_w, lh),
+                    &format!("{spin} working…"),
+                    t.border,
+                );
             }
-            ctx.scene.paragraph(
-                Rect::new(r.x + 8.0, r.y + 2.0 + lh, r.w - 16.0, r.h - lh),
+            ly += lh;
+            let n = ae.stream_steps.len();
+            for step in &ae.stream_steps[n.saturating_sub(4)..] {
+                if visible(ly) {
+                    let fitted = ctx.fit_text(step, inner_w - 12.0, small);
+                    ctx.label_small(
+                        Rect::new(r.x + PAD + 12.0, ly, inner_w - 12.0, lh),
+                        &fitted,
+                        t.text_dim,
+                    );
+                }
+                ly += lh;
+            }
+            draw_rich(
+                ctx,
+                &b.lines,
+                r.x + PAD,
+                ly,
+                inner_w,
+                cw,
+                lh,
                 small,
                 t.text_secondary,
-                text,
+                &visible,
             );
             continue;
         }
-        match &ae.items[*idx] {
+        match &ae.items[b.idx] {
             AeItem::Message {
                 role,
                 source,
-                text,
                 attachments,
+                ..
             } => {
                 let mine = role == "user" && source != "aetheris";
                 let (bg, who, c) = if mine {
@@ -511,26 +746,40 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
                 } else {
                     (with_alpha(t.border, 0.1), "AETHERIS", t.border)
                 };
-                ctx.scene.fill_rounded(r, bg, 4.0);
-                ctx.scene.text_bold(
-                    Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh),
-                    (small * 0.85).round(),
-                    c,
-                    Align::Left,
-                    who,
-                );
-                ctx.scene.paragraph(
-                    Rect::new(r.x + 8.0, r.y + 2.0 + lh, r.w - 16.0, r.h - lh),
+                ctx.scene.fill_rounded(shown, bg, 4.0);
+                let ly = r.y + PAD;
+                if visible(ly) {
+                    ctx.scene.text_bold(
+                        Rect::new(r.x + PAD, ly, inner_w, lh),
+                        (small * 0.85).round(),
+                        c,
+                        Align::Left,
+                        who,
+                    );
+                }
+                draw_rich(
+                    ctx,
+                    &b.lines,
+                    r.x + PAD,
+                    ly + lh,
+                    inner_w,
+                    cw,
+                    lh,
                     small,
                     t.text_primary,
-                    text.clone(),
+                    &visible,
                 );
                 if !attachments.is_empty() {
-                    ctx.label_small(
-                        Rect::new(r.x + 8.0, r.bottom() - lh, r.w - 16.0, lh),
-                        &format!("📎 {}", attachments.join(", ")),
-                        t.text_secondary,
-                    );
+                    let ay = ly + lh + b.lines.len() as f32 * lh;
+                    if visible(ay) {
+                        let label =
+                            ctx.fit_text(&format!("📎 {}", attachments.join(", ")), inner_w, small);
+                        ctx.label_small(
+                            Rect::new(r.x + PAD, ay, inner_w, lh),
+                            &label,
+                            t.text_secondary,
+                        );
+                    }
                 }
             }
             AeItem::Turn {
@@ -539,82 +788,103 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
                 expanded,
             } => {
                 ctx.hits
-                    .push(r, HitTarget::Sidebar(SidebarItem::AeItem(*idx)));
-                ctx.label_small(
-                    Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh),
-                    &format!("{} {summary}", if *expanded { "▾" } else { "▸" }),
-                    t.text_dim,
-                );
+                    .push(shown, HitTarget::Sidebar(SidebarItem::AeItem(b.idx)));
+                if visible(r.y) {
+                    let label = ctx.fit_text(
+                        &format!("{} {summary}", if *expanded { "▾" } else { "▸" }),
+                        inner_w,
+                        small,
+                    );
+                    ctx.label_small(Rect::new(r.x + PAD, r.y, inner_w, lh), &label, t.text_dim);
+                }
                 if *expanded {
                     for (j, d) in details.iter().take(20).enumerate() {
-                        ctx.label_small(
-                            Rect::new(r.x + 20.0, r.y + 2.0 + lh * (j + 1) as f32, r.w - 28.0, lh),
-                            d,
-                            t.text_secondary,
-                        );
+                        let ly = r.y + lh * (j + 1) as f32;
+                        if visible(ly) {
+                            let label = ctx.fit_text(d, inner_w - 12.0, small);
+                            ctx.label_small(
+                                Rect::new(r.x + PAD + 12.0, ly, inner_w - 12.0, lh),
+                                &label,
+                                t.text_secondary,
+                            );
+                        }
                     }
                 }
             }
             AeItem::Question {
-                text,
-                options,
-                answered,
-                ..
+                options, answered, ..
             } => {
-                ctx.scene.fill_rounded(r, with_alpha(t.warning, 0.1), 4.0);
-                ctx.scene.stroke(r, with_alpha(t.warning, 0.6), 1.0);
-                ctx.scene.text_bold(
-                    Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, lh),
-                    (small * 0.85).round(),
-                    t.warning,
-                    Align::Left,
-                    "QUESTION",
-                );
-                let qh = wrapped_lines(text, r.w - 16.0, cell) as f32 * lh;
-                ctx.scene.paragraph(
-                    Rect::new(r.x + 8.0, r.y + 2.0 + lh, r.w - 16.0, qh),
+                ctx.scene
+                    .fill_rounded(shown, with_alpha(t.warning, 0.1), 4.0);
+                ctx.scene.stroke(shown, with_alpha(t.warning, 0.6), 1.0);
+                let ly = r.y + PAD;
+                if visible(ly) {
+                    ctx.scene.text_bold(
+                        Rect::new(r.x + PAD, ly, inner_w, lh),
+                        (small * 0.85).round(),
+                        t.warning,
+                        Align::Left,
+                        "QUESTION",
+                    );
+                }
+                draw_rich(
+                    ctx,
+                    &b.lines,
+                    r.x + PAD,
+                    ly + lh,
+                    inner_w,
+                    cw,
+                    lh,
                     small,
                     t.text_primary,
-                    text.clone(),
+                    &visible,
                 );
-                let mut oy = r.y + 2.0 + lh + qh + 2.0;
+                let mut oy = ly + lh + b.lines.len() as f32 * lh + 2.0;
                 if let Some(a) = answered {
-                    ctx.label_small(
-                        Rect::new(r.x + 8.0, oy, r.w - 16.0, lh),
-                        &format!("answered: {a}"),
-                        t.text_dim,
-                    );
-                } else {
-                    for (j, o) in options.iter().enumerate() {
-                        let b = Rect::new(r.x + 8.0, oy, r.w - 16.0, lh * 1.2);
-                        ctx.chip(
-                            b,
-                            &format!("{}. {o}", j + 1),
-                            false,
-                            HitTarget::Sidebar(SidebarItem::AeOption(*idx, j)),
-                        );
-                        oy += lh * 1.3;
+                    if visible(oy) {
+                        let label = ctx.fit_text(&format!("answered: {a}"), inner_w, small);
+                        ctx.label_small(Rect::new(r.x + PAD, oy, inner_w, lh), &label, t.text_dim);
                     }
-                    if options.is_empty() {
+                } else if options.is_empty() {
+                    if visible(oy) {
                         ctx.label_small(
-                            Rect::new(r.x + 8.0, oy, r.w - 16.0, lh),
+                            Rect::new(r.x + PAD, oy, inner_w, lh),
                             "type your answer below and press Enter",
                             t.text_dim,
                         );
                     }
+                } else {
+                    for (j, o) in options.iter().enumerate() {
+                        if visible(oy) {
+                            ctx.chip_sized(
+                                Rect::new(r.x + PAD, oy, inner_w, lh * 1.2),
+                                &format!("{}. {o}", j + 1),
+                                false,
+                                HitTarget::Sidebar(SidebarItem::AeOption(b.idx, j)),
+                                small,
+                            );
+                        }
+                        oy += lh * 1.3;
+                    }
                 }
             }
-            AeItem::Notice { text, level } => {
+            AeItem::Notice { level, .. } => {
                 let c = match level.as_str() {
                     "error" => t.error,
                     "warn" => t.warning,
                     _ => t.text_dim,
                 };
-                ctx.scene.paragraph(
-                    Rect::new(r.x + 8.0, r.y + 2.0, r.w - 16.0, r.h),
+                draw_rich(
+                    ctx,
+                    &b.lines,
+                    r.x + PAD,
+                    r.y,
+                    inner_w,
+                    cw,
+                    lh,
                     small,
                     c,
-                    format!("· {text}"),
+                    &visible,
                 );
             }
         }

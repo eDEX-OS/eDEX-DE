@@ -1,5 +1,21 @@
 # Changelog
 
+## 4.1.4 — 2026-12-18
+
+Aetheris chat panel:
+
+* **Messages render Markdown**: bold, italic, `code`, links, headings, bulleted and numbered
+  lists (with hanging indents), quotes and code blocks, instead of raw `**` markers.
+* **Bubbles fit their text.** Messages are laid out line by line before drawing, so a bubble is
+  exactly as tall as its text: no more cut-off last lines, and no bubble drawn over the one
+  above it.
+* **Spacing**: an 8 px gap between messages and "Thought for …" lines, and comfortable padding
+  inside each bubble.
+* **Live progress while a turn runs**: the working block shows the latest tool steps
+  (`$ cargo test`, `read · file`) and the reply as it streams in, instead of an empty box.
+* **The message box wraps** and grows up to four lines, then scrolls with the caret. Enter
+  still sends; Shift+Enter starts a new line. Clicking places the caret on the line you click.
+
 ## 4.1.3 — 2026-12-18
 
 * **Aetheris chat: the project chips fit the panel.** Chips are sized from the real font width,
