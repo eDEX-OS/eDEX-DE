@@ -31,7 +31,7 @@ use ui::{
     layout::PanelLayout,
     overlays::toasts::{required_height, TOAST_W},
     panels::terminal_view,
-    shell::{osd_expired, render_canvas, render_overlay, render_strip, render_toasts},
+    shell::{osd_expired, render_overlay, render_strip, render_toasts},
     state::OverlayKind,
     theme::{builtin_tron, load_themes},
     ShellState, Theme,
@@ -414,7 +414,9 @@ impl App {
                 )
             })
             .unwrap_or((1280.0, 720.0));
-        let layout = PanelLayout::compute(lw, lh, &self.state.metrics, &self.state.layout_cfg);
+        let primary = self.outputs.is_empty();
+        let cfg = ui::shell::layout_cfg_for(&self.state, primary);
+        let layout = PanelLayout::compute(lw, lh, &self.state.metrics, &cfg);
         let zones = self.zones(&layout, &name);
         self.applied_sides
             .insert(name.clone(), self.reserve_sides_on(&name));
@@ -531,6 +533,11 @@ impl App {
             let reserve_sides = sides[i];
             let (w, h) = platform.logical_size(shell.canvas).unwrap_or(shell.size);
             shell.size = (w, h);
+            let cfg = if i == 0 {
+                cfg
+            } else {
+                ui::shell::layout_cfg_for(&self.state, false)
+            };
             let layout = PanelLayout::compute(w as f32, h as f32, &metrics, &cfg);
             let (t, b, l, r) = layout.reserved_zones();
             let (l, r) = if reserve_sides { (l, r) } else { (0, 0) };
@@ -606,6 +613,16 @@ impl App {
         }
         let wide = self.state.wide_tab_strip;
         for (i, shell) in self.outputs.iter_mut().enumerate() {
+            if i > 0 {
+                // Secondary outputs show the bar only (no centre panel, no strip).
+                if let Some((id, _)) = shell.strip.take() {
+                    platform.destroy_surface(id);
+                    self.renderers.remove(&id);
+                    self.dirty.remove(&id);
+                    self.hits.remove(&id);
+                }
+                continue;
+            }
             let Some(layout) = shell.layout.as_ref() else {
                 continue;
             };
@@ -856,7 +873,8 @@ impl App {
                         .frame(&palette, cursor_visible, focused, self.state.now);
                 self.state.terminal.tabs = self.terminal.tab_infos();
                 self.state.terminal.active = self.terminal.active_index();
-                let (r, layout) = render_canvas(&self.state, wf, hf);
+                let primary = self.outputs.first().is_some_and(|o| o.canvas == id);
+                let (r, layout) = ui::shell::render_canvas_for(&self.state, wf, hf, primary);
                 if let Some(shell) = self.outputs.iter_mut().find(|o| o.canvas == id) {
                     shell.layout = Some(layout);
                 }

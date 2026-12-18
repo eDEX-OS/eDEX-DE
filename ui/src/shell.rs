@@ -17,9 +17,35 @@ pub struct Rendered {
     pub hits: HitMap,
 }
 
-/// Build the background canvas for one output.
+/// Layout config for an output: in classic mode only the primary output gets the eDEX panels;
+/// the others get the desktop bar.
+pub fn layout_cfg_for(state: &ShellState, primary: bool) -> crate::layout::LayoutConfig {
+    let mut cfg = state.layout_cfg;
+    if !primary && cfg.desktop_bar <= 0.0 {
+        cfg.desktop_bar = crate::panels::bar::height(state);
+        cfg.keyboard_visible = false;
+    }
+    cfg
+}
+
+/// Build the background canvas for the primary output.
 pub fn render_canvas(state: &ShellState, width: f32, height: f32) -> (Rendered, PanelLayout) {
-    let layout = PanelLayout::compute(width, height, &state.metrics, &state.layout_cfg);
+    render_canvas_for(state, width, height, true)
+}
+
+/// Build the background canvas for one output.
+pub fn render_canvas_for(
+    state: &ShellState,
+    width: f32,
+    height: f32,
+    primary: bool,
+) -> (Rendered, PanelLayout) {
+    let layout = PanelLayout::compute(
+        width,
+        height,
+        &state.metrics,
+        &layout_cfg_for(state, primary),
+    );
     let mut scene = Scene::new(width, height, state.theme.background);
     let mut hits = HitMap::default();
     let pulse = state.pulse();
