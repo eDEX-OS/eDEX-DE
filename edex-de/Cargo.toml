@@ -24,6 +24,8 @@ notifications = { path = "../notifications" }
 hypr = { path = "../hypr" }
 ipc = { path = "../ipc" }
 system = { path = "../system" }
+desktop-bus = { path = "../desktop-bus" }
+raster = { path = "../raster" }
 calloop = { workspace = true }
 xkbcommon = { workspace = true }
 serde_json = { workspace = true }

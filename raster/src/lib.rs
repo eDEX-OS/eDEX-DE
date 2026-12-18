@@ -5,6 +5,9 @@
 //! stays a pure GPU crate. Everything here is CPU-only and blocking: call it from a worker thread
 //! for wallpapers, then hand the `Arc<ImageData>` to the scene.
 
+pub mod accent;
+pub use accent::{accent_color, contrast, ensure_contrast};
+
 use std::io::Cursor;
 use std::path::Path;
 

@@ -41,6 +41,8 @@ struct Seg {
 }
 
 enum Part {
+    /// A loaded icon (tray); falls back to the text when missing.
+    Icon(std::sync::Arc<crate::scene::ImageData>),
     Text(String, Color),
     /// Workspace hexes: (id, active, occupied).
     Hexes(Vec<(i32, bool, bool)>),
@@ -240,7 +242,10 @@ fn segment(name: &str, state: &ShellState, ctx: &Ctx) -> Option<Seg> {
                             .find(|c| c.is_alphanumeric())
                             .unwrap_or('•')
                             .to_ascii_uppercase();
-                        txt(format!("[{initial}]"), c)
+                        match i.icon.as_ref().and_then(|k| state.icons.get(k)) {
+                            Some(img) => Part::Icon(img.clone()),
+                            None => txt(format!("[{initial}]"), c),
+                        }
                     })
                     .collect(),
                 target: HitTarget::Tray(usize::MAX),
@@ -388,6 +393,7 @@ fn part_w(ctx: &Ctx, p: &Part, h: f32) -> f32 {
         Part::Hexes(ws) => ws.len() as f32 * (h * 0.62 + 4.0),
         Part::Meters(..) => h * 1.4,
         Part::Dot(_) => h * 0.42,
+        Part::Icon(_) => (h * 0.62).round(),
     }
 }
 
@@ -490,6 +496,15 @@ fn place(ctx: &mut Ctx, segs: &[Seg], mut x: f32, bar: Rect, gap: f32, limit: Op
                         with_alpha(t.border, 0.15),
                         t.accent,
                     );
+                }
+                Part::Icon(img) => {
+                    let d = (h * 0.62).round();
+                    let r = Rect::new(px, bar.y + (h - d) / 2.0, d, d);
+                    ctx.scene.image(r, img, crate::scene::ImageOptions::icon());
+                    if seg.target == HitTarget::Tray(usize::MAX) {
+                        ctx.hits
+                            .push(Rect::new(px, bar.y, pw, h), HitTarget::Tray(pi));
+                    }
                 }
                 Part::Dot(c) => {
                     let d = h * 0.32;

@@ -23,6 +23,8 @@ pub struct Appearance {
     /// Also write the global GNOME interface keys (gsettings): `auto` (only when no other
     /// desktop such as Plasma is installed), `on` or `off`. The session restores them at logout.
     pub theme_gsettings: String,
+    /// Desktop-mode wallpaper image (PNG/JPEG); empty = the eDEX hex lattice.
+    pub wallpaper: String,
 }
 
 impl Default for Appearance {
@@ -40,6 +42,7 @@ impl Default for Appearance {
             boot_animation: true,
             theme_apps: true,
             theme_gsettings: "auto".into(),
+            wallpaper: String::new(),
         }
     }
 }

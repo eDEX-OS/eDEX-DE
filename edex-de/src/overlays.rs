@@ -61,7 +61,7 @@ pub fn prepare(app: &mut App, kind: OverlayKind) {
                 let _ = app.terminal.new_tab();
             }
         }
-        OverlayKind::LeftSidebar | OverlayKind::Cheatsheet => {}
+        OverlayKind::LeftSidebar | OverlayKind::Cheatsheet | OverlayKind::TrayMenu => {}
     }
 }
 
@@ -274,7 +274,10 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
                 _ => {}
             }
         }
-        OverlayKind::RightSidebar | OverlayKind::Terminal | OverlayKind::Cheatsheet => {}
+        OverlayKind::RightSidebar
+        | OverlayKind::Terminal
+        | OverlayKind::Cheatsheet
+        | OverlayKind::TrayMenu => {}
         OverlayKind::Launcher => {
             let l = &mut app.state.launcher;
             match key.keysym {
@@ -500,6 +503,12 @@ pub fn click(
             app.mark_overlay_dirty();
         }
         OverlayKind::Cheatsheet => {}
+        OverlayKind::TrayMenu => {
+            if let HitTarget::OverlayItem(i) = target {
+                crate::desktop::tray_menu_click(app, platform, i);
+                app.mark_overlay_dirty();
+            }
+        }
     }
 }
 

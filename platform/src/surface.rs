@@ -35,6 +35,8 @@ pub enum SurfaceRole {
     /// Top-layer bar over the centre panel's tab strip. Hyprland stops sending pointer input to
     /// background layers while a window is maximized, so the window controls live up here.
     Strip,
+    /// Desktop-mode dock (Top layer, bottom edge).
+    Dock,
     /// xdg-toplevel window (used by the greeter under cage).
     Window,
 }

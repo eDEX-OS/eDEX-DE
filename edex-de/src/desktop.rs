@@ -30,6 +30,12 @@ pub struct DesktopState {
     pub saving: bool,
     pub idle_inhibitor: Option<std::os::fd::OwnedFd>,
     pub recorder: Option<(Child, PathBuf)>,
+    pub mpris: Option<desktop_bus::MprisState>,
+    pub tray: Vec<desktop_bus::TrayItem>,
+    /// Open tray menu: service and the path of submenu ids from the root.
+    pub menu: Option<(String, desktop_bus::MenuNode, Vec<i32>)>,
+    /// Wallpaper path currently loaded (or loading).
+    pub wallpaper_path: Option<PathBuf>,
 }
 
 impl DesktopState {
@@ -109,6 +115,18 @@ pub fn apply_look(app: &mut App) {
         app.state.left_tab = app.state.left_tab.min(look.left_sidebar.len() - 1);
     }
     app.state.look = look;
+    ensure_wallpaper(app);
+    // Accent: an explicit override, else the wallpaper's (when the preset asks for it).
+    let accent = ui::geometry::parse_color(&p.palette.accent).or_else(|| {
+        p.palette
+            .accent_from_wallpaper
+            .then(|| wallpaper_accent(app))
+            .flatten()
+    });
+    if let Some(c) = accent {
+        app.state.theme.border = c;
+        app.state.theme.cursor = c;
+    }
 }
 
 /// Hyprland look values for the export.
@@ -231,7 +249,10 @@ pub fn on_battery() -> bool {
 pub fn is_desktop_overlay(kind: OverlayKind) -> bool {
     matches!(
         kind,
-        OverlayKind::LeftSidebar | OverlayKind::RightSidebar | OverlayKind::Terminal
+        OverlayKind::LeftSidebar
+            | OverlayKind::RightSidebar
+            | OverlayKind::Terminal
+            | OverlayKind::TrayMenu
     )
 }
 
@@ -254,8 +275,324 @@ pub fn sync_status(app: &mut App) {
     };
 }
 
-fn media_cmd(cmd: &str) {
-    let _ = launcher::runner::spawn_detached(&format!("playerctl {cmd}"), false);
+fn media_cmd_on(app: &App, cmd: &str) {
+    if let Some(bus) = &app.bus {
+        match cmd {
+            "next" => bus.next(None),
+            "previous" => bus.previous(None),
+            _ => bus.play_pause(None),
+        }
+    } else {
+        let _ = launcher::runner::spawn_detached(&format!("playerctl {cmd}"), false);
+    }
+}
+
+/// Media players / tray items changed.
+pub fn on_bus(app: &mut App, ev: desktop_bus::BusEvent) {
+    use desktop_bus::{BusEvent, ItemStatus, PlaybackStatus};
+    match ev {
+        BusEvent::MediaChanged(m) => {
+            app.desktop.mpris = Some(m);
+            sync_media(app);
+            let _ = PlaybackStatus::Playing;
+        }
+        BusEvent::TrayChanged(t) => {
+            app.desktop.tray = t
+                .items
+                .into_iter()
+                .filter(|i| i.status != ItemStatus::Passive)
+                .collect();
+            let mut views = Vec::new();
+            for item in &app.desktop.tray {
+                let attention = item.status == ItemStatus::NeedsAttention;
+                let pix = if attention {
+                    item.attention_icon.as_ref().or(item.icon.as_ref())
+                } else {
+                    item.icon.as_ref()
+                };
+                let name = if attention && !item.attention_icon_name.is_empty() {
+                    &item.attention_icon_name
+                } else {
+                    &item.icon_name
+                };
+                let key = if let Some(p) = pix {
+                    let key = format!(
+                        "tray-pix:{}:{}x{}:{:x}",
+                        item.service,
+                        p.width,
+                        p.height,
+                        hash(&p.rgba)
+                    );
+                    if !app.state.icons.contains_key(&key) {
+                        app.state.icons.insert(
+                            key.clone(),
+                            std::sync::Arc::new(ui::scene::ImageData::new(
+                                p.width,
+                                p.height,
+                                p.rgba.clone(),
+                            )),
+                        );
+                    }
+                    Some(key)
+                } else if !name.is_empty() {
+                    let key = format!("icon:{name}");
+                    let extra = if item.icon_theme_path.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![PathBuf::from(&item.icon_theme_path)]
+                    };
+                    app.icons.request(
+                        &key,
+                        crate::icons::IconSource::Named {
+                            name: name.clone(),
+                            extra_dirs: extra,
+                        },
+                        tray_icon_px(app),
+                    );
+                    Some(key)
+                } else {
+                    None
+                };
+                views.push(ui::state::TrayView {
+                    id: item.service.clone(),
+                    title: if item.title.is_empty() {
+                        item.id.clone()
+                    } else {
+                        item.title.clone()
+                    },
+                    needs_attention: attention,
+                    icon: key,
+                });
+            }
+            app.state.tray = views;
+        }
+        BusEvent::MenuChanged { service, menu } => {
+            match (menu, &mut app.desktop.menu) {
+                (Some(root), Some((s, node, _))) if *s == service => *node = root,
+                (None, Some((s, _, _))) if *s == service => app.desktop.menu = None,
+                _ => {}
+            }
+            sync_tray_menu(app);
+            app.mark_overlay_dirty();
+        }
+    }
+    app.mark_canvas_dirty();
+}
+
+fn hash(data: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut h);
+    h.finish()
+}
+
+fn tray_icon_px(app: &App) -> u32 {
+    let scale = app.outputs.first().map(|_| 2).unwrap_or(1);
+    ((app.state.metrics.line * 1.6 * 0.62).round() as u32 * scale).max(16)
+}
+
+/// Copy the active player into the UI state (also on the animation tick while playing).
+pub fn sync_media(app: &mut App) {
+    let view = app.desktop.mpris.as_ref().and_then(|m| {
+        let p = m.active_player()?;
+        if p.title.is_empty() && p.status == desktop_bus::PlaybackStatus::Stopped {
+            return None;
+        }
+        Some(ui::state::MediaView {
+            player: p.identity.clone(),
+            title: p.title.clone(),
+            artist: p.artist.clone(),
+            playing: p.status == desktop_bus::PlaybackStatus::Playing,
+            position: Some(p.position_now().as_secs_f64()),
+            length: p.length.map(|l| l.as_secs_f64()),
+        })
+    });
+    app.state.media = view;
+}
+
+/// Left click on a tray icon: activate (or open its menu); right click: the menu.
+pub fn tray_click(
+    app: &mut App,
+    platform: &mut Platform<AppEvent>,
+    index: usize,
+    btn: u32,
+    x: i32,
+    y: i32,
+) {
+    let Some(item) = app.desktop.tray.get(index).cloned() else {
+        return;
+    };
+    let Some(bus) = &app.bus else {
+        return;
+    };
+    let wants_menu = btn == button::RIGHT || item.item_is_menu;
+    if wants_menu && item.menu.is_some() {
+        bus.open_menu(&item.service);
+        app.desktop.menu = Some((
+            item.service.clone(),
+            desktop_bus::MenuNode::new(0),
+            Vec::new(),
+        ));
+        app.state.tray_menu = Some(ui::state::TrayMenuView {
+            title: if item.title.is_empty() {
+                item.id.clone()
+            } else {
+                item.title.clone()
+            },
+            item: index,
+            rows: Vec::new(),
+            nested: false,
+        });
+        app.open_overlay(platform, OverlayKind::TrayMenu);
+    } else if btn == button::RIGHT {
+        bus.context_menu(&item.service, x, y);
+    } else if btn == button::MIDDLE {
+        bus.tray(
+            &item.service,
+            desktop_bus::TrayCommand::SecondaryActivate { x, y },
+        );
+    } else {
+        bus.activate(&item.service, x, y);
+    }
+}
+
+/// Rebuild the menu rows from the open menu level.
+pub fn sync_tray_menu(app: &mut App) {
+    let Some((_, root, path)) = &app.desktop.menu else {
+        app.state.tray_menu = None;
+        return;
+    };
+    let mut node = root;
+    for id in path {
+        match node.children.iter().find(|c| c.id == *id) {
+            Some(c) => node = c,
+            None => break,
+        }
+    }
+    let rows = node
+        .children
+        .iter()
+        .filter(|c| c.visible)
+        .map(|c| ui::state::TrayMenuRow {
+            id: c.id,
+            label: c.label.clone(),
+            enabled: c.enabled,
+            separator: c.kind == desktop_bus::MenuItemType::Separator,
+            toggle: if c.toggle_type == desktop_bus::ToggleType::None {
+                None
+            } else {
+                Some(c.toggle_state.unwrap_or(false))
+            },
+            submenu: c.submenu || !c.children.is_empty(),
+        })
+        .collect();
+    if let Some(v) = &mut app.state.tray_menu {
+        v.rows = rows;
+        v.nested = !path.is_empty();
+    }
+}
+
+/// A row of the open tray menu was clicked (`u32::MAX` = back).
+pub fn tray_menu_click(app: &mut App, platform: &mut Platform<AppEvent>, row: u32) {
+    let Some((service, _, path)) = app.desktop.menu.as_mut() else {
+        return;
+    };
+    let service = service.clone();
+    if row == u32::MAX {
+        path.pop();
+        sync_tray_menu(app);
+        return;
+    }
+    let Some(r) = app
+        .state
+        .tray_menu
+        .as_ref()
+        .and_then(|m| m.rows.get(row as usize))
+        .cloned()
+    else {
+        return;
+    };
+    if r.submenu {
+        if let Some(bus) = &app.bus {
+            bus.tray(&service, desktop_bus::TrayCommand::MenuAboutToShow(r.id));
+        }
+        if let Some((_, _, path)) = app.desktop.menu.as_mut() {
+            path.push(r.id);
+        }
+        sync_tray_menu(app);
+        return;
+    }
+    if let Some(bus) = &app.bus {
+        bus.menu_clicked(&service, r.id);
+    }
+    app.close_overlay(platform);
+}
+
+/// The tray menu overlay closed.
+pub fn tray_menu_closed(app: &mut App) {
+    if let Some((service, _, _)) = app.desktop.menu.take() {
+        if let Some(bus) = &app.bus {
+            bus.close_menu(&service);
+        }
+    }
+    app.state.tray_menu = None;
+}
+
+/// Load the configured wallpaper (desktop mode) on a worker thread.
+pub fn ensure_wallpaper(app: &mut App) {
+    let path = app.config.appearance.wallpaper.trim().to_string();
+    let want = (!path.is_empty() && app.state.look.is_desktop()).then(|| PathBuf::from(&path));
+    if want == app.desktop.wallpaper_path {
+        return;
+    }
+    app.desktop.wallpaper_path = want.clone();
+    let Some(path) = want else {
+        app.state.wallpaper = None;
+        app.mark_canvas_dirty();
+        return;
+    };
+    let (w, h) = app
+        .outputs
+        .iter()
+        .map(|o| (o.size.0 * 2, o.size.1 * 2))
+        .max()
+        .unwrap_or((3840, 2400));
+    let tx = app.tx.clone();
+    std::thread::spawn(move || {
+        let img = match raster::load_wallpaper(&path, w, h) {
+            Ok(i) => Some(std::sync::Arc::new(i)),
+            Err(e) => {
+                warn!("wallpaper {}: {e:#}", path.display());
+                None
+            }
+        };
+        if let Ok(t) = tx.lock() {
+            let _ = t.send(AppEvent::Wallpaper(img));
+        }
+    });
+}
+
+/// Wallpaper loaded: draw it and, when the preset asks, take the accent from it.
+pub fn on_wallpaper(
+    app: &mut App,
+    platform: &mut Platform<AppEvent>,
+    img: Option<std::sync::Arc<ui::scene::ImageData>>,
+) {
+    app.state.wallpaper = img;
+    if app.desktop.preset.palette.accent_from_wallpaper {
+        app.apply_config_to_state();
+        app.export_hypr();
+    }
+    let _ = platform;
+    app.mark_all_dirty();
+}
+
+/// The accent colour from the wallpaper, contrast-clamped against the theme background.
+pub fn wallpaper_accent(app: &App) -> Option<ui::Color> {
+    let img = app.state.wallpaper.as_ref()?;
+    let [r, g, b] = raster::accent_color(img)?;
+    let bg = app.state.theme.background;
+    Some(raster::ensure_contrast([r, g, b, 1.0], bg, 4.5))
 }
 
 /// Clicks on desktop bar segments.
@@ -265,11 +602,11 @@ pub fn bar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: BarItem
             if btn == button::RIGHT {
                 app.toggle_overlay(platform, OverlayKind::RightSidebar);
             } else {
-                media_cmd("play-pause");
+                media_cmd_on(app, "play-pause");
             }
         }
-        BarItem::MediaPrev => media_cmd("previous"),
-        BarItem::MediaNext => media_cmd("next"),
+        BarItem::MediaPrev => media_cmd_on(app, "previous"),
+        BarItem::MediaNext => media_cmd_on(app, "next"),
         BarItem::Sysmon => {
             if let Some(i) = app
                 .state
@@ -329,9 +666,9 @@ pub fn sidebar_click(
                 app.state.status.brightness = Some(pct.max(1) as u8);
             }
         }
-        SidebarItem::MediaPrev => media_cmd("previous"),
-        SidebarItem::MediaToggle => media_cmd("play-pause"),
-        SidebarItem::MediaNext => media_cmd("next"),
+        SidebarItem::MediaPrev => media_cmd_on(app, "previous"),
+        SidebarItem::MediaToggle => media_cmd_on(app, "play-pause"),
+        SidebarItem::MediaNext => media_cmd_on(app, "next"),
         SidebarItem::CalendarPrev => app.state.calendar_offset -= 1,
         SidebarItem::CalendarNext => app.state.calendar_offset += 1,
         SidebarItem::Notification(_)
@@ -471,6 +808,193 @@ pub fn toggle_recording(app: &mut App, platform: &mut Platform<AppEvent>) {
         Err(e) => warn!("cannot start the recorder: {e}"),
     }
     sync_status(app);
+}
+
+// ─── Dock ────────────────────────────────────────────────────────────────────
+
+fn find_entry<'a>(apps: &'a [launcher::AppEntry], key: &str) -> Option<&'a launcher::AppEntry> {
+    let k = key.to_ascii_lowercase();
+    apps.iter().find(|a| {
+        let id = a.id.to_ascii_lowercase();
+        id == k
+            || id.rsplit('.').next() == Some(k.as_str())
+            || a.startup_wm_class
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(key))
+            || a.name.eq_ignore_ascii_case(key)
+    })
+}
+
+/// Pinned apps plus running windows grouped by app.
+pub fn refresh_dock_items(app: &mut App) {
+    if !(app.state.look.is_desktop() && app.state.look.dock) {
+        app.state.dock_items.clear();
+        return;
+    }
+    if app.apps.is_empty() {
+        app.apps = launcher::scan_applications();
+    }
+    let mut items: Vec<ui::state::DockItemView> = Vec::new();
+    let mut icon_requests = Vec::new();
+    for pin in &app.state.look.dock_pinned {
+        let entry = find_entry(&app.apps, pin);
+        if entry.is_none() && !launcher::desktop::executable_exists(pin) {
+            continue;
+        }
+        let icon = entry.and_then(|e| e.icon.clone());
+        items.push(ui::state::DockItemView {
+            id: entry.map(|e| e.id.clone()).unwrap_or_else(|| pin.clone()),
+            name: entry.map(|e| e.name.clone()).unwrap_or_else(|| pin.clone()),
+            icon: icon.as_ref().map(|i| format!("icon:{i}")),
+            pinned: true,
+            windows: Vec::new(),
+            focused: false,
+        });
+        if let Some(i) = icon {
+            icon_requests.push(i);
+        }
+    }
+    let active = app.hypr_state.active_address.clone();
+    for c in &app.hypr_state.clients {
+        if c.class.is_empty() || c.workspace.starts_with("special") && !c.minimized() {
+            continue;
+        }
+        let entry = find_entry(&app.apps, &c.class);
+        let id = entry
+            .map(|e| e.id.clone())
+            .unwrap_or_else(|| c.class.clone());
+        let slot = match items.iter().position(|i| i.id == id) {
+            Some(p) => p,
+            None => {
+                let icon = entry
+                    .and_then(|e| e.icon.clone())
+                    .unwrap_or_else(|| c.class.to_ascii_lowercase());
+                icon_requests.push(icon.clone());
+                items.push(ui::state::DockItemView {
+                    id,
+                    name: entry
+                        .map(|e| e.name.clone())
+                        .unwrap_or_else(|| c.class.clone()),
+                    icon: Some(format!("icon:{icon}")),
+                    pinned: false,
+                    windows: Vec::new(),
+                    focused: false,
+                });
+                items.len() - 1
+            }
+        };
+        items[slot].windows.push(c.address.clone());
+        if active.as_deref() == Some(c.address.as_str()) {
+            items[slot].focused = true;
+        }
+    }
+    let px = ((app.state.metrics.line * 2.8 * 0.72).round() as u32 * 2).max(32);
+    for name in icon_requests {
+        app.icons.request(
+            &format!("icon:{name}"),
+            crate::icons::IconSource::Named {
+                name: name.clone(),
+                extra_dirs: Vec::new(),
+            },
+            px,
+        );
+    }
+    app.state.dock_items = items;
+}
+
+/// Create, resize or remove the dock surface on the primary output.
+pub fn sync_dock(app: &mut App, platform: &mut Platform<AppEvent>) {
+    refresh_dock_items(app);
+    let want =
+        app.state.look.is_desktop() && app.state.look.dock && !app.state.dock_items.is_empty();
+    let autohide = app.state.look.dock_autohide;
+    let (w, h) = ui::shell::dock_size(&app.state);
+    let shown = !autohide || app.state.dock_shown;
+    let (sw, sh) = if shown {
+        (w as u32, h as u32)
+    } else {
+        (w as u32, 4)
+    };
+    let exclusive = if autohide { 0 } else { h as i32 };
+    for i in 0..app.outputs.len() {
+        let primary = i == 0;
+        let shell = &mut app.outputs[i];
+        match (shell.dock, want && primary) {
+            (Some(id), false) => {
+                platform.destroy_surface(id);
+                shell.dock = None;
+                app.renderers.remove(&id);
+                app.dirty.remove(&id);
+                app.hits.remove(&id);
+            }
+            (Some(id), true) => {
+                platform.set_layer_size(id, sw, sh);
+                platform.set_exclusive_zone(id, exclusive);
+                app.dirty.insert(id);
+            }
+            (None, true) => match platform.create_layer_surface(platform::LayerSpec::dock(
+                shell.output,
+                sw,
+                sh,
+                exclusive,
+            )) {
+                Ok(id) => {
+                    shell.dock = Some(id);
+                    app.dirty.insert(id);
+                }
+                Err(e) => warn!("cannot create the dock: {e:#}"),
+            },
+            (None, false) => {}
+        }
+    }
+}
+
+/// Pointer entered/left the dock: expand or collapse an autohide dock.
+pub fn dock_hover(app: &mut App, platform: &mut Platform<AppEvent>, inside: bool) {
+    if !app.state.look.dock_autohide || app.state.dock_shown == inside {
+        return;
+    }
+    app.state.dock_shown = inside;
+    sync_dock(app, platform);
+}
+
+/// Click on a dock item: focus (cycling through its windows) or launch; middle click launches
+/// a new instance.
+pub fn dock_click(app: &mut App, platform: &mut Platform<AppEvent>, index: usize, btn: u32) {
+    let Some(item) = app.state.dock_items.get(index).cloned() else {
+        return;
+    };
+    if btn != button::MIDDLE && !item.windows.is_empty() {
+        let active = app.hypr_state.active_address.clone();
+        let next = match active.and_then(|a| item.windows.iter().position(|w| *w == a)) {
+            Some(i) => item.windows[(i + 1) % item.windows.len()].clone(),
+            None => item.windows[0].clone(),
+        };
+        if let Some(h) = &app.hypr {
+            if let Err(e) = h.focus_window(&next) {
+                warn!("focus {next}: {e:#}");
+            }
+        }
+        return;
+    }
+    let entry = app.apps.iter().find(|a| a.id == item.id).cloned();
+    let res = match entry {
+        Some(e) => {
+            let opts = launcher::LaunchOptions {
+                terminal_command: app.config.launcher.terminal_command.clone(),
+                via_hyprland: app.hypr.is_some(),
+                force_terminal: false,
+                dgpu: launcher::runner::wants_dgpu(&e, &app.config.display.dgpu_apps),
+            };
+            app.launch_history.record(&e.id);
+            launcher::launch(&e, &opts)
+        }
+        None => launcher::runner::spawn_detached(&item.id, app.hypr.is_some()),
+    };
+    if let Err(e) = res {
+        warn!("dock launch {}: {e:#}", item.id);
+    }
+    let _ = platform;
 }
 
 #[cfg(test)]

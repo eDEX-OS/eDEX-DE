@@ -5,6 +5,7 @@ mod app;
 mod desktop;
 mod events;
 mod forms;
+mod icons;
 mod input;
 mod ipc_handler;
 mod overlays;

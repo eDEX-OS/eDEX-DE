@@ -503,6 +503,82 @@ pub fn draw_cheatsheet(ctx: &mut Ctx, screen: Rect, _state: &ShellState) {
     }
 }
 
+/// Popup for a tray item's menu, under the bar at the right.
+pub fn draw_tray_menu(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    ctx.hits.push(screen, HitTarget::OverlayClose);
+    let Some(menu) = &state.tray_menu else {
+        return;
+    };
+    let row_h = (line * 1.35).round();
+    let rows = menu.rows.len() + usize::from(menu.nested);
+    let w = (ctx.metrics.cell_w * 34.0).clamp(220.0, 420.0);
+    let h = row_h * rows as f32 + line * 1.6 + 12.0;
+    let (bar_y, _) = bar_offset(state, screen);
+    let y = if state.look.bar_bottom {
+        screen.bottom() - crate::panels::bar::height(state) - h - 6.0
+    } else {
+        bar_y + 6.0
+    };
+    let panel = Rect::new(screen.right() - w - 12.0, y, w, h.min(screen.h - 20.0)).round();
+    ctx.hits.push(panel, HitTarget::OverlayPanel);
+    let inner = panel_frame(ctx, state, panel, &menu.title.to_ascii_uppercase());
+    let mut ry = inner.y;
+    if menu.nested {
+        let r = Rect::new(inner.x, ry, inner.w, row_h);
+        ctx.row(r, false, HitTarget::OverlayItem(u32::MAX));
+        ctx.label(
+            Rect::new(r.x + 6.0, r.y + (row_h - line) / 2.0, r.w, line),
+            "‹ back",
+            t.text_secondary,
+        );
+        ry += row_h;
+    }
+    for (i, row) in menu.rows.iter().enumerate() {
+        let r = Rect::new(inner.x, ry, inner.w, row_h);
+        ry += row_h;
+        if row.separator {
+            ctx.scene.hline(
+                r.x + 4.0,
+                r.y + row_h / 2.0,
+                r.w - 8.0,
+                with_alpha(t.border, 0.3),
+            );
+            continue;
+        }
+        if row.enabled {
+            ctx.row(r, false, HitTarget::OverlayItem(i as u32));
+        }
+        let mark = match row.toggle {
+            Some(true) => "■ ",
+            Some(false) => "□ ",
+            None => "",
+        };
+        let color = if row.enabled {
+            t.text_primary
+        } else {
+            t.text_dim
+        };
+        ctx.label(
+            Rect::new(r.x + 6.0, r.y + (row_h - line) / 2.0, r.w - 24.0, line),
+            &format!("{mark}{}", row.label),
+            color,
+        );
+        if row.submenu {
+            ctx.label_right(
+                Rect::new(r.x, r.y + (row_h - line) / 2.0, r.w - 6.0, line),
+                "›",
+                t.text_dim,
+            );
+        }
+    }
+}
+
+fn panel_frame(ctx: &mut Ctx, state: &ShellState, rect: Rect, title: &str) -> Rect {
+    panel(ctx, state, rect, title)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

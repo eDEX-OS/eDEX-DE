@@ -88,6 +88,7 @@ pub enum HitTarget {
     Status(StatusItem),
     Bar(BarItem),
     Tray(usize),
+    Dock(usize),
     Sidebar(SidebarItem),
     Clock,
     /// Overlay widgets (launcher items, settings controls, ...).

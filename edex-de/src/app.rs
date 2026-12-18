@@ -55,6 +55,8 @@ pub struct OutputShell {
     pub toast: Option<SurfaceId>,
     /// Tab strip bar (Top layer) and the logical rect it currently occupies.
     pub strip: Option<(SurfaceId, ui::geometry::Rect)>,
+    /// Dock surface (desktop mode with a dock).
+    pub dock: Option<SurfaceId>,
     pub layout: Option<PanelLayout>,
     pub size: (u32, u32),
 }
@@ -137,6 +139,9 @@ pub struct App {
     pub lid_inhibitor: Option<std::os::fd::OwnedFd>,
     /// Look presets, battery saver and desktop-mode extras.
     pub desktop: crate::desktop::DesktopState,
+    /// Media players and tray items (MPRIS, StatusNotifierItem).
+    pub bus: Option<desktop_bus::DesktopBus>,
+    pub icons: crate::icons::IconLoader,
 }
 
 impl App {
@@ -268,6 +273,7 @@ impl App {
         let mut sysmon = SysmonCollector::new();
         sysmon.refresh();
 
+        let icon_loader = crate::icons::IconLoader::new(tx.clone());
         let mut app = Self {
             opts,
             config,
@@ -320,7 +326,20 @@ impl App {
             pscratch: Default::default(),
             lid_inhibitor: None,
             desktop: Default::default(),
+            bus: None,
+            icons: icon_loader,
         };
+        if app.opts.smoke.is_none() {
+            let btx = app.tx.clone();
+            let sink: desktop_bus::EventSink = Arc::new(move |e| {
+                if let Ok(t) = btx.lock() {
+                    let _ = t.send(AppEvent::Bus(e));
+                }
+            });
+            app.bus = desktop_bus::DesktopBus::start(sink)
+                .map_err(|e| warn!("media/tray backend not started: {e:#}"))
+                .ok();
+        }
         crate::desktop::poll_power_source(&mut app);
         crate::desktop::load_preset(&mut app);
         app.apply_config_to_state();
@@ -435,6 +454,7 @@ impl App {
             overlay: None,
             toast: None,
             strip: None,
+            dock: None,
             layout: Some(layout),
             size: (lw as u32, lh as u32),
         });
@@ -450,6 +470,7 @@ impl App {
             .chain(shell.overlay)
             .chain(shell.toast)
             .chain(shell.strip.map(|(id, _)| id))
+            .chain(shell.dock)
         {
             platform.destroy_surface(id);
             self.renderers.remove(&id);
@@ -485,6 +506,7 @@ impl App {
                 || o.overlay == Some(id)
                 || o.toast == Some(id)
                 || o.strip.is_some_and(|(s, _)| s == id)
+                || o.dock == Some(id)
                 || o.reservers.contains(&id)
         })
     }
@@ -533,6 +555,7 @@ impl App {
         }
         self.update_hypr_view();
         self.sync_strip_surfaces(platform);
+        crate::desktop::sync_dock(self, platform);
     }
 
     pub fn mark_all_dirty(&mut self) {
@@ -620,6 +643,15 @@ impl App {
         }
     }
 
+    /// Dock surfaces (desktop mode).
+    pub fn mark_dock_dirty(&mut self) {
+        for shell in &self.outputs {
+            if let Some(d) = shell.dock {
+                self.dirty.insert(d);
+            }
+        }
+    }
+
     pub fn mark_overlay_dirty(&mut self) {
         for shell in &self.outputs {
             if let Some(o) = shell.overlay {
@@ -692,6 +724,9 @@ impl App {
     }
 
     pub fn close_overlay(&mut self, platform: &mut Platform<AppEvent>) {
+        if self.state.overlay == Some(OverlayKind::TrayMenu) {
+            crate::desktop::tray_menu_closed(self);
+        }
         self.state.overlay = None;
         self.state.settings.form_state.editing = None;
         self.state.privacy.form_state.editing = None;
@@ -845,6 +880,7 @@ impl App {
                 render_overlay(&self.state, wf, hf)
             }
             SurfaceRole::Toast => render_toasts(&self.state, wf, hf),
+            SurfaceRole::Dock => Some(ui::shell::render_dock(&self.state, wf, hf)),
             SurfaceRole::Strip => {
                 self.state.terminal.tabs = self.terminal.tab_infos();
                 self.state.terminal.active = self.terminal.active_index();
@@ -1220,6 +1256,7 @@ impl App {
                 self.relayout(platform);
             } else {
                 self.sync_strip_surfaces(platform);
+                crate::desktop::sync_dock(self, platform);
             }
         }
     }
@@ -1239,6 +1276,9 @@ impl App {
     pub fn handle_tick(&mut self, platform: &mut Platform<AppEvent>, tick: Tick) {
         match tick {
             Tick::Clock => {
+                if self.state.media.as_ref().is_some_and(|m| m.playing) {
+                    crate::desktop::sync_media(self);
+                }
                 self.tick_clock();
                 if self.watcher.as_ref().is_some_and(|w| w.changed()) {
                     self.reload_config(platform);
@@ -1407,10 +1447,16 @@ impl App {
                 self.mark_canvas_dirty();
             }
             PlatformEvent::PointerEnter { surface, x, y } => {
+                if platform.surface_role(surface) == Some(SurfaceRole::Dock) {
+                    crate::desktop::dock_hover(self, platform, true);
+                }
                 self.pointer.insert(surface, (x, y));
                 crate::input::pointer_motion(self, platform, surface, x, y);
             }
             PlatformEvent::PointerLeave { surface } => {
+                if platform.surface_role(surface) == Some(SurfaceRole::Dock) {
+                    crate::desktop::dock_hover(self, platform, false);
+                }
                 self.pointer.remove(&surface);
                 self.state.keyboard.hover = None;
                 self.state.resize.hover = None;
@@ -1497,6 +1543,16 @@ impl App {
                     self.mark_overlay_dirty();
                 }
             }
+            AppEvent::Bus(ev) => crate::desktop::on_bus(self, ev),
+            AppEvent::Icon(key, img) => {
+                if let Some(img) = img {
+                    self.state.icons.insert(key, img);
+                    self.mark_canvas_dirty();
+                    self.mark_overlay_dirty();
+                    self.mark_dock_dirty();
+                }
+            }
+            AppEvent::Wallpaper(img) => crate::desktop::on_wallpaper(self, platform, img),
         }
     }
 

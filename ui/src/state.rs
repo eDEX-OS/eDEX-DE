@@ -117,6 +117,44 @@ pub struct TrayView {
     pub id: String,
     pub title: String,
     pub needs_attention: bool,
+    /// Key into `ShellState::icons`, when an icon is loaded.
+    pub icon: Option<String>,
+}
+
+/// One dock entry: a pinned app and/or its running windows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DockItemView {
+    /// Desktop entry id (pinned or matched) or the window class.
+    pub id: String,
+    pub name: String,
+    /// Key into `ShellState::icons`.
+    pub icon: Option<String>,
+    pub pinned: bool,
+    /// Window addresses of this app.
+    pub windows: Vec<String>,
+    pub focused: bool,
+}
+
+/// An open tray (dbusmenu) menu level.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrayMenuView {
+    pub title: String,
+    /// Tray item index the menu belongs to (for placement under the bar icon).
+    pub item: usize,
+    pub rows: Vec<TrayMenuRow>,
+    /// A parent level exists (a "‹ back" row is shown).
+    pub nested: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrayMenuRow {
+    pub id: i32,
+    pub label: String,
+    pub enabled: bool,
+    pub separator: bool,
+    /// Some(state) for check/radio items.
+    pub toggle: Option<bool>,
+    pub submenu: bool,
 }
 
 /// Aetheris connection state for the bar dot and the left sidebar.
@@ -171,6 +209,8 @@ pub enum OverlayKind {
     Terminal,
     /// Keybind cheatsheet.
     Cheatsheet,
+    /// A tray item's menu.
+    TrayMenu,
     Launcher,
     Settings,
     Privacy,
@@ -379,6 +419,14 @@ pub struct ShellState {
     pub calendar_offset: i32,
     /// The drop-down terminal's rect on the overlay surface (for mouse mapping).
     pub dropdown_rect: Option<crate::geometry::Rect>,
+    /// Loaded icons (app, tray) by key.
+    pub icons: std::collections::HashMap<String, std::sync::Arc<crate::scene::ImageData>>,
+    pub tray_menu: Option<TrayMenuView>,
+    pub dock_items: Vec<DockItemView>,
+    /// The autohide dock is showing.
+    pub dock_shown: bool,
+    /// Desktop wallpaper (desktop mode).
+    pub wallpaper: Option<std::sync::Arc<crate::scene::ImageData>>,
 }
 
 impl ShellState {
@@ -431,6 +479,11 @@ impl ShellState {
             left_tab: 0,
             calendar_offset: 0,
             dropdown_rect: None,
+            icons: Default::default(),
+            wallpaper: None,
+            tray_menu: None,
+            dock_items: Vec::new(),
+            dock_shown: false,
         }
     }
 

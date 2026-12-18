@@ -86,6 +86,11 @@ pub fn render_canvas(state: &ShellState, width: f32, height: f32) -> (Rendered, 
 /// Desktop background: the theme colour with a faint eDEX hex lattice and the host name.
 fn draw_wallpaper(ctx: &mut Ctx, screen: Rect, layout: &PanelLayout, state: &ShellState) {
     let t = ctx.theme;
+    if let Some(img) = &state.wallpaper {
+        ctx.scene
+            .image(screen, img, crate::scene::ImageOptions::wallpaper());
+        return;
+    }
     let hs = (ctx.metrics.line * 3.2).round();
     let dx = hs * 0.87;
     let rows = (screen.h / (hs * 0.75)).ceil() as i32 + 1;
@@ -207,6 +212,92 @@ pub fn render_strip(state: &ShellState, width: f32, height: f32) -> Rendered {
     Rendered { scene, hits }
 }
 
+/// Dock geometry: (width, height) for the items; the icon cell is height - 2·pad.
+pub fn dock_size(state: &ShellState) -> (f32, f32) {
+    let h = (state.metrics.line * 2.8).round();
+    let pad = (h * 0.14).round();
+    let cell = h - 2.0 * pad;
+    let n = state.dock_items.len().max(1) as f32;
+    (n * (cell + pad) + pad, h)
+}
+
+/// Build the dock surface.
+pub fn render_dock(state: &ShellState, width: f32, height: f32) -> Rendered {
+    let mut scene = Scene::new(width, height, [0.0, 0.0, 0.0, 0.0]);
+    let mut hits = HitMap::default();
+    let t = &state.theme;
+    let look = &state.look;
+    let full = Rect::new(0.0, 0.0, width, height);
+    if height < 8.0 {
+        // Collapsed autohide strip: invisible hot zone.
+        hits.push(full, HitTarget::None);
+        return Rendered { scene, hits };
+    }
+    let radius = look.radius.max(4.0).min(height / 2.0);
+    scene.fill_rounded(full, with_alpha(t.panel_bg, look.panel_opacity), radius);
+    if look.border_width > 0.0 {
+        scene.panel(
+            full,
+            [0.0; 4],
+            with_alpha(t.border, 0.4),
+            look.border_width,
+            look.glow * 0.4,
+        );
+    }
+    let pad = (height * 0.14).round();
+    let cell = height - 2.0 * pad;
+    for (i, item) in state.dock_items.iter().enumerate() {
+        let r = Rect::new(pad + i as f32 * (cell + pad), pad, cell, cell);
+        if item.focused {
+            scene.fill_rounded(r.inset(-2.0), with_alpha(t.border, 0.18), radius * 0.6);
+        }
+        match item.icon.as_ref().and_then(|k| state.icons.get(k)) {
+            Some(img) => scene.image(
+                r.inset(cell * 0.08),
+                img,
+                crate::scene::ImageOptions::icon(),
+            ),
+            None => {
+                scene.shape(
+                    RectKind::Hexagon,
+                    r.inset(cell * 0.1),
+                    with_alpha(t.border, 0.12),
+                    t.border,
+                    1.0,
+                );
+                let initial: String = item.name.chars().take(1).collect::<String>().to_uppercase();
+                scene.text_aligned(
+                    Rect::new(
+                        r.x,
+                        r.y + (cell - state.metrics.line) / 2.0,
+                        r.w,
+                        state.metrics.line,
+                    ),
+                    state.metrics.ui_font,
+                    t.text_primary,
+                    Align::Center,
+                    initial,
+                );
+            }
+        }
+        // Running indicator: one dot per window (up to 3).
+        let n = item.windows.len().min(3);
+        for d in 0..n {
+            let dw = 4.0;
+            let x = r.x + r.w / 2.0 - (n as f32 * (dw + 2.0)) / 2.0 + d as f32 * (dw + 2.0);
+            scene.shape(
+                RectKind::Circle,
+                Rect::new(x, height - pad * 0.75, dw, dw),
+                t.border,
+                t.border,
+                0.0,
+            );
+        }
+        hits.push(r, HitTarget::Dock(i));
+    }
+    Rendered { scene, hits }
+}
+
 /// Build the overlay surface contents, if an overlay is open.
 pub fn render_overlay(state: &ShellState, width: f32, height: f32) -> Option<Rendered> {
     let kind = state.overlay?;
@@ -229,6 +320,7 @@ pub fn render_overlay(state: &ShellState, width: f32, height: f32) -> Option<Ren
                 overlays::sidebar::draw_terminal(&mut ctx, screen, state, layout.terminal)
             }
             OverlayKind::Cheatsheet => overlays::sidebar::draw_cheatsheet(&mut ctx, screen, state),
+            OverlayKind::TrayMenu => overlays::sidebar::draw_tray_menu(&mut ctx, screen, state),
             OverlayKind::Launcher => overlays::launcher::draw(&mut ctx, screen, state),
             OverlayKind::Power => overlays::power::draw(&mut ctx, screen, state),
             OverlayKind::Notifications => overlays::notifications::draw(&mut ctx, screen, state),

@@ -458,6 +458,11 @@ pub fn pointer_button(
             app.mark_overlay_dirty();
         }
         Some(SurfaceRole::Toast) => toast_click(app, platform, target),
+        Some(SurfaceRole::Dock) => {
+            if let HitTarget::Dock(i) = target {
+                crate::desktop::dock_click(app, platform, i, btn);
+            }
+        }
         Some(SurfaceRole::Canvas) | Some(SurfaceRole::Strip) => {
             canvas_click(app, platform, surface, target, btn, x, y)
         }
@@ -641,7 +646,8 @@ fn canvas_click(
         HitTarget::Clock => app.open_overlay(platform, OverlayKind::Power),
         HitTarget::Status(item) => status_click(app, platform, item, btn),
         HitTarget::Bar(item) => crate::desktop::bar_click(app, platform, item, btn),
-        HitTarget::Tray(_) | HitTarget::Sidebar(_) => {}
+        HitTarget::Tray(i) => crate::desktop::tray_click(app, platform, i, btn, x as i32, y as i32),
+        HitTarget::Sidebar(_) | HitTarget::Dock(_) => {}
         HitTarget::None
         | HitTarget::OverlayItem(_)
         | HitTarget::OverlayClose
