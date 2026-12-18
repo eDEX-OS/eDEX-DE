@@ -1541,6 +1541,10 @@ impl App {
                 // Safety net for transitions: frame callbacks drive them, this makes sure a
                 // missed callback never leaves something half-faded.
                 self.finish_overlay_close(platform);
+                // Eased form scrolling also advances here if frame callbacks stall.
+                if crate::forms::step_scroll(self) {
+                    self.mark_overlay_dirty();
+                }
                 if self.state.motion.busy(now) {
                     for shell in &self.outputs {
                         if let Some(id) = shell.overlay {
@@ -1654,6 +1658,11 @@ impl App {
             PlatformEvent::Frame { surface } => {
                 self.finish_overlay_close(platform);
                 if self.hover_animating(surface) {
+                    self.dirty.insert(surface);
+                }
+                if platform.surface_role(surface) == Some(SurfaceRole::Overlay)
+                    && crate::forms::step_scroll(self)
+                {
                     self.dirty.insert(surface);
                 }
                 // Keep drawing every frame while something is moving.
