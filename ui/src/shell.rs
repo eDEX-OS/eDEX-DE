@@ -7,7 +7,7 @@ use crate::{
     hit::{HitMap, HitTarget, ResizeHandle},
     layout::PanelLayout,
     overlays, panels,
-    scene::{Align, Scanlines, Scene},
+    scene::{Align, RectKind, Scanlines, Scene},
     state::{OverlayKind, ShellState},
     widgets::Ctx,
 };
@@ -17,12 +17,61 @@ pub struct Rendered {
     pub hits: HitMap,
 }
 
-/// Build the background canvas for one output.
+/// Layout config for an output: in classic mode only the primary output gets the eDEX panels;
+/// the others get the desktop bar.
+pub fn layout_cfg_for(state: &ShellState, primary: bool) -> crate::layout::LayoutConfig {
+    let mut cfg = state.layout_cfg;
+    if !primary && cfg.desktop_bar <= 0.0 {
+        cfg.desktop_bar = crate::panels::bar::height(state);
+        cfg.keyboard_visible = false;
+    }
+    cfg
+}
+
+/// Build the background canvas for the primary output.
 pub fn render_canvas(state: &ShellState, width: f32, height: f32) -> (Rendered, PanelLayout) {
-    let layout = PanelLayout::compute(width, height, &state.metrics, &state.layout_cfg);
+    render_canvas_for(state, width, height, true)
+}
+
+/// Build the background canvas for one output.
+pub fn render_canvas_for(
+    state: &ShellState,
+    width: f32,
+    height: f32,
+    primary: bool,
+) -> (Rendered, PanelLayout) {
+    let layout = PanelLayout::compute(
+        width,
+        height,
+        &state.metrics,
+        &layout_cfg_for(state, primary),
+    );
     let mut scene = Scene::new(width, height, state.theme.background);
     let mut hits = HitMap::default();
     let pulse = state.pulse();
+    if layout.is_desktop() {
+        {
+            let mut ctx = Ctx {
+                scene: &mut scene,
+                hits: &mut hits,
+                theme: &state.theme,
+                metrics: &state.metrics,
+                pulse,
+            };
+            draw_wallpaper(&mut ctx, Rect::new(0.0, 0.0, width, height), &layout, state);
+            panels::bar::draw(&mut ctx, layout.status_bar, state);
+            if !state.boot.done {
+                draw_boot(&mut ctx, Rect::new(0.0, 0.0, width, height), state);
+            }
+        }
+        if state.scanlines && state.look.scanlines > 0.0 {
+            scene.scanlines = Some(Scanlines {
+                color: state.theme.border,
+                intensity: state.look.scanlines,
+            });
+        }
+        return (Rendered { scene, hits }, layout);
+    }
     {
         let mut ctx = Ctx {
             scene: &mut scene,
@@ -58,6 +107,57 @@ pub fn render_canvas(state: &ShellState, width: f32, height: f32) -> (Rendered, 
         });
     }
     (Rendered { scene, hits }, layout)
+}
+
+/// Desktop background: the theme colour with a faint eDEX hex lattice and the host name.
+fn draw_wallpaper(ctx: &mut Ctx, screen: Rect, layout: &PanelLayout, state: &ShellState) {
+    let t = ctx.theme;
+    if let Some(img) = &state.wallpaper {
+        ctx.scene
+            .image(screen, img, crate::scene::ImageOptions::wallpaper());
+        return;
+    }
+    let hs = (ctx.metrics.line * 3.2).round();
+    let dx = hs * 0.87;
+    let rows = (screen.h / (hs * 0.75)).ceil() as i32 + 1;
+    let cols = (screen.w / dx).ceil() as i32 + 1;
+    // Only a sparse diagonal band of hexes so the lattice stays a hint, not a pattern to read.
+    for r in 0..rows {
+        for c in 0..cols {
+            let band = ((c - r).rem_euclid(9)) == 0 || ((c + r * 2).rem_euclid(23)) == 0;
+            if !band {
+                continue;
+            }
+            let x = c as f32 * dx + if r % 2 == 1 { dx / 2.0 } else { 0.0 } - dx / 2.0;
+            let y = r as f32 * hs * 0.75 - hs / 2.0;
+            ctx.scene.shape(
+                RectKind::Hexagon,
+                Rect::new(x, y, hs, hs),
+                [0.0; 4],
+                with_alpha(t.border, 0.05),
+                1.0,
+            );
+        }
+    }
+    let line = ctx.line();
+    let area_bottom = if state.look.bar_bottom {
+        layout.status_bar.y
+    } else {
+        screen.bottom() - layout.keyboard.h
+    };
+    ctx.scene.text_aligned(
+        Rect::new(line, area_bottom - line * 2.2, screen.w - line, line),
+        ctx.small(),
+        with_alpha(t.text_dim, 0.6),
+        Align::Left,
+        format!(
+            "{}@{}  //  eDEX-DE {}  //  {}",
+            state.username,
+            state.hostname,
+            state.version,
+            state.look.preset_name.to_ascii_uppercase()
+        ),
+    );
 }
 
 fn draw_handles(ctx: &mut Ctx, layout: &PanelLayout, state: &ShellState) {
@@ -138,6 +238,92 @@ pub fn render_strip(state: &ShellState, width: f32, height: f32) -> Rendered {
     Rendered { scene, hits }
 }
 
+/// Dock geometry: (width, height) for the items; the icon cell is height - 2·pad.
+pub fn dock_size(state: &ShellState) -> (f32, f32) {
+    let h = (state.metrics.line * 2.8).round();
+    let pad = (h * 0.14).round();
+    let cell = h - 2.0 * pad;
+    let n = state.dock_items.len().max(1) as f32;
+    (n * (cell + pad) + pad, h)
+}
+
+/// Build the dock surface.
+pub fn render_dock(state: &ShellState, width: f32, height: f32) -> Rendered {
+    let mut scene = Scene::new(width, height, [0.0, 0.0, 0.0, 0.0]);
+    let mut hits = HitMap::default();
+    let t = &state.theme;
+    let look = &state.look;
+    let full = Rect::new(0.0, 0.0, width, height);
+    if height < 8.0 {
+        // Collapsed autohide strip: invisible hot zone.
+        hits.push(full, HitTarget::None);
+        return Rendered { scene, hits };
+    }
+    let radius = look.radius.max(4.0).min(height / 2.0);
+    scene.fill_rounded(full, with_alpha(t.panel_bg, look.panel_opacity), radius);
+    if look.border_width > 0.0 {
+        scene.panel(
+            full,
+            [0.0; 4],
+            with_alpha(t.border, 0.4),
+            look.border_width,
+            look.glow * 0.4,
+        );
+    }
+    let pad = (height * 0.14).round();
+    let cell = height - 2.0 * pad;
+    for (i, item) in state.dock_items.iter().enumerate() {
+        let r = Rect::new(pad + i as f32 * (cell + pad), pad, cell, cell);
+        if item.focused {
+            scene.fill_rounded(r.inset(-2.0), with_alpha(t.border, 0.18), radius * 0.6);
+        }
+        match item.icon.as_ref().and_then(|k| state.icons.get(k)) {
+            Some(img) => scene.image(
+                r.inset(cell * 0.08),
+                img,
+                crate::scene::ImageOptions::icon(),
+            ),
+            None => {
+                scene.shape(
+                    RectKind::Hexagon,
+                    r.inset(cell * 0.1),
+                    with_alpha(t.border, 0.12),
+                    t.border,
+                    1.0,
+                );
+                let initial: String = item.name.chars().take(1).collect::<String>().to_uppercase();
+                scene.text_aligned(
+                    Rect::new(
+                        r.x,
+                        r.y + (cell - state.metrics.line) / 2.0,
+                        r.w,
+                        state.metrics.line,
+                    ),
+                    state.metrics.ui_font,
+                    t.text_primary,
+                    Align::Center,
+                    initial,
+                );
+            }
+        }
+        // Running indicator: one dot per window (up to 3).
+        let n = item.windows.len().min(3);
+        for d in 0..n {
+            let dw = 4.0;
+            let x = r.x + r.w / 2.0 - (n as f32 * (dw + 2.0)) / 2.0 + d as f32 * (dw + 2.0);
+            scene.shape(
+                RectKind::Circle,
+                Rect::new(x, height - pad * 0.75, dw, dw),
+                t.border,
+                t.border,
+                0.0,
+            );
+        }
+        hits.push(r, HitTarget::Dock(i));
+    }
+    Rendered { scene, hits }
+}
+
 /// Build the overlay surface contents, if an overlay is open.
 pub fn render_overlay(state: &ShellState, width: f32, height: f32) -> Option<Rendered> {
     let kind = state.overlay?;
@@ -153,6 +339,16 @@ pub fn render_overlay(state: &ShellState, width: f32, height: f32) -> Option<Ren
             pulse: state.pulse(),
         };
         match kind {
+            OverlayKind::LeftSidebar => overlays::sidebar::draw_left(&mut ctx, screen, state),
+            OverlayKind::RightSidebar => overlays::sidebar::draw_right(&mut ctx, screen, state),
+            OverlayKind::Terminal => {
+                let layout = PanelLayout::compute(width, height, &state.metrics, &state.layout_cfg);
+                overlays::sidebar::draw_terminal(&mut ctx, screen, state, layout.terminal)
+            }
+            OverlayKind::Cheatsheet => overlays::sidebar::draw_cheatsheet(&mut ctx, screen, state),
+            OverlayKind::TrayMenu => overlays::sidebar::draw_tray_menu(&mut ctx, screen, state),
+            OverlayKind::Overview => overlays::sidebar::draw_overview(&mut ctx, screen, state),
+            OverlayKind::Approval => overlays::aetheris::draw_approval(&mut ctx, screen, state),
             OverlayKind::Launcher => overlays::launcher::draw(&mut ctx, screen, state),
             OverlayKind::Power => overlays::power::draw(&mut ctx, screen, state),
             OverlayKind::Notifications => overlays::notifications::draw(&mut ctx, screen, state),

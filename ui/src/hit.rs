@@ -21,6 +21,53 @@ pub enum StatusItem {
     Battery,
     Network,
     Notifications,
+    Bluetooth,
+    Brightness,
+}
+
+/// Desktop-mode bar segments that open something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarItem {
+    Media,
+    MediaPrev,
+    MediaToggle,
+    MediaNext,
+    Sysmon,
+    Aetheris,
+    Window,
+}
+
+/// Controls inside the sidebars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidebarItem {
+    /// Left sidebar tab.
+    Tab(usize),
+    /// Quick toggle by index into `QUICK_TOGGLES`.
+    Toggle(usize),
+    VolumeSlider,
+    BrightnessSlider,
+    Notification(u32),
+    NotificationAction(u32, usize),
+    ClearNotifications,
+    MediaPrev,
+    MediaToggle,
+    MediaNext,
+    CalendarPrev,
+    CalendarNext,
+    FsEntry(usize),
+    FsParent,
+    Panel,
+    /// Aetheris chat controls.
+    AeThread(usize),
+    AeInput,
+    AeSend,
+    AeStop,
+    AeShare(u8),
+    AeMic,
+    AeItem(usize),
+    AeOption(usize, usize),
+    AeScrollUp,
+    AeScrollDown,
 }
 
 /// What a pointer position resolves to.
@@ -50,6 +97,12 @@ pub enum HitTarget {
     Install,
     Launcher,
     Status(StatusItem),
+    Bar(BarItem),
+    Tray(usize),
+    /// Approval card buttons: 0 approve once, 1 deny, 2 always allow.
+    Approve(u8),
+    Dock(usize),
+    Sidebar(SidebarItem),
     Clock,
     /// Overlay widgets (launcher items, settings controls, ...).
     OverlayItem(u32),

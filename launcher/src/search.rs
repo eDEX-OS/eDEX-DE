@@ -29,6 +29,21 @@ impl AppSearch {
         history: &LaunchHistory,
         limit: usize,
     ) -> Vec<&'a AppEntry> {
+        self.search_scored(query, apps, history, limit)
+            .into_iter()
+            .map(|(_, a)| a)
+            .collect()
+    }
+
+    /// Like [`search`](Self::search) with the match score (higher is better; roughly 0..300 for
+    /// typed queries, 0 for the empty-query listing).
+    pub fn search_scored<'a>(
+        &self,
+        query: &str,
+        apps: &'a [AppEntry],
+        history: &LaunchHistory,
+        limit: usize,
+    ) -> Vec<(f64, &'a AppEntry)> {
         let query = query.trim();
         if query.is_empty() {
             let recent = history.recent(limit);
@@ -44,7 +59,7 @@ impl AppSearch {
                     out.push(app);
                 }
             }
-            return out;
+            return out.into_iter().map(|a| (0.0, a)).collect();
         }
         let mut scored: Vec<(f64, &AppEntry)> = apps
             .iter()
@@ -95,7 +110,8 @@ impl AppSearch {
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| a.1.name.cmp(&b.1.name))
         });
-        scored.into_iter().take(limit).map(|(_, a)| a).collect()
+        scored.truncate(limit);
+        scored
     }
 }
 

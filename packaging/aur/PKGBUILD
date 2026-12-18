@@ -38,7 +38,7 @@ depends=(
     'playerctl'
     'libnotify'
 )
-makedepends=('rust' 'cargo' 'git' 'librsvg' 'pkgconf' 'vulkan-headers')
+makedepends=('rust' 'cargo' 'git' 'librsvg' 'pkgconf' 'vulkan-headers' 'cmake' 'clang')
 optdepends=(
     'tailscale: Tailscale controls in the privacy panel'
     'tor: Tor modes in the privacy panel'
@@ -54,7 +54,13 @@ optdepends=(
     'greetd: the eDEX login screen (optional; any display manager works)'
     'greetd-tuigreet: text fallback for the eDEX login screen'
     'cage: kiosk compositor that runs the eDEX login screen'
+    'gpu-screen-recorder: screen recording (quick toggle, SUPER+SHIFT+R)'
+    'wf-recorder: screen recording when gpu-screen-recorder is missing'
+    'jq: window screenshots shared with Aetheris'
+    'inter-font: the Modern preset UI font'
 )
+# aws-lc-sys (rustls crypto) builds C code; makepkg's LTO flags break linking it.
+options=('!lto')
 install=edex-de.install
 backup=('etc/edex-greeter/greeter.toml')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/eDEX-OS/eDEX-DE/archive/refs/tags/v${pkgver}.tar.gz")
@@ -91,6 +97,7 @@ package() {
         "$pkgdir/usr/share/edex-de/backgrounds" "$pkgdir/usr/share/edex-de/skel"
     install -m644 themes/*.toml "$pkgdir/usr/share/edex-de/themes/"
     cp -r share/hypr/. "$pkgdir/usr/share/edex-de/hypr/"
+    install -Dm644 -t "$pkgdir/usr/share/edex-de/presets" share/presets/*.toml
     install -m644 share/skel/hyprland.lua "$pkgdir/usr/share/edex-de/skel/hyprland.lua"
     install -m644 assets/generated/backgrounds/*.png "$pkgdir/usr/share/edex-de/backgrounds/"
     for s in 32 48 64 128 256 512; do

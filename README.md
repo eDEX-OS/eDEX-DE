@@ -10,7 +10,23 @@ eDEX-DE draws everything around them: the terminal, file browser, system dashboa
 status bars, launcher, settings, privacy panel, notifications, power menu and the login screen.
 
 It is the desktop of [eDEX-OS](https://github.com/eDEX-OS/eDEX-OS) and installs on any Arch-based system
-with Hyprland 0.55 or newer.
+with Hyprland 0.55 or newer, as an extra session next to the desktop you already have.
+
+## Looks
+
+The whole look and layout comes from a **preset**. Four ship with eDEX-DE; switch live in Settings → Look,
+with `SUPER+CTRL+P`, or `edex-de ipc preset <id>`:
+
+| Preset | What it is |
+|---|---|
+| **Hybrid** (default) | The eDEX identity on a practical desktop: a slim eDEX bar, full-width apps, a left sidebar (Aetheris, system, files) and a right sidebar (quick toggles, notifications, calendar, media), the drop-down terminal on ``SUPER+` `` |
+| **Classic eDEX** | The full eDEX-UI canvas: file and system panels around the terminal, scanlines and glow |
+| **Modern** | Rounded frosted panels, a sans UI font, a pill bar, an autohide dock, soft animations and an accent taken from the wallpaper |
+| **Minimal** | Flat and opaque, no blur, animations or scanlines; tuned for the iGPU on battery |
+
+Change anything in Settings → Look and it is saved as "<preset> (custom)" in
+`~/.config/edex-de/presets/`, storing only what differs; reset, export and import are on the same page.
+With the battery saver on (the default) blur, scanlines and animations switch off while unplugged.
 
 ## What you get
 
@@ -30,6 +46,8 @@ with Hyprland 0.55 or newer.
 | Config | `~/.config/edex-de/config.toml` with live reload; Hyprland settings are exported to `~/.config/edex-de/hypr/generated.lua` |
 | Themes | Tron, Matrix, Amber, Cyborg, Blade, Apollo, Interstellar, Horizon, Navy, Nord, Red, Purple; add your own in `~/.config/edex-de/themes` |
 | IPC | `edex-de ipc …` drives the shell from Hyprland binds and scripts |
+| Desktop mode | Bar (launcher, hex workspaces, window title, clock, media (MPRIS), tray (StatusNotifierItem with menus), system meters, network, bluetooth, volume, brightness, battery, Aetheris status, mic/camera privacy), sidebars, dock, overview (`SUPER+Tab`), keybind cheatsheet (`SUPER+/`), screen recording |
+| Aetheris | Pair with your Aetheris instance: chat with live streaming, questions answered from notifications, worker status in the bar, explicit context sharing and approval-gated desktop actions |
 
 ## Install
 
@@ -110,7 +128,16 @@ Hyprland binds (from `share/hypr/edex/binds.lua`, override them in `~/.config/ed
 
 | Keys | Action |
 |---|---|
-| `SUPER` (tap) or `SUPER+Space` | Launcher |
+| `SUPER` (tap) or `SUPER+Space` | Launcher (`=` calculator, `>` command, `:` emoji, `;` clipboard history, `/` files, `!` web, `?` ask Aetheris) |
+| `SUPER+A`, `SUPER+N` | Left sidebar (Aetheris, system, files), right sidebar (toggles, notifications, calendar, media) |
+| ``SUPER+` `` | Drop-down eDEX terminal (desktop presets) |
+| `SUPER+Tab`, `SUPER+ALT+Tab` | Overview, cycle windows |
+| `SUPER+/` | Keybind cheatsheet |
+| `SUPER+CTRL+P` | Next look preset |
+| `SUPER+SHIFT+V`, `SUPER+.` | Clipboard history, emoji picker |
+| `SUPER+SHIFT+R` | Start / stop screen recording (`~/Videos/Recordings`) |
+| `SUPER+SHIFT+D` | Dictate to Aetheris (when enabled) |
+| `SUPER+CTRL+R` | Reload Hyprland and the shell |
 | `SUPER+,` | Settings |
 | `SUPER+P` | Privacy panel |
 | `SUPER+N` | Notification history |
@@ -143,6 +170,30 @@ Inside the shell:
 | `Ctrl+Shift+F` | Toggle focus between terminal and file panel |
 | `Ctrl+Shift+K` | Show / hide the on-screen keyboard |
 | Overlays: `Esc` closes, `Tab`/arrows move, `Enter` activates, `Ctrl+PgUp/PgDn` switch tabs |
+
+## Aetheris
+
+Settings → Aetheris pairs this desktop with an [Aetheris](https://aricummings.com) instance: enter the
+instance URL and the 8-character code from the web app's Settings → Devices (choose Desktop), or open an
+`aetheris://pair` link. The token is stored in the Secret Service (KWallet or GNOME Keyring), never in the
+config file.
+
+* **Chat** in the left sidebar (`SUPER+A`): threads, live streaming, "Thought for … ran … tool calls"
+  summaries (expand to see the calls), stop, questions with option buttons. `?` in the launcher asks too.
+* **Notifications**: Aetheris messages, milestones and questions arrive as notifications; questions have
+  answer buttons. Do-not-disturb applies.
+* **Bar**: the Aetheris dot is grey (not paired/offline), green (idle), cyan (working) or amber (a
+  question waits).
+* **Context sharing** is explicit: the SCREEN / REGION / WINDOW / CLIPBOARD buttons under the chat attach
+  that to your next message only when pressed.
+* **Desktop actions** (off by default): with "may ask to run commands" on here and the exec scope granted
+  in the web app, Aetheris can ask to run a command or open a link or app. Each request shows an approval
+  card with the full command; approve once, deny, or always allow that exact command (rules stay on this
+  desktop, `~/.config/edex-de/aetheris-allow.txt`). Everything is logged to
+  `~/.local/state/edex-de/aetheris-actions.log`.
+* **Dictation** (off by default): push-to-talk with `SUPER+SHIFT+D` or the MIC button records with
+  PipeWire and transcribes on your instance; the text lands in the message box for you to send.
+* Unpairing here forgets the token; remove the device in the web app to revoke it.
 
 ## Configuration
 

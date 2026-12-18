@@ -6,3 +6,4 @@
 *.a
 dist/
 /assets/generated/
+.claude/

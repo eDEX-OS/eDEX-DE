@@ -167,6 +167,22 @@ impl LayerSpec {
         }
     }
 
+    /// Dock centred on the bottom edge; `exclusive` > 0 reserves its height.
+    pub fn dock(output: OutputId, width: u32, height: u32, exclusive: i32) -> Self {
+        Self {
+            role: SurfaceRole::Dock,
+            output: Some(output),
+            layer: Layer::Top,
+            anchor: Anchor::BOTTOM,
+            size: (width.max(1), height.max(1)),
+            exclusive_zone: exclusive,
+            keyboard: KeyboardInteractivity::None,
+            namespace: "edex-de:dock".into(),
+            accepts_input: true,
+            margin: (0, 0, 0, 0),
+        }
+    }
+
     pub fn reserver(output: OutputId, edge: Edge, size: u32) -> Self {
         let (anchor, dims, ns) = match edge {
             Edge::Top => (

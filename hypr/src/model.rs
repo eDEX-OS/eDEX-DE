@@ -43,6 +43,10 @@ pub struct ClientInfo {
     pub floating: bool,
     /// 0 none, 1 maximized, 2 fullscreen (Hyprland's internal state).
     pub fullscreen: i32,
+    /// Layout position and size in global logical pixels, and the monitor id.
+    pub at: [i32; 2],
+    pub size: [i32; 2],
+    pub monitor: i32,
 }
 
 impl ClientInfo {
@@ -434,6 +438,9 @@ mod tests {
             workspace: name.into(),
             floating: false,
             fullscreen,
+            at: [0, 0],
+            size: [100, 100],
+            monitor: 0,
         }
     }
 

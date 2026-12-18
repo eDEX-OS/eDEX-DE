@@ -1,5 +1,7 @@
 //! wgpu renderer for eDEX-DE scenes.
 
+mod images;
+mod offscreen;
 mod rects;
 mod text;
 
@@ -7,8 +9,13 @@ use anyhow::{anyhow, Context, Result};
 use glyphon::{Cache, FontSystem, SwashCache, TextAtlas, TextRenderer, Viewport};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use tracing::{info, warn};
-use ui::{layout::Metrics, scene::Scene};
+use ui::{
+    layout::Metrics,
+    scene::{ImageLayer, Scene},
+};
 
+use images::ImagePipeline;
+pub use offscreen::{Layer, OffscreenRenderer};
 use rects::{RectPipeline, ScanParams, ScanlinePipeline};
 pub use text::measure_mono;
 use text::TextCache;
@@ -82,10 +89,23 @@ impl GpuContext {
     }
 
     fn ensure_device(&mut self, surface: &wgpu::Surface<'static>) -> Result<()> {
+        self.ensure_device_for(Some(surface))
+    }
+
+    /// Create the device without a surface (offscreen rendering: previews, thumbnails, CI).
+    /// Honours [`power_preference`]; falls back to a software adapter when no GPU qualifies.
+    pub fn ensure_headless_device(&mut self) -> Result<()> {
+        self.ensure_device_for(None)
+    }
+
+    fn ensure_device_for(&mut self, surface: Option<&wgpu::Surface<'static>>) -> Result<()> {
         if self.device.is_some() {
             return Ok(());
         }
         let power_preference = power_preference();
+        let Some(surface) = surface else {
+            return self.open_headless(power_preference);
+        };
         let adapter =
             pollster::block_on(self.instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference,
@@ -93,22 +113,48 @@ impl GpuContext {
                 compatible_surface: Some(surface),
             }))
             .map_err(|e| anyhow!("no compatible GPU adapter: {e}"))?;
-        let info = adapter.get_info();
-        info!(name = %info.name, backend = ?info.backend, kind = ?info.device_type, ?power_preference, gpu_setting = %std::env::var("EDEX_GPU").unwrap_or_default(), "gpu adapter selected");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("eDEX-DE device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: wgpu::Trace::Off,
-        }))
-        .context("failed to create GPU device")?;
+        let (device, queue) = open_device(&adapter, power_preference)?;
+        self.install(adapter, device, queue);
+        Ok(())
+    }
+
+    /// Without a surface any adapter will do: try them in order of preference (Vulkan before
+    /// GL, then by [`power_preference`], software last) until one gives a device. A GL context
+    /// on a proprietary driver without a display can enumerate but fail to open, for instance.
+    fn open_headless(&mut self, power_preference: wgpu::PowerPreference) -> Result<()> {
+        let mut adapters = pollster::block_on(
+            self.instance
+                .enumerate_adapters(wgpu::Backends::VULKAN | wgpu::Backends::GL),
+        );
+        adapters.sort_by_key(|a| {
+            let i = a.get_info();
+            (
+                i.backend != wgpu::Backend::Vulkan,
+                device_rank(i.device_type, power_preference),
+            )
+        });
+        let mut last_err = anyhow!("no GPU adapter (not even a software one)");
+        for adapter in adapters {
+            match open_device(&adapter, power_preference) {
+                Ok((device, queue)) => {
+                    self.install(adapter, device, queue);
+                    return Ok(());
+                }
+                Err(e) => {
+                    let i = adapter.get_info();
+                    warn!(name = %i.name, backend = ?i.backend, "adapter unusable: {e:#}");
+                    last_err = e;
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    fn install(&mut self, adapter: wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue) {
         self.glyph_cache = Some(Cache::new(&device));
         self.adapter = Some(adapter);
         self.device = Some(device);
         self.queue = Some(queue);
-        Ok(())
     }
 
     /// Measure font metrics for the given UI and terminal font sizes.
@@ -127,6 +173,37 @@ impl GpuContext {
     }
 }
 
+fn open_device(
+    adapter: &wgpu::Adapter,
+    power_preference: wgpu::PowerPreference,
+) -> Result<(wgpu::Device, wgpu::Queue)> {
+    let info = adapter.get_info();
+    info!(name = %info.name, backend = ?info.backend, kind = ?info.device_type, ?power_preference, gpu_setting = %std::env::var("EDEX_GPU").unwrap_or_default(), "gpu adapter selected");
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("eDEX-DE device"),
+        required_features: wgpu::Features::empty(),
+        required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        memory_hints: wgpu::MemoryHints::Performance,
+        trace: wgpu::Trace::Off,
+    }))
+    .context("failed to create GPU device")
+}
+
+/// Sort key for headless adapter choice: lower is better.
+fn device_rank(kind: wgpu::DeviceType, pref: wgpu::PowerPreference) -> u8 {
+    use wgpu::DeviceType::*;
+    match (kind, pref) {
+        (DiscreteGpu, wgpu::PowerPreference::HighPerformance) => 0,
+        (IntegratedGpu, wgpu::PowerPreference::HighPerformance) => 1,
+        (IntegratedGpu, _) => 0,
+        (DiscreteGpu, _) => 1,
+        (Other, _) => 2,
+        (VirtualGpu, _) => 3,
+        (Cpu, _) => 4,
+    }
+}
+
 /// Adapter preference from the session's GPU choice (`EDEX_GPU`, set by `edex-session` from
 /// Settings → Display → GPU): the integrated GPU unless the discrete one was chosen.
 pub fn power_preference() -> wgpu::PowerPreference {
@@ -140,16 +217,195 @@ fn power_preference_for(setting: Option<&str>) -> wgpu::PowerPreference {
     }
 }
 
-/// Renderer bound to one Wayland surface.
-pub struct SurfaceRenderer {
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
+/// The drawing shared by every render target: rectangle, image, scanline and text pipelines
+/// for one texture format.
+struct Painter {
     rects: RectPipeline,
+    images: ImagePipeline,
     scanlines: ScanlinePipeline,
     atlas: TextAtlas,
     text_renderer: TextRenderer,
     viewport: Viewport,
     text_cache: TextCache,
+    srgb: bool,
+}
+
+/// Where [`Painter::paint`] draws: a view, the scene's physical size, its physical origin inside
+/// the view and what to do with the existing contents.
+struct Target<'a> {
+    view: &'a wgpu::TextureView,
+    physical: (u32, u32),
+    origin: (f32, f32),
+    load: Load,
+}
+
+/// How a pass treats what is already in the target.
+#[derive(Clone, Copy)]
+enum Load {
+    /// Clear to the scene's clear colour.
+    Clear,
+    /// Draw over the existing contents (compositing layers).
+    Keep,
+}
+
+impl Painter {
+    fn new(ctx: &GpuContext, format: wgpu::TextureFormat) -> Self {
+        let device = ctx.device.as_ref().expect("device");
+        let queue = ctx.queue.as_ref().expect("queue");
+        let cache = ctx.glyph_cache.as_ref().expect("glyph cache");
+        let viewport = Viewport::new(device, cache);
+        let mut atlas = TextAtlas::new(device, queue, cache, format);
+        let text_renderer =
+            TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
+        Self {
+            rects: RectPipeline::new(device, format),
+            images: ImagePipeline::new(device, format),
+            scanlines: ScanlinePipeline::new(device, format),
+            atlas,
+            text_renderer,
+            viewport,
+            text_cache: TextCache::new(ctx.font_family.clone()),
+            srgb: format.is_srgb(),
+        }
+    }
+
+    /// Upload `scene`, draw it into `target` and submit.
+    fn paint(
+        &mut self,
+        ctx: &mut GpuContext,
+        scene: &Scene,
+        target: Target,
+        scale: f32,
+    ) -> Result<()> {
+        let Target {
+            view,
+            physical,
+            origin,
+            load,
+        } = target;
+        let device = ctx.device.as_ref().context("no device")?;
+        let queue = ctx.queue.as_ref().context("no queue")?;
+        self.text_cache.set_family(ctx.font_family.clone());
+        let srgb = self.srgb;
+
+        self.rects.upload(device, queue, scene, scale, srgb);
+        self.images.upload(device, queue, scene, scale, srgb);
+
+        self.text_cache.begin_frame();
+        let keys: Vec<u64> = scene
+            .texts
+            .iter()
+            .map(|t| self.text_cache.prepare(&mut ctx.font_system, t))
+            .collect();
+        self.viewport.update(
+            queue,
+            glyphon::Resolution {
+                width: physical.0,
+                height: physical.1,
+            },
+        );
+        {
+            let areas = scene
+                .texts
+                .iter()
+                .zip(keys.iter())
+                .filter_map(|(spec, key)| self.text_cache.area(*key, spec, scale, physical));
+            if let Err(e) = self.text_renderer.prepare(
+                device,
+                queue,
+                &mut ctx.font_system,
+                &mut self.atlas,
+                &self.viewport,
+                areas,
+                &mut ctx.swash_cache,
+            ) {
+                warn!("text prepare failed: {e:?}");
+            }
+        }
+        self.text_cache.end_frame(240);
+
+        if let Some(s) = scene.scanlines {
+            self.scanlines.update(
+                queue,
+                ScanParams {
+                    size: [physical.0 as f32, physical.1 as f32],
+                    scale,
+                    intensity: s.intensity,
+                    color: s.color,
+                },
+            );
+        }
+
+        let load = match load {
+            Load::Clear => {
+                let clear = to_linear_if(scene.clear, srgb);
+                wgpu::LoadOp::Clear(wgpu::Color {
+                    r: clear[0] as f64,
+                    g: clear[1] as f64,
+                    b: clear[2] as f64,
+                    a: clear[3] as f64,
+                })
+            }
+            Load::Keep => wgpu::LoadOp::Load,
+        };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("edex frame"),
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("edex pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if origin != (0.0, 0.0) {
+                pass.set_viewport(
+                    origin.0,
+                    origin.1,
+                    physical.0 as f32,
+                    physical.1 as f32,
+                    0.0,
+                    1.0,
+                );
+            }
+            // Order: wallpapers, rectangles, icons/thumbnails, text, scanlines.
+            self.images.draw(&mut pass, ImageLayer::Below);
+            self.rects.draw(&mut pass);
+            self.images.draw(&mut pass, ImageLayer::Above);
+            if let Err(e) = self
+                .text_renderer
+                .render(&self.atlas, &self.viewport, &mut pass)
+            {
+                warn!("text render failed: {e:?}");
+            }
+            if scene.scanlines.is_some() {
+                self.scanlines.draw(&mut pass);
+            }
+        }
+        queue.submit(std::iter::once(encoder.finish()));
+        Ok(())
+    }
+
+    fn trim(&mut self) {
+        self.atlas.trim();
+    }
+}
+
+/// Renderer bound to one Wayland surface.
+pub struct SurfaceRenderer {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    painter: Painter,
     scale: f32,
     frames: u64,
 }
@@ -173,7 +429,6 @@ impl SurfaceRenderer {
         ctx.ensure_device(&surface)?;
         let adapter = ctx.adapter.as_ref().expect("adapter");
         let device = ctx.device.as_ref().expect("device");
-        let queue = ctx.queue.as_ref().expect("queue");
         let caps = surface.get_capabilities(adapter);
         let format = caps
             .formats
@@ -230,20 +485,10 @@ impl SurfaceRenderer {
             height,
             "surface configured"
         );
-        let cache = ctx.glyph_cache.as_ref().expect("glyph cache");
-        let viewport = Viewport::new(device, cache);
-        let mut atlas = TextAtlas::new(device, queue, cache, format);
-        let text_renderer =
-            TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
         Ok(Self {
-            rects: RectPipeline::new(device, format),
-            scanlines: ScanlinePipeline::new(device, format),
+            painter: Painter::new(ctx, format),
             surface,
             config,
-            atlas,
-            text_renderer,
-            viewport,
-            text_cache: TextCache::new(ctx.font_family.clone()),
             scale,
             frames: 0,
         })
@@ -279,10 +524,7 @@ impl SurfaceRenderer {
     /// reconfigured (the caller should render again next frame).
     pub fn render(&mut self, ctx: &mut GpuContext, scene: &Scene) -> Result<bool> {
         let device = ctx.device.as_ref().context("no device")?;
-        let queue = ctx.queue.as_ref().context("no queue")?;
-        self.text_cache.set_family(ctx.font_family.clone());
         let physical = (self.config.width, self.config.height);
-        let srgb = self.config.format.is_srgb();
 
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)
@@ -301,104 +543,34 @@ impl SurfaceRenderer {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-
-        self.rects.upload(device, queue, scene, self.scale, srgb);
-
-        self.text_cache.begin_frame();
-        let keys: Vec<u64> = scene
-            .texts
-            .iter()
-            .map(|t| self.text_cache.prepare(&mut ctx.font_system, t))
-            .collect();
-        self.viewport.update(
-            queue,
-            glyphon::Resolution {
-                width: physical.0,
-                height: physical.1,
+        self.painter.paint(
+            ctx,
+            scene,
+            Target {
+                view: &view,
+                physical,
+                origin: (0.0, 0.0),
+                load: Load::Clear,
             },
-        );
-        {
-            let areas = scene
-                .texts
-                .iter()
-                .zip(keys.iter())
-                .filter_map(|(spec, key)| self.text_cache.area(*key, spec, self.scale, physical));
-            if let Err(e) = self.text_renderer.prepare(
-                device,
-                queue,
-                &mut ctx.font_system,
-                &mut self.atlas,
-                &self.viewport,
-                areas,
-                &mut ctx.swash_cache,
-            ) {
-                warn!("text prepare failed: {e:?}");
-            }
-        }
-        self.text_cache.end_frame(240);
-
-        if let Some(s) = scene.scanlines {
-            self.scanlines.update(
-                queue,
-                ScanParams {
-                    size: [physical.0 as f32, physical.1 as f32],
-                    scale: self.scale,
-                    intensity: s.intensity,
-                    color: s.color,
-                },
-            );
-        }
-
-        let clear = to_linear_if(scene.clear, srgb);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("edex frame"),
-        });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("edex pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear[0] as f64,
-                            g: clear[1] as f64,
-                            b: clear[2] as f64,
-                            a: clear[3] as f64,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            self.rects.draw(&mut pass);
-            if let Err(e) = self
-                .text_renderer
-                .render(&self.atlas, &self.viewport, &mut pass)
-            {
-                warn!("text render failed: {e:?}");
-            }
-            if scene.scanlines.is_some() {
-                self.scanlines.draw(&mut pass);
-            }
-        }
-        queue.submit(std::iter::once(encoder.finish()));
+            self.scale,
+        )?;
         frame.present();
-        self.atlas.trim();
+        self.painter.trim();
         self.frames += 1;
         Ok(true)
     }
 
     pub fn text_cache_len(&self) -> usize {
-        self.text_cache.len()
+        self.painter.text_cache.len()
     }
 
     pub fn rect_capacity(&self) -> usize {
-        self.rects.instance_capacity()
+        self.painter.rects.instance_capacity()
+    }
+
+    /// Number of image textures currently resident for this surface.
+    pub fn image_texture_count(&self) -> usize {
+        self.painter.images.cached_textures()
     }
 }
 

@@ -8,7 +8,7 @@ use ui::{
         launcher::VISIBLE_RESULTS,
         notifications::{HIT_CLEAR_ALL, HIT_TOGGLE_DND},
     },
-    state::{LauncherResult, NotificationRow, OverlayKind, PowerAction},
+    state::{LauncherResult, NotificationRow, OverlayKind, PanelFocus, PowerAction},
 };
 use xkbcommon::xkb::keysyms as ks;
 
@@ -19,6 +19,7 @@ pub fn prepare(app: &mut App, kind: OverlayKind) {
     match kind {
         OverlayKind::Launcher => {
             app.state.launcher.reset();
+            app.providers.opened();
             app.apps = launcher::scan_applications();
             refresh_launcher(app);
         }
@@ -44,24 +45,43 @@ pub fn prepare(app: &mut App, kind: OverlayKind) {
         }
         OverlayKind::Settings => crate::forms::settings::open(app),
         OverlayKind::Privacy => crate::forms::privacy::open(app),
+        OverlayKind::RightSidebar => {
+            app.store.mark_read();
+            refresh_notifications(app);
+            app.state.status.unread_notifications = 0;
+            app.system.send(system::SysRequest::AudioQuery);
+            app.system.send(system::SysRequest::BrightnessQuery);
+            app.system
+                .send(system::SysRequest::NetworkQuery { rescan: false });
+            app.system.send(system::SysRequest::PowerQuery);
+        }
+        OverlayKind::Terminal => {
+            app.state.focus = ui::state::PanelFocus::Terminal;
+            if app.terminal.is_empty() {
+                let _ = app.terminal.new_tab();
+            }
+        }
+        OverlayKind::Overview => crate::desktop::prepare_overview(app),
+        OverlayKind::Approval => {}
+        OverlayKind::LeftSidebar | OverlayKind::Cheatsheet | OverlayKind::TrayMenu => {}
     }
 }
 
 pub fn refresh_launcher(app: &mut App) {
-    let results = app.search.search(
-        &app.state.launcher.query,
-        &app.apps,
-        &app.launch_history,
-        40,
-    );
-    app.state.launcher.results = results
+    let items = app
+        .providers
+        .query(&app.state.launcher.query, &app.apps, &app.launch_history);
+    app.state.launcher.results = items
         .iter()
-        .map(|a| LauncherResult {
-            name: a.name.clone(),
-            comment: a.comment.clone(),
-            category: a.category(),
+        .map(|i| LauncherResult {
+            title: i.title.clone(),
+            subtitle: i.subtitle.clone(),
+            badge: i.kind.badge().to_string(),
+            detail: i.detail.clone(),
         })
         .collect();
+    app.state.launcher.hint = launcher::providers::hint(&app.state.launcher.query);
+    app.launcher_items = items;
     let l = &mut app.state.launcher;
     if l.selected >= l.results.len() {
         l.selected = l.results.len().saturating_sub(1);
@@ -97,34 +117,76 @@ pub fn refresh_notifications(app: &mut App) {
     }
 }
 
-fn launch_selected(app: &mut App, platform: &mut Platform<AppEvent>, force_terminal: bool) {
+/// Activate the selected launcher row. `ctrl` is Ctrl+Enter: apps start in a terminal and `>`
+/// commands run in a new eDEX terminal tab.
+fn launch_selected(app: &mut App, platform: &mut Platform<AppEvent>, ctrl: bool) {
+    use launcher::Action;
     let idx = app.state.launcher.selected;
-    let results = app.search.search(
-        &app.state.launcher.query,
-        &app.apps,
-        &app.launch_history,
-        40,
-    );
-    let Some(entry) = results.get(idx).cloned().cloned() else {
-        // No app: run the query as a shell command in a terminal tab.
-        let q = app.state.launcher.query.trim().to_string();
-        if !q.is_empty() {
-            app.terminal.write_input(format!("{q}\n").as_bytes());
-        }
-        app.close_overlay(platform);
+    let Some(item) = app.launcher_items.get(idx).cloned() else {
         return;
     };
-    let opts = launcher::LaunchOptions {
-        terminal_command: app.config.launcher.terminal_command.clone(),
-        via_hyprland: app.hypr.is_some(),
-        force_terminal,
-        dgpu: launcher::runner::wants_dgpu(&entry, &app.config.display.dgpu_apps),
-    };
-    match launcher::launch(&entry, &opts) {
-        Ok(()) => app.launch_history.record(&entry.id),
-        Err(e) => tracing::warn!("launch {}: {e:#}", entry.id),
+    let via_hyprland = app.hypr.is_some();
+    match item.action {
+        Action::None => return,
+        Action::LaunchApp(id) => {
+            if let Some(entry) = app.apps.iter().find(|a| a.id == id).cloned() {
+                let opts = launcher::LaunchOptions {
+                    terminal_command: app.config.launcher.terminal_command.clone(),
+                    via_hyprland,
+                    force_terminal: ctrl,
+                    dgpu: launcher::runner::wants_dgpu(&entry, &app.config.display.dgpu_apps),
+                };
+                match launcher::launch(&entry, &opts) {
+                    Ok(()) => app.launch_history.record(&entry.id),
+                    Err(e) => tracing::warn!("launch {}: {e:#}", entry.id),
+                }
+            }
+        }
+        Action::Copy(text) => platform.copy_to_clipboard(text),
+        Action::RunCommand(cmd) => {
+            if ctrl {
+                if let Err(e) = app.terminal.new_tab() {
+                    tracing::warn!("new tab: {e:#}");
+                } else {
+                    app.terminal.write_input(format!("{cmd}\n").as_bytes());
+                    app.state.focus = PanelFocus::Terminal;
+                    app.mark_canvas_dirty();
+                }
+            } else if let Err(e) = launcher::runner::spawn_detached(&cmd, via_hyprland) {
+                tracing::warn!("run `{cmd}`: {e:#}");
+            }
+        }
+        Action::RestoreClipboard(id) => {
+            if let Some(cmd) = launcher::clipboard::restore_command(&id) {
+                if let Err(e) = launcher::runner::spawn_detached(&cmd, false) {
+                    tracing::warn!("cliphist decode: {e:#}");
+                }
+            }
+        }
+        Action::Open(target) => {
+            let cmd = format!("xdg-open {}", launcher::desktop::shell_quote(&target));
+            if let Err(e) = launcher::runner::spawn_detached(&cmd, via_hyprland) {
+                tracing::warn!("open {target}: {e:#}");
+            }
+        }
+        Action::AskAetheris(question) => {
+            app.close_overlay(platform);
+            ask_aetheris(app, platform, &question);
+            return;
+        }
+        Action::TypeInTerminal(text) => {
+            app.terminal.write_input(format!("{text}\n").as_bytes());
+            app.state.focus = PanelFocus::Terminal;
+            app.mark_canvas_dirty();
+        }
     }
     app.close_overlay(platform);
+}
+
+/// Hook for the Aetheris assistant (`?` in the launcher). Pairing and the transport arrive in a
+/// later milestone (which also sets `app.providers.aetheris_paired`); until then this says so.
+fn ask_aetheris(app: &mut App, platform: &mut Platform<AppEvent>, question: &str) {
+    crate::aetheris::ask(app, platform, question);
 }
 
 fn run_power(app: &mut App, platform: &mut Platform<AppEvent>, action: PowerAction) {
@@ -173,6 +235,44 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
     let Some(kind) = app.state.overlay else {
         return;
     };
+    if kind == OverlayKind::Approval {
+        match key.keysym {
+            ks::KEY_Return | ks::KEY_KP_Enter => crate::aetheris::decide(app, platform, 0),
+            ks::KEY_Escape => crate::aetheris::decide(app, platform, 1),
+            _ => {}
+        }
+        return;
+    }
+    if kind == OverlayKind::LeftSidebar
+        && key.keysym != ks::KEY_Escape
+        && crate::aetheris_ui::chat_key(app, key)
+    {
+        return;
+    }
+    // The drop-down terminal gets every key (Escape included: vim needs it); SUPER+` closes it.
+    if kind == OverlayKind::Terminal {
+        crate::input::shell_key(app, platform, key);
+        return;
+    }
+    if kind == OverlayKind::Cheatsheet {
+        app.close_overlay(platform);
+        return;
+    }
+    // Typing in the overview searches with the launcher.
+    if kind == OverlayKind::Overview && key.keysym != ks::KEY_Escape {
+        if let Some(t) = key
+            .text
+            .as_deref()
+            .filter(|t| !t.chars().any(|c| c.is_control()))
+        {
+            let t = t.to_string();
+            app.close_overlay(platform);
+            app.open_overlay(platform, OverlayKind::Launcher);
+            app.state.launcher.query = t;
+            refresh_launcher(app);
+        }
+        return;
+    }
     if key.keysym == ks::KEY_Escape {
         match kind {
             OverlayKind::Settings if app.state.settings.form_state.editing.is_some() => {
@@ -191,6 +291,20 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
         return;
     }
     match kind {
+        OverlayKind::LeftSidebar => {
+            let n = app.state.look.left_sidebar.len().max(1);
+            match key.keysym {
+                ks::KEY_Left => app.state.left_tab = (app.state.left_tab + n - 1) % n,
+                ks::KEY_Right | ks::KEY_Tab => app.state.left_tab = (app.state.left_tab + 1) % n,
+                _ => {}
+            }
+        }
+        OverlayKind::RightSidebar
+        | OverlayKind::Terminal
+        | OverlayKind::Cheatsheet
+        | OverlayKind::TrayMenu
+        | OverlayKind::Overview
+        | OverlayKind::Approval => {}
         OverlayKind::Launcher => {
             let l = &mut app.state.launcher;
             match key.keysym {
@@ -367,6 +481,71 @@ pub fn click(
         OverlayKind::Privacy => {
             crate::forms::click(app, platform, crate::forms::Which::Privacy, target, x, y)
         }
+        OverlayKind::LeftSidebar | OverlayKind::RightSidebar | OverlayKind::Terminal => {
+            match target {
+                HitTarget::Sidebar(item) => {
+                    let w = app
+                        .active_output_index()
+                        .map(|i| app.outputs[i].size.0 as f32)
+                        .unwrap_or(1920.0);
+                    crate::desktop::sidebar_click(app, platform, item, x, w)
+                }
+                HitTarget::OverlayItem(HIT_CLEAR_ALL) => clear_notifications(app, platform),
+                HitTarget::OverlayItem(HIT_TOGGLE_DND) => toggle_dnd(app, platform),
+                HitTarget::OverlayItem(id) => {
+                    if let Some(i) = app.state.notifications.rows.iter().position(|r| r.id == id) {
+                        app.state.notifications.selected = i;
+                    }
+                }
+                HitTarget::FsParent => app.state.filesystem.go_parent(),
+                HitTarget::FsBreadcrumb(i) => app.state.filesystem.go_breadcrumb(i),
+                HitTarget::FsEntry(i) => {
+                    let fs = &mut app.state.filesystem;
+                    if fs.selected == fs.scroll_offset + i {
+                        if let Some(e) = fs.entries.get(fs.selected).cloned() {
+                            if e.is_dir {
+                                fs.enter_selected();
+                            } else {
+                                ui::filesystem::open_external(&e.path);
+                            }
+                        }
+                    } else {
+                        fs.select_visible(i);
+                    }
+                }
+                HitTarget::TerminalTab(i) => {
+                    app.terminal.switch(i);
+                }
+                HitTarget::TerminalNewTab => {
+                    let _ = app.terminal.new_tab();
+                }
+                HitTarget::TerminalArea => {
+                    app.state.focus = ui::state::PanelFocus::Terminal;
+                    if app.state.overlay != Some(OverlayKind::Terminal) {
+                        app.open_overlay(platform, OverlayKind::Terminal);
+                    }
+                }
+                _ => {}
+            }
+            app.mark_overlay_dirty();
+        }
+        OverlayKind::Cheatsheet => {}
+        OverlayKind::TrayMenu => {
+            if let HitTarget::OverlayItem(i) = target {
+                crate::desktop::tray_menu_click(app, platform, i);
+                app.mark_overlay_dirty();
+            }
+        }
+        OverlayKind::Overview => {
+            if let HitTarget::OverlayItem(i) = target {
+                crate::desktop::overview_click(app, platform, i);
+            }
+        }
+        OverlayKind::Approval => {
+            if let HitTarget::Approve(c) = target {
+                crate::aetheris_ui::decide(app, platform, c);
+            }
+        }
     }
 }
 
@@ -394,6 +573,15 @@ pub fn scroll(app: &mut App, lines: i32) {
         Some(OverlayKind::Privacy) => {
             let fs = &mut app.state.privacy.form_state;
             fs.scroll = (fs.scroll + lines as f32 * app.state.metrics.line * 2.0).max(0.0);
+        }
+        Some(OverlayKind::Terminal) => {
+            app.terminal.scroll(-lines * 3);
+        }
+        Some(OverlayKind::LeftSidebar) => app.state.filesystem.scroll_by(lines),
+        Some(OverlayKind::RightSidebar) => {
+            let v = &mut app.state.notifications;
+            v.selected = (v.selected as i32 + lines).clamp(0, v.rows.len().saturating_sub(1) as i32)
+                as usize;
         }
         _ => {}
     }

@@ -89,6 +89,184 @@ pub struct StatusInfo {
     pub bluetooth_connected: usize,
     pub unread_notifications: usize,
     pub dnd: bool,
+    pub brightness: Option<u8>,
+    pub wifi_on: bool,
+    pub airplane: bool,
+    pub night_light: bool,
+    pub idle_inhibit: bool,
+    /// power-saver | balanced | performance (empty when power-profiles-daemon is missing).
+    pub power_profile: String,
+    pub recording: bool,
+}
+
+/// The active media player (MPRIS).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MediaView {
+    pub player: String,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    /// Position and length in seconds, when known.
+    pub position: Option<f64>,
+    pub length: Option<f64>,
+}
+
+/// A status notifier (tray) item.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrayView {
+    pub id: String,
+    pub title: String,
+    pub needs_attention: bool,
+    /// Key into `ShellState::icons`, when an icon is loaded.
+    pub icon: Option<String>,
+}
+
+/// Workspace overview (SUPER+Tab).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverviewView {
+    pub workspaces: Vec<OverviewWorkspace>,
+    /// Width / height of the primary monitor.
+    pub aspect: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverviewWorkspace {
+    pub id: i32,
+    pub active: bool,
+    pub windows: Vec<OverviewWindow>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverviewWindow {
+    pub address: String,
+    pub class: String,
+    pub title: String,
+    /// Position and size as fractions of the monitor (0..1).
+    pub rect: [f32; 4],
+    pub focused: bool,
+    /// Key into `ShellState::icons`.
+    pub icon: Option<String>,
+}
+
+/// One dock entry: a pinned app and/or its running windows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DockItemView {
+    /// Desktop entry id (pinned or matched) or the window class.
+    pub id: String,
+    pub name: String,
+    /// Key into `ShellState::icons`.
+    pub icon: Option<String>,
+    pub pinned: bool,
+    /// Window addresses of this app.
+    pub windows: Vec<String>,
+    pub focused: bool,
+}
+
+/// An open tray (dbusmenu) menu level.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrayMenuView {
+    pub title: String,
+    /// Tray item index the menu belongs to (for placement under the bar icon).
+    pub item: usize,
+    pub rows: Vec<TrayMenuRow>,
+    /// A parent level exists (a "‹ back" row is shown).
+    pub nested: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrayMenuRow {
+    pub id: i32,
+    pub label: String,
+    pub enabled: bool,
+    pub separator: bool,
+    /// Some(state) for check/radio items.
+    pub toggle: Option<bool>,
+    pub submenu: bool,
+}
+
+/// The Aetheris chat in the left sidebar.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AetherisView {
+    pub paired: bool,
+    pub connected: bool,
+    pub instance: String,
+    pub threads: Vec<AeThreadView>,
+    /// Current thread id (`main` or `project:<key>`).
+    pub thread: String,
+    pub items: Vec<AeItem>,
+    /// Text streaming in for the open turn (thinking is only kept when shown).
+    pub stream_thinking: String,
+    pub stream_text: String,
+    pub turn_open: bool,
+    pub show_thinking: bool,
+    pub input: String,
+    pub editing: bool,
+    /// Context the owner chose to attach to the next message (labels).
+    pub pending: Vec<String>,
+    /// Lines scrolled up from the bottom.
+    pub scroll: usize,
+    pub status_line: String,
+    pub usage_line: Option<String>,
+    pub recording: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AeThreadView {
+    pub id: String,
+    pub title: String,
+    /// Worker state (`running`, `background`, `idle`, …) or empty.
+    pub state: String,
+    pub pending_questions: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AeItem {
+    Message {
+        role: String,
+        source: String,
+        text: String,
+        attachments: Vec<String>,
+    },
+    /// A finished turn, collapsed ("Thought for …"); `details` shown when expanded.
+    Turn {
+        summary: String,
+        details: Vec<String>,
+        expanded: bool,
+    },
+    Question {
+        qid: String,
+        text: String,
+        options: Vec<String>,
+        answered: Option<String>,
+    },
+    Notice {
+        text: String,
+        level: String,
+    },
+}
+
+/// A request from Aetheris to act on this desktop, waiting for the owner.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ApprovalView {
+    pub rid: String,
+    pub action: String,
+    /// The command, URL or app, shown in full.
+    pub detail: String,
+    pub cwd: String,
+    pub reason: String,
+}
+
+/// Aetheris connection state for the bar dot and the left sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AetherisStatus {
+    /// Not paired.
+    #[default]
+    Unpaired,
+    Offline,
+    Idle,
+    Working,
+    /// A question is waiting for an answer.
+    Waiting,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +300,20 @@ pub enum PanelFocus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
+    /// Desktop mode: left sidebar (Aetheris, system, files).
+    LeftSidebar,
+    /// Desktop mode: right sidebar (toggles, notifications, calendar, media).
+    RightSidebar,
+    /// Desktop mode: the drop-down eDEX terminal.
+    Terminal,
+    /// Keybind cheatsheet.
+    Cheatsheet,
+    /// A tray item's menu.
+    TrayMenu,
+    /// Workspaces and their windows.
+    Overview,
+    /// Aetheris asks to run something on this desktop.
+    Approval,
     Launcher,
     Settings,
     Privacy,
@@ -135,13 +327,19 @@ pub struct LauncherState {
     pub results: Vec<LauncherResult>,
     pub selected: usize,
     pub scroll: usize,
+    /// Hint line under the results (prefix list when the query is empty, key help otherwise).
+    pub hint: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// One launcher row (apps, calculator, emoji, files, …), already formatted for display.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LauncherResult {
-    pub name: String,
-    pub comment: Option<String>,
-    pub category: Option<String>,
+    pub title: String,
+    pub subtitle: Option<String>,
+    /// Kind badge (`APP`, `CALC`, `EMOJI`, …); empty for status rows.
+    pub badge: String,
+    /// Extra right-aligned text left of the badge (an app's category).
+    pub detail: Option<String>,
 }
 
 impl LauncherState {
@@ -313,6 +511,28 @@ pub struct ShellState {
     pub osd: Option<Osd>,
     pub toasts: Vec<ToastView>,
     pub version: String,
+    /// Look and layout from the active preset.
+    pub look: crate::look::Look,
+    pub media: Option<MediaView>,
+    pub tray: Vec<TrayView>,
+    pub aetheris: AetherisStatus,
+    /// Active tab of the left sidebar (index into `look.left_sidebar`).
+    pub left_tab: usize,
+    /// Calendar month offset from the current month (right sidebar).
+    pub calendar_offset: i32,
+    /// The drop-down terminal's rect on the overlay surface (for mouse mapping).
+    pub dropdown_rect: Option<crate::geometry::Rect>,
+    /// Loaded icons (app, tray) by key.
+    pub icons: std::collections::HashMap<String, std::sync::Arc<crate::scene::ImageData>>,
+    pub tray_menu: Option<TrayMenuView>,
+    pub dock_items: Vec<DockItemView>,
+    pub overview: OverviewView,
+    pub ae: AetherisView,
+    pub approvals: Vec<ApprovalView>,
+    /// The autohide dock is showing.
+    pub dock_shown: bool,
+    /// Desktop wallpaper (desktop mode).
+    pub wallpaper: Option<std::sync::Arc<crate::scene::ImageData>>,
 }
 
 impl ShellState {
@@ -358,6 +578,21 @@ impl ShellState {
             osd: None,
             toasts: Vec::new(),
             version: env!("CARGO_PKG_VERSION").to_string(),
+            look: crate::look::Look::default(),
+            media: None,
+            tray: Vec::new(),
+            aetheris: AetherisStatus::Unpaired,
+            left_tab: 0,
+            calendar_offset: 0,
+            dropdown_rect: None,
+            icons: Default::default(),
+            wallpaper: None,
+            tray_menu: None,
+            dock_items: Vec::new(),
+            overview: OverviewView::default(),
+            ae: AetherisView::default(),
+            approvals: Vec::new(),
+            dock_shown: false,
         }
     }
 

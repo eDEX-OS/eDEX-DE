@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
+    /// Active look preset id (`classic`, `hybrid`, `modern`, `minimal` or a user preset).
+    /// The preset decides the theme, fonts, effects, layout and the Hyprland look; the fields
+    /// below mirror it (see [`Config::apply_preset`]).
+    pub preset: String,
     pub theme: String,
     /// Font family name; empty = default monospace.
     pub font: String,
@@ -19,11 +23,14 @@ pub struct Appearance {
     /// Also write the global GNOME interface keys (gsettings): `auto` (only when no other
     /// desktop such as Plasma is installed), `on` or `off`. The session restores them at logout.
     pub theme_gsettings: String,
+    /// Desktop-mode wallpaper image (PNG/JPEG); empty = the eDEX hex lattice.
+    pub wallpaper: String,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            preset: crate::preset::DEFAULT_PRESET.into(),
             theme: "tron".into(),
             font: "JetBrainsMono Nerd Font".into(),
             font_size: 14.0,
@@ -35,6 +42,7 @@ impl Default for Appearance {
             boot_animation: true,
             theme_apps: true,
             theme_gsettings: "auto".into(),
+            wallpaper: String::new(),
         }
     }
 }
@@ -302,6 +310,21 @@ impl Default for Privacy {
     }
 }
 
+/// Aetheris integration. The token itself lives in the Secret Service, never here.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Aetheris {
+    /// Instance URL (empty = not paired).
+    pub url: String,
+    pub show_thinking: bool,
+    /// Let Aetheris ask to run commands and open links/apps here (each one needs approval).
+    pub desktop_actions: bool,
+    /// Let Aetheris ask for a screenshot or the clipboard (each one needs approval).
+    pub context_requests: bool,
+    /// Push-to-talk dictation through the instance's speech-to-text.
+    pub dictation: bool,
+}
+
 /// The whole configuration file.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -316,9 +339,50 @@ pub struct Config {
     pub display: Display,
     pub power: Power,
     pub privacy: Privacy,
+    pub aetheris: Aetheris,
 }
 
 impl Config {
+    /// Mirror a resolved preset into the fields the shell and the settings panel read.
+    pub fn apply_preset(&mut self, p: &crate::preset::Preset) {
+        let a = &mut self.appearance;
+        a.theme = p.palette.theme.clone();
+        a.font = p.typography.ui_font.clone();
+        a.font_size = p.typography.ui_size;
+        a.border_glow = p.surfaces.glow;
+        a.scanlines = p.surfaces.scanlines > 0.0;
+        a.animations = p.animations.enabled;
+        self.terminal.font_size = p.typography.mono_size;
+        let w = &mut self.wm;
+        w.gaps_in = p.hyprland.gaps_in;
+        w.gaps_out = p.hyprland.gaps_out;
+        w.border = p.hyprland.border_size;
+        w.rounding = p.hyprland.rounding;
+        w.blur = p.hyprland.blur;
+        w.animations = p.animations.enabled;
+    }
+
+    /// The reverse of [`Config::apply_preset`]: write edits made through the classic settings
+    /// fields back into a preset (which the caller then saves as a custom preset).
+    pub fn edit_preset(&self, p: &mut crate::preset::Preset) {
+        let a = &self.appearance;
+        p.palette.theme = a.theme.clone();
+        p.typography.ui_font = a.font.clone();
+        p.typography.ui_size = a.font_size;
+        p.surfaces.glow = a.border_glow;
+        if a.scanlines != (p.surfaces.scanlines > 0.0) {
+            p.surfaces.scanlines = if a.scanlines { 0.18 } else { 0.0 };
+        }
+        p.animations.enabled = a.animations && self.wm.animations;
+        p.typography.mono_size = self.terminal.font_size;
+        let w = &self.wm;
+        p.hyprland.gaps_in = w.gaps_in;
+        p.hyprland.gaps_out = w.gaps_out;
+        p.hyprland.border_size = w.border;
+        p.hyprland.rounding = w.rounding;
+        p.hyprland.blur = w.blur;
+    }
+
     /// Clamp values into sane ranges after loading or editing.
     pub fn sanitize(&mut self) {
         self.appearance.font_size = self.appearance.font_size.clamp(8.0, 32.0);

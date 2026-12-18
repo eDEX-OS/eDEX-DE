@@ -17,7 +17,7 @@ use calloop::{
 };
 use hypr::{events::EventStream, HyprSocket, HyprState};
 use ipc::IpcServer;
-use launcher::{AppEntry, AppSearch, LaunchHistory};
+use launcher::{AppEntry, LaunchHistory, Providers};
 use notifications::{server::ServerEvent, NotificationServer, NotificationStore};
 use platform::{Edge, LayerSpec, OutputId, Platform, PlatformEvent, SurfaceId, SurfaceRole};
 use renderer::{GpuContext, SurfaceRenderer};
@@ -31,7 +31,7 @@ use ui::{
     layout::PanelLayout,
     overlays::toasts::{required_height, TOAST_W},
     panels::terminal_view,
-    shell::{osd_expired, render_canvas, render_overlay, render_strip, render_toasts},
+    shell::{osd_expired, render_overlay, render_strip, render_toasts},
     state::OverlayKind,
     theme::{builtin_tron, load_themes},
     ShellState, Theme,
@@ -55,6 +55,8 @@ pub struct OutputShell {
     pub toast: Option<SurfaceId>,
     /// Tab strip bar (Top layer) and the logical rect it currently occupies.
     pub strip: Option<(SurfaceId, ui::geometry::Rect)>,
+    /// Dock surface (desktop mode with a dock).
+    pub dock: Option<SurfaceId>,
     pub layout: Option<PanelLayout>,
     pub size: (u32, u32),
 }
@@ -108,7 +110,10 @@ pub struct App {
     pub system: SystemBackend,
     pub sys: SysCache,
     pub apps: Vec<AppEntry>,
-    pub search: AppSearch,
+    /// Launcher result providers (apps, calculator, emoji, clipboard, files, web, Aetheris).
+    pub providers: Providers,
+    /// The rows currently listed in the launcher, with their actions.
+    pub launcher_items: Vec<launcher::Item>,
     pub launch_history: LaunchHistory,
     pub pointer: HashMap<SurfaceId, (f64, f64)>,
     pub last_click: Option<(Instant, f64, f64, u8)>,
@@ -132,6 +137,12 @@ pub struct App {
     pub pscratch: crate::forms::privacy::PrivacyScratch,
     /// logind `handle-lid-switch` inhibitor, held while the lid action is not "suspend".
     pub lid_inhibitor: Option<std::os::fd::OwnedFd>,
+    /// Look presets, battery saver and desktop-mode extras.
+    pub desktop: crate::desktop::DesktopState,
+    /// Media players and tray items (MPRIS, StatusNotifierItem).
+    pub bus: Option<desktop_bus::DesktopBus>,
+    pub icons: crate::icons::IconLoader,
+    pub ae: crate::aetheris::AeState,
 }
 
 impl App {
@@ -247,10 +258,23 @@ impl App {
         // Launcher
         let apps = launcher::scan_applications();
         let launch_history = LaunchHistory::load(launcher::runner::history_path());
+        // Background providers (clipboard history, file index) report new results through here.
+        let ltx = tx.clone();
+        let providers = Providers::new(
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/")),
+            Arc::new(move || {
+                if let Ok(t) = ltx.lock() {
+                    let _ = t.send(AppEvent::LauncherUpdated);
+                }
+            }),
+        );
 
         let mut sysmon = SysmonCollector::new();
         sysmon.refresh();
 
+        let icon_loader = crate::icons::IconLoader::new(tx.clone());
         let mut app = Self {
             opts,
             config,
@@ -281,7 +305,8 @@ impl App {
                 ..SysCache::default()
             },
             apps,
-            search: AppSearch::new(),
+            providers,
+            launcher_items: Vec::new(),
             launch_history,
             pointer: HashMap::new(),
             last_click: None,
@@ -301,7 +326,25 @@ impl App {
             scratch: Default::default(),
             pscratch: Default::default(),
             lid_inhibitor: None,
+            desktop: Default::default(),
+            bus: None,
+            icons: icon_loader,
+            ae: Default::default(),
         };
+        if app.opts.smoke.is_none() {
+            let btx = app.tx.clone();
+            let sink: desktop_bus::EventSink = Arc::new(move |e| {
+                if let Ok(t) = btx.lock() {
+                    let _ = t.send(AppEvent::Bus(e));
+                }
+            });
+            app.bus = desktop_bus::DesktopBus::start(sink)
+                .map_err(|e| warn!("media/tray backend not started: {e:#}"))
+                .ok();
+            crate::aetheris::start(&mut app);
+        }
+        crate::desktop::poll_power_source(&mut app);
+        crate::desktop::load_preset(&mut app);
         app.apply_config_to_state();
         if app.hypr.is_some() {
             // Write generated.lua, hypridle.conf and session.env for this version (reloads
@@ -374,7 +417,9 @@ impl App {
                 )
             })
             .unwrap_or((1280.0, 720.0));
-        let layout = PanelLayout::compute(lw, lh, &self.state.metrics, &self.state.layout_cfg);
+        let primary = self.outputs.is_empty();
+        let cfg = ui::shell::layout_cfg_for(&self.state, primary);
+        let layout = PanelLayout::compute(lw, lh, &self.state.metrics, &cfg);
         let zones = self.zones(&layout, &name);
         self.applied_sides
             .insert(name.clone(), self.reserve_sides_on(&name));
@@ -414,6 +459,7 @@ impl App {
             overlay: None,
             toast: None,
             strip: None,
+            dock: None,
             layout: Some(layout),
             size: (lw as u32, lh as u32),
         });
@@ -429,6 +475,7 @@ impl App {
             .chain(shell.overlay)
             .chain(shell.toast)
             .chain(shell.strip.map(|(id, _)| id))
+            .chain(shell.dock)
         {
             platform.destroy_surface(id);
             self.renderers.remove(&id);
@@ -464,6 +511,7 @@ impl App {
                 || o.overlay == Some(id)
                 || o.toast == Some(id)
                 || o.strip.is_some_and(|(s, _)| s == id)
+                || o.dock == Some(id)
                 || o.reservers.contains(&id)
         })
     }
@@ -488,6 +536,11 @@ impl App {
             let reserve_sides = sides[i];
             let (w, h) = platform.logical_size(shell.canvas).unwrap_or(shell.size);
             shell.size = (w, h);
+            let cfg = if i == 0 {
+                cfg
+            } else {
+                ui::shell::layout_cfg_for(&self.state, false)
+            };
             let layout = PanelLayout::compute(w as f32, h as f32, &metrics, &cfg);
             let (t, b, l, r) = layout.reserved_zones();
             let (l, r) = if reserve_sides { (l, r) } else { (0, 0) };
@@ -512,6 +565,7 @@ impl App {
         }
         self.update_hypr_view();
         self.sync_strip_surfaces(platform);
+        crate::desktop::sync_dock(self, platform);
     }
 
     pub fn mark_all_dirty(&mut self) {
@@ -527,10 +581,19 @@ impl App {
     }
 
     pub fn mark_canvas_dirty(&mut self) {
+        let live_overlay = self
+            .state
+            .overlay
+            .is_some_and(crate::desktop::is_desktop_overlay);
         for shell in &self.outputs {
             self.dirty.insert(shell.canvas);
             if let Some((id, _)) = shell.strip {
                 self.dirty.insert(id);
+            }
+            if live_overlay {
+                if let Some(o) = shell.overlay {
+                    self.dirty.insert(o);
+                }
             }
         }
     }
@@ -538,8 +601,31 @@ impl App {
     /// Create or move each output's tab strip surface to cover its strip (full width on the
     /// primary output while apps have the side panels' space).
     pub fn sync_strip_surfaces(&mut self, platform: &mut Platform<AppEvent>) {
+        if self.state.look.is_desktop() {
+            // Desktop mode has no centre panel: no tab strip surfaces.
+            for shell in &mut self.outputs {
+                if let Some((id, _)) = shell.strip.take() {
+                    platform.destroy_surface(id);
+                    self.renderers.remove(&id);
+                    self.dirty.remove(&id);
+                    self.hits.remove(&id);
+                    self.pointer.remove(&id);
+                }
+            }
+            return;
+        }
         let wide = self.state.wide_tab_strip;
         for (i, shell) in self.outputs.iter_mut().enumerate() {
+            if i > 0 {
+                // Secondary outputs show the bar only (no centre panel, no strip).
+                if let Some((id, _)) = shell.strip.take() {
+                    platform.destroy_surface(id);
+                    self.renderers.remove(&id);
+                    self.dirty.remove(&id);
+                    self.hits.remove(&id);
+                }
+                continue;
+            }
             let Some(layout) = shell.layout.as_ref() else {
                 continue;
             };
@@ -573,6 +659,15 @@ impl App {
                         Err(e) => warn!("cannot create the tab strip surface: {e:#}"),
                     }
                 }
+            }
+        }
+    }
+
+    /// Dock surfaces (desktop mode).
+    pub fn mark_dock_dirty(&mut self) {
+        for shell in &self.outputs {
+            if let Some(d) = shell.dock {
+                self.dirty.insert(d);
             }
         }
     }
@@ -649,6 +744,9 @@ impl App {
     }
 
     pub fn close_overlay(&mut self, platform: &mut Platform<AppEvent>) {
+        if self.state.overlay == Some(OverlayKind::TrayMenu) {
+            crate::desktop::tray_menu_closed(self);
+        }
         self.state.overlay = None;
         self.state.settings.form_state.editing = None;
         self.state.privacy.form_state.editing = None;
@@ -778,14 +876,32 @@ impl App {
                         .frame(&palette, cursor_visible, focused, self.state.now);
                 self.state.terminal.tabs = self.terminal.tab_infos();
                 self.state.terminal.active = self.terminal.active_index();
-                let (r, layout) = render_canvas(&self.state, wf, hf);
+                let primary = self.outputs.first().is_some_and(|o| o.canvas == id);
+                let (r, layout) = ui::shell::render_canvas_for(&self.state, wf, hf, primary);
                 if let Some(shell) = self.outputs.iter_mut().find(|o| o.canvas == id) {
                     shell.layout = Some(layout);
                 }
                 Some(r)
             }
-            SurfaceRole::Overlay => render_overlay(&self.state, wf, hf),
+            SurfaceRole::Overlay => {
+                if self
+                    .state
+                    .overlay
+                    .is_some_and(crate::desktop::is_desktop_overlay)
+                {
+                    let palette = terminal::Palette::from_theme(&self.state.theme);
+                    let focused = self.state.overlay == Some(OverlayKind::Terminal);
+                    let cursor_visible = self.cursor_visible();
+                    self.state.terminal.frame =
+                        self.terminal
+                            .frame(&palette, cursor_visible, focused, self.state.now);
+                    self.state.terminal.tabs = self.terminal.tab_infos();
+                    self.state.terminal.active = self.terminal.active_index();
+                }
+                render_overlay(&self.state, wf, hf)
+            }
             SurfaceRole::Toast => render_toasts(&self.state, wf, hf),
+            SurfaceRole::Dock => Some(ui::shell::render_dock(&self.state, wf, hf)),
             SurfaceRole::Strip => {
                 self.state.terminal.tabs = self.terminal.tab_infos();
                 self.state.terminal.active = self.terminal.active_index();
@@ -966,6 +1082,7 @@ impl App {
             fs_split: c.layout.fs_split,
             sysinfo_split: c.layout.sysinfo_split,
             keyboard_visible: c.appearance.keyboard_visible,
+            ..Default::default()
         };
         self.state.scanlines = c.appearance.scanlines;
         // A software renderer redraws the whole canvas on the CPU: no continuous border pulse there.
@@ -974,6 +1091,8 @@ impl App {
         apply_notification_config(&mut self.store, c);
         self.state.notifications.dnd = self.store.dnd;
         self.state.status.dnd = self.store.dnd;
+        crate::desktop::apply_look(self);
+        crate::desktop::sync_status(self);
         self.update_lid_inhibitor();
     }
 
@@ -1016,6 +1135,12 @@ impl App {
     /// Persist the config, apply it to the shell and export the Hyprland side.
     pub fn commit_config(&mut self, platform: &mut Platform<AppEvent>, export_hypr: bool) {
         self.config.sanitize();
+        // Look fields edited through the classic settings become a "(custom)" preset.
+        let before = self.config.appearance.preset.clone();
+        if !self.desktop.saving {
+            crate::desktop::customise_from_config(self);
+        }
+        let export_hypr = export_hypr || before != self.config.appearance.preset;
         if let Err(e) = settings::save(&self.opts.config_path, &self.config) {
             warn!("cannot save config: {e:#}");
             self.state.settings.status = Some(format!("save failed: {e}"));
@@ -1034,7 +1159,8 @@ impl App {
             "hyprlock --config {}",
             settings::paths::hyprlock_config().display()
         );
-        match settings::hypr_export::export(&self.config, &dir, &lock) {
+        let look = crate::desktop::look_export(self);
+        match settings::hypr_export::export(&self.config, &look, &dir, &lock) {
             Ok(changed) => {
                 if changed.lua {
                     if let Some(h) = &self.hypr {
@@ -1068,6 +1194,7 @@ impl App {
         if c != self.config {
             info!("configuration reloaded");
             self.config = c;
+            crate::desktop::load_preset(self);
             self.apply_config_to_state();
             self.relayout(platform);
             self.mark_all_dirty();
@@ -1150,6 +1277,7 @@ impl App {
                 self.relayout(platform);
             } else {
                 self.sync_strip_surfaces(platform);
+                crate::desktop::sync_dock(self, platform);
             }
         }
     }
@@ -1169,6 +1297,9 @@ impl App {
     pub fn handle_tick(&mut self, platform: &mut Platform<AppEvent>, tick: Tick) {
         match tick {
             Tick::Clock => {
+                if self.state.media.as_ref().is_some_and(|m| m.playing) {
+                    crate::desktop::sync_media(self);
+                }
                 self.tick_clock();
                 if self.watcher.as_ref().is_some_and(|w| w.changed()) {
                     self.reload_config(platform);
@@ -1184,6 +1315,13 @@ impl App {
                 self.mark_canvas_dirty();
             }
             Tick::Privacy => {
+                if crate::desktop::poll_power_source(self) {
+                    crate::desktop::load_preset(self);
+                    self.apply_config_to_state();
+                    self.relayout(platform);
+                    self.export_hypr();
+                    self.mark_all_dirty();
+                }
                 crate::status::refresh_privacy(self);
                 if self.state.overlay == Some(OverlayKind::Privacy) {
                     self.system.send(SysRequest::PrivacyQuery);
@@ -1330,10 +1468,16 @@ impl App {
                 self.mark_canvas_dirty();
             }
             PlatformEvent::PointerEnter { surface, x, y } => {
+                if platform.surface_role(surface) == Some(SurfaceRole::Dock) {
+                    crate::desktop::dock_hover(self, platform, true);
+                }
                 self.pointer.insert(surface, (x, y));
                 crate::input::pointer_motion(self, platform, surface, x, y);
             }
             PlatformEvent::PointerLeave { surface } => {
+                if platform.surface_role(surface) == Some(SurfaceRole::Dock) {
+                    crate::desktop::dock_hover(self, platform, false);
+                }
                 self.pointer.remove(&surface);
                 self.state.keyboard.hover = None;
                 self.state.resize.hover = None;
@@ -1414,6 +1558,23 @@ impl App {
             AppEvent::HyprReadable => self.drain_hypr(platform),
             AppEvent::IpcReadable => crate::ipc_handler::drain(self, platform),
             AppEvent::Tick(t) => self.handle_tick(platform, t),
+            AppEvent::LauncherUpdated => {
+                if self.state.overlay == Some(OverlayKind::Launcher) {
+                    crate::overlays::refresh_launcher(self);
+                    self.mark_overlay_dirty();
+                }
+            }
+            AppEvent::Bus(ev) => crate::desktop::on_bus(self, ev),
+            AppEvent::Icon(key, img) => {
+                if let Some(img) = img {
+                    self.state.icons.insert(key, img);
+                    self.mark_canvas_dirty();
+                    self.mark_overlay_dirty();
+                    self.mark_dock_dirty();
+                }
+            }
+            AppEvent::Wallpaper(img) => crate::desktop::on_wallpaper(self, platform, img),
+            AppEvent::Ae(ev) => crate::aetheris::on_event(self, platform, ev),
         }
     }
 

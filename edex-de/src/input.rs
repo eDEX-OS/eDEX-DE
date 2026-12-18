@@ -46,6 +46,11 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, surface: SurfaceId,
         app.mark_overlay_dirty();
         return;
     }
+    shell_key(app, platform, &key);
+}
+
+/// Keys for the shell itself: terminal and file panel (classic canvas or drop-down terminal).
+pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
     if !app.state.boot.done {
         app.state.boot.skip();
         app.mark_canvas_dirty();
@@ -128,7 +133,7 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, surface: SurfaceId,
         }
     }
     match app.state.focus {
-        PanelFocus::Filesystem => filesystem_key(app, &key),
+        PanelFocus::Filesystem => filesystem_key(app, key),
         PanelFocus::Terminal => {
             if app.terminal.active_exited()
                 && matches!(key.keysym, ks::KEY_Return | ks::KEY_KP_Enter)
@@ -453,6 +458,11 @@ pub fn pointer_button(
             app.mark_overlay_dirty();
         }
         Some(SurfaceRole::Toast) => toast_click(app, platform, target),
+        Some(SurfaceRole::Dock) => {
+            if let HitTarget::Dock(i) = target {
+                crate::desktop::dock_click(app, platform, i, btn);
+            }
+        }
         Some(SurfaceRole::Canvas) | Some(SurfaceRole::Strip) => {
             canvas_click(app, platform, surface, target, btn, x, y)
         }
@@ -472,6 +482,13 @@ fn toast_click(app: &mut App, platform: &mut Platform<AppEvent>, target: HitTarg
         HitTarget::ToastAction(code) => {
             let (id, idx) = (code / 8, (code % 8) as usize);
             if let Some(key) = app.store.active_action(id, idx) {
+                if key.starts_with("ae:") {
+                    app.store.dismiss(id);
+                    crate::aetheris::notification_action(app, platform, &key);
+                    crate::status::sync_toasts(app);
+                    app.sync_toast_surface(platform);
+                    return;
+                }
                 if let Some(s) = &app.notif_server {
                     s.emit_action(id, &key);
                     s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
@@ -629,8 +646,15 @@ fn canvas_click(
             let _ = launcher::runner::spawn_detached("edex-install", true);
         }
         HitTarget::Launcher => app.open_overlay(platform, OverlayKind::Launcher),
+        HitTarget::Clock if app.state.look.is_desktop() => {
+            app.state.calendar_offset = 0;
+            app.open_overlay(platform, OverlayKind::RightSidebar)
+        }
         HitTarget::Clock => app.open_overlay(platform, OverlayKind::Power),
         HitTarget::Status(item) => status_click(app, platform, item, btn),
+        HitTarget::Bar(item) => crate::desktop::bar_click(app, platform, item, btn),
+        HitTarget::Tray(i) => crate::desktop::tray_click(app, platform, i, btn, x as i32, y as i32),
+        HitTarget::Sidebar(_) | HitTarget::Dock(_) | HitTarget::Approve(_) => {}
         HitTarget::None
         | HitTarget::OverlayItem(_)
         | HitTarget::OverlayClose
@@ -643,6 +667,9 @@ fn canvas_click(
 
 fn status_click(app: &mut App, platform: &mut Platform<AppEvent>, item: StatusItem, btn: u32) {
     match item {
+        StatusItem::Volume if app.state.look.is_desktop() && btn == button::LEFT => {
+            app.open_overlay(platform, OverlayKind::RightSidebar)
+        }
         StatusItem::Volume => {
             if btn == button::RIGHT || btn == button::MIDDLE {
                 crate::status::audio_request(app, system::SysRequest::AudioToggleMute);
@@ -651,6 +678,15 @@ fn status_click(app: &mut App, platform: &mut Platform<AppEvent>, item: StatusIt
                 crate::forms::settings::select_tab(app, crate::forms::settings::TAB_AUDIO);
             }
         }
+        StatusItem::Bluetooth => {
+            if btn == button::RIGHT {
+                crate::desktop::toggle(app, platform, "bluetooth");
+            } else {
+                app.open_overlay(platform, OverlayKind::Settings);
+                crate::forms::settings::select_tab(app, crate::forms::settings::TAB_BLUETOOTH);
+            }
+        }
+        StatusItem::Brightness => app.open_overlay(platform, OverlayKind::RightSidebar),
         StatusItem::Battery => {
             app.open_overlay(platform, OverlayKind::Settings);
             crate::forms::settings::select_tab(app, crate::forms::settings::TAB_POWER);
@@ -734,6 +770,23 @@ pub fn pointer_axis(
                         app,
                         system::SysRequest::AudioAdjustVolume(if lines > 0 { -5 } else { 5 }),
                     );
+                }
+                HitTarget::Status(StatusItem::Brightness) => {
+                    app.system
+                        .send(system::SysRequest::BrightnessAdjust(if lines > 0 {
+                            -5
+                        } else {
+                            5
+                        }));
+                }
+                HitTarget::Workspace(_) => {
+                    if let Some(h) = &app.hypr {
+                        let _ = h.dispatch(if lines > 0 {
+                            "hl.dsp.focus({ workspace = \"e+1\" })"
+                        } else {
+                            "hl.dsp.focus({ workspace = \"e-1\" })"
+                        });
+                    }
                 }
                 _ => return,
             }

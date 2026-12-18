@@ -1,0 +1,53 @@
+# eDEX-DE look preset: Modern — rounded, frosted and soft; written from scratch for eDEX-DE.
+name = "Modern"
+description = "Rounded frosted panels, a sans UI font, a floating pill bar, an autohide dock and soft spring animations."
+
+[palette]
+theme = "nord"
+accent_from_wallpaper = true
+
+[typography]
+ui_font = "Inter"
+heading_font = "Inter"
+mono_font = "JetBrainsMono Nerd Font"
+ui_size = 14.0
+
+[surfaces]
+panel_opacity = 0.78
+blur = true
+blur_passes = 3
+blur_size = 8
+radius = 16.0
+border_width = 0.0
+glow = 0.0
+scanlines = 0.0
+shadows = true
+
+[layout]
+mode = "desktop"
+overview = "grid"
+
+[layout.bar]
+style = "pill"
+left = ["launcher", "workspaces"]
+center = ["clock", "media"]
+right = ["tray", "network", "volume", "battery", "aetheris"]
+
+[layout.dock]
+mode = "bottom"
+autohide = true
+
+[animations]
+curve = "spring"
+speed = 1.0
+
+[hyprland]
+gaps_in = 6
+gaps_out = 12
+border_size = 1
+rounding = 16
+blur = true
+blur_size = 8
+blur_passes = 3
+shadow = true
+dim_inactive = 0.08

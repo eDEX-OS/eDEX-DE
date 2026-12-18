@@ -1,0 +1,22 @@
+[package]
+name = "aetheris-client"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "eDEX-DE client for the Aetheris app protocol (pairing, threads, event stream, device channel)"
+
+[dependencies]
+# Blocking HTTP with rustls and webpki roots; per-read timeouts keep SSE streams alive on pings.
+# Crypto is ureq's default rustls provider, aws-lc-rs (rustls deprecates its ring provider: no
+# post-quantum key exchange). No gzip, cookies or JSON helpers.
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+zbus = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

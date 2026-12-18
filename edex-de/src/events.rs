@@ -12,6 +12,16 @@ pub enum AppEvent {
     HyprReadable,
     IpcReadable,
     Tick(Tick),
+    /// Background launcher results (clipboard history, file search) changed.
+    LauncherUpdated,
+    /// Media players or tray items changed (desktop-bus).
+    Bus(desktop_bus::BusEvent),
+    /// An icon finished loading (key, image; `None` when not found).
+    Icon(String, Option<std::sync::Arc<ui::scene::ImageData>>),
+    /// Aetheris client threads.
+    Ae(crate::aetheris::AeEvent),
+    /// The wallpaper finished loading.
+    Wallpaper(Option<std::sync::Arc<ui::scene::ImageData>>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -158,6 +158,20 @@ pub fn logind(action: LogindAction) -> Result<()> {
     Ok(())
 }
 
+/// Take a logind inhibitor lock of kind `what` (`idle`, `sleep`, `handle-lid-switch`, …) in
+/// `block` mode; it is released when the returned descriptor is closed.
+pub fn inhibit(what: &str, why: &str) -> Result<std::os::fd::OwnedFd> {
+    let conn = Connection::system().context("system bus")?;
+    let manager = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+    )?;
+    let fd: zbus::zvariant::OwnedFd = manager.call("Inhibit", &(what, "eDEX-DE", why, "block"))?;
+    Ok(fd.into())
+}
+
 /// Hold a logind `handle-lid-switch` inhibitor for this session: logind stops acting on the lid
 /// while the returned descriptor is open, and the shell runs the configured action itself
 /// (Hyprland's lid switch bind). Closing the descriptor (or the shell exiting) hands the lid

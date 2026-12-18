@@ -1,0 +1,44 @@
+# eDEX-DE look preset: Minimal / Battery — flat, opaque and still; tuned for the iGPU on battery.
+name = "Minimal"
+description = "Flat and opaque: no blur, no animations, no scanlines and a small bar; everything else on demand."
+
+[palette]
+theme = "tron"
+
+[typography]
+ui_size = 13.0
+
+[surfaces]
+panel_opacity = 1.0
+blur = false
+radius = 2.0
+border_width = 1.0
+glow = 0.0
+scanlines = 0.0
+shadows = false
+
+[layout]
+mode = "desktop"
+left_sidebar = ["sysmon", "files"]
+right_sidebar = ["quick-toggles", "notifications"]
+
+[layout.bar]
+height = 24.0
+style = "flat"
+left = ["workspaces", "window"]
+center = []
+right = ["clock", "network", "volume", "battery"]
+
+[layout.dock]
+mode = "off"
+
+[animations]
+enabled = false
+
+[hyprland]
+gaps_in = 2
+gaps_out = 4
+border_size = 1
+rounding = 0
+blur = false
+shadow = false

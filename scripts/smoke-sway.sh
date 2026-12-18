@@ -6,7 +6,7 @@ set -euo pipefail
 
 BIN=${1:-target/debug/edex-de}
 OUT=${2:-target/smoke}
-SECS=${SMOKE_SECS:-18}
+SECS=${SMOKE_SECS:-32}
 mkdir -p "$OUT"
 export XDG_RUNTIME_DIR=$(mktemp -d /tmp/edex-smoke.XXXXXX)
 chmod 700 "$XDG_RUNTIME_DIR"
@@ -42,6 +42,11 @@ done
 [ -n "${WD:-}" ] || { echo "sway did not start"; cat "$OUT/sway.log"; exit 1; }
 export WAYLAND_DISPLAY=$WD
 export SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.* | head -1)
+
+# Start on the Classic preset (panels around the terminal slot); the desktop presets are
+# checked after switching live below.
+mkdir -p "$XDG_CONFIG_HOME/edex-de"
+printf '[appearance]\npreset = "classic"\n' > "$XDG_CONFIG_HOME/edex-de/config.toml"
 
 "$BIN" run --no-hypr --smoke-test "$SECS" > "$OUT/report.json" 2> "$OUT/edex-de.log" &
 EDEX_PID=$!
@@ -118,6 +123,39 @@ step "theme switch"
 step "scene dump"
 "$BIN" ipc screenshot-scene > "$OUT/scene.json" || fail=1
 python3 -c "import json,sys; d=json.load(open('$OUT/scene.json'))['data']; assert d['rects']>50 and any('TERMINAL' in t.upper() or 'EDEX' in t.upper() for t in d['texts']), d['texts'][:20]; print('scene ok:', d['rects'], 'rects', len(d['texts']), 'texts')" || fail=1
+
+step "live preset switch: hybrid (desktop mode)"
+"$BIN" ipc preset hybrid | grep -q '"ok":true' || fail=1
+sleep 1.5
+swaymsg -t get_tree > "$OUT/tree-hybrid.json"
+python3 - "$OUT/tree-hybrid.json" <<'PY' || fail=1
+import json, sys
+t = json.load(open(sys.argv[1]))
+def walk(n):
+    if n.get("app_id") == "foot":
+        yield n
+    for c in n.get("nodes", []) + n.get("floating_nodes", []):
+        yield from walk(c)
+r = list(walk(t))[0]["rect"]
+print("foot rect (hybrid):", r)
+# Only the bar is reserved: the app gets (nearly) the full width, below the bar.
+assert r["y"] >= 20 and r["width"] >= 1200, "desktop mode should give apps the full width under the bar"
+PY
+grim "$OUT/05-hybrid.png" || true
+for ov in sidebar-left sidebar-right terminal cheatsheet overview; do
+  step "overlay: $ov"
+  "$BIN" ipc show "$ov" | grep -q '"ok":true' || fail=1
+  sleep 0.7
+  "$BIN" ipc state | grep -q '"overlay":"' || { echo "overlay $ov not open"; fail=1; }
+  grim "$OUT/06-$ov.png" || true
+  "$BIN" ipc hide "$ov" >/dev/null || fail=1
+done
+for p in modern minimal classic; do
+  step "live preset switch: $p"
+  "$BIN" ipc preset $p | grep -q '"ok":true' || fail=1
+  sleep 0.8
+  grim "$OUT/07-$p.png" || true
+done
 
 wait $EDEX_PID && rc=0 || rc=$?
 echo "edex-de exit code: $rc"

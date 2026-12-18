@@ -12,6 +12,15 @@ hl.bind(mod .. " + space", ipc("toggle launcher"))
 hl.bind(mod .. " + comma", ipc("toggle settings"))
 hl.bind(mod .. " + P", ipc("toggle privacy"))
 hl.bind(mod .. " + N", ipc("toggle notifications"))
+-- Desktop mode (Hybrid/Modern/Minimal presets): sidebars, drop-down terminal, cheatsheet.
+hl.bind(mod .. " + A", ipc("toggle sidebar-left"))
+hl.bind(mod .. " + grave", ipc("toggle terminal"))
+hl.bind(mod .. " + slash", ipc("toggle cheatsheet"))
+hl.bind(mod .. " + CTRL + P", ipc("action next-preset"))
+hl.bind(mod .. " + SHIFT + V", ipc("action clipboard"))
+hl.bind(mod .. " + SHIFT + D", ipc("action aetheris-dictate"))
+hl.bind(mod .. " + period", ipc("action emoji"))
+hl.bind(mod .. " + SHIFT + R", ipc("action record"))
 hl.bind(mod .. " + Escape", ipc("toggle power"))
 hl.bind(mod .. " + Return", ipc("focus terminal"))
 hl.bind(mod .. " + F1", ipc("focus filesystem"))
@@ -41,7 +50,8 @@ hl.bind(mod .. " + C", hl.dsp.window.center())
 hl.bind(mod .. " + T", hl.dsp.window.pseudo())
 hl.bind(mod .. " + J", hl.dsp.layout("togglesplit"))
 hl.bind(mod .. " + G", hl.dsp.group.toggle())
-hl.bind(mod .. " + Tab", hl.dsp.window.cycle_next())
+hl.bind(mod .. " + Tab", ipc("toggle overview"))
+hl.bind(mod .. " + ALT + Tab", hl.dsp.window.cycle_next())
 hl.bind(mod .. " + SHIFT + Tab", hl.dsp.window.cycle_next({ prev = true }))
 
 for key, dir in pairs({ H = "left", L = "right", K = "up", J = "down" }) do
@@ -83,7 +93,7 @@ hl.bind(mod .. " + SHIFT + L", hl.dsp.exec_cmd("pidof hyprlock || hyprlock --con
 -- Lid: logind suspends by default. For other lid actions (Settings → Power) the shell holds a
 -- logind lid inhibitor and acts on this event itself.
 hl.bind("switch:on:Lid Switch", ipc("action lid-close"), { locked = true })
-hl.bind(mod .. " + SHIFT + R", hl.dsp.exec_cmd("hyprctl reload && edex-de ipc reload"))
+hl.bind(mod .. " + CTRL + R", hl.dsp.exec_cmd("hyprctl reload && edex-de ipc reload"))
 
 -- Screenshots (grim + slurp → clipboard and ~/Pictures/Screenshots)
 local shot_dir = os.getenv("HOME") .. "/Pictures/Screenshots"

@@ -1,0 +1,17 @@
+[package]
+name = "desktop-bus"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "eDEX-DE session-bus clients: MPRIS media players and the StatusNotifierItem tray"
+
+[dependencies]
+zbus = { workspace = true }
+async-io = { workspace = true }
+async-channel = { workspace = true }
+futures-util = { workspace = true }
+serde = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
