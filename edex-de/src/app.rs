@@ -1074,6 +1074,12 @@ impl App {
             publish_greeter_theme(&self.state.theme.name);
         }
         if c.appearance.theme_apps && self.opts.smoke.is_none() {
+            let ty = &self.desktop.preset.typography;
+            crate::brave::sync(crate::brave::ThemeInfo::from_theme(
+                &self.state.theme,
+                &ty.ui_font,
+                &ty.mono_font,
+            ));
             let font = if c.appearance.font.is_empty() {
                 "JetBrainsMono Nerd Font".to_string()
             } else {

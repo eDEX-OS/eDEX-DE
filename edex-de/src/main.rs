@@ -4,6 +4,7 @@
 mod aetheris;
 mod aetheris_ui;
 mod app;
+mod brave;
 mod desktop;
 mod events;
 mod forms;
@@ -89,11 +90,84 @@ enum Cmd {
         #[arg(long)]
         panel_menu: Option<String>,
     },
+    /// Native messaging host for the "eDEX for Brave" extension (Brave starts it; it speaks
+    /// the length-prefixed JSON protocol on stdin/stdout and serves the live eDEX theme).
+    BraveHost {
+        /// Ignored: the caller's origin, as Chromium passes it.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        args: Vec<String>,
+    },
+    /// Make Brave follow the eDEX theme for this user: pack and install the eDEX Theme and
+    /// "eDEX for Brave" new tab extensions and the native host (idempotent; restart Brave).
+    BraveSetup {
+        /// Brave user data directory (repeatable); default: every ~/.config/BraveSoftware/Brave-*.
+        #[arg(long = "user-data-dir")]
+        dirs: Vec<PathBuf>,
+        /// The unpacked new tab extension (default: /usr/share/edex-de/brave/extension).
+        #[arg(long)]
+        extension_dir: Option<PathBuf>,
+        /// Remove the extensions and the host again.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Root side of the optional Brave theme-colour policy (run by edex-brave-policy.service):
+    /// copy a validated #rrggbb from the accent file into Brave's managed policy.
+    BravePolicy {
+        #[arg(long, default_value = brave::policy::ACCENT_FILE)]
+        accent_file: PathBuf,
+        #[arg(long, default_value = brave::policy::POLICY_DIR)]
+        policy_dir: PathBuf,
+    },
 }
 
 fn main() {
+    // Brave starts native hosts as `<path> chrome-extension://<id>/`.
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|a| a.starts_with("chrome-extension://"))
+    {
+        std::process::exit(brave::host_main());
+    }
     let cli = Cli::parse();
     let code = match cli.cmd {
+        Some(Cmd::BraveHost { .. }) => brave::host_main(),
+        Some(Cmd::BraveSetup {
+            dirs,
+            extension_dir,
+            remove,
+        }) => {
+            let info = brave::current_info();
+            let opts = brave::SetupOptions {
+                dirs,
+                extension_dir: extension_dir.unwrap_or_else(brave::extension_source),
+                remove,
+            };
+            match brave::setup(&opts, &info) {
+                Ok(report) => {
+                    for line in report {
+                        println!("{line}");
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("edex-de brave-setup: {e:#}");
+                    1
+                }
+            }
+        }
+        Some(Cmd::BravePolicy {
+            accent_file,
+            policy_dir,
+        }) => match brave::policy::apply(&accent_file, &policy_dir) {
+            Ok(msg) => {
+                println!("{msg}");
+                0
+            }
+            Err(e) => {
+                eprintln!("edex-de brave-policy: {e:#}");
+                1
+            }
+        },
         Some(Cmd::Ipc { args }) => ipc_cli(&args),
         Some(Cmd::ExportHypr { dir }) => {
             let mut config = settings::load(&cli.config.unwrap_or_else(settings::config_path));

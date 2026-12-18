@@ -1,5 +1,26 @@
 # Changelog
 
+## 4.1.0 — 2026-12-18
+
+* **Brave follows the eDEX theme.** `edex-de brave-setup` (once, as your user; idempotent,
+  `--remove` undoes it) installs two extensions into every Brave profile under
+  `~/.config/BraveSoftware/` (Brave, Brave Origin, Beta, Nightly):
+  * **eDEX Theme**, a Chromium theme generated from the active eDEX theme: near-black frame,
+    panel-coloured toolbar, the accent on toolbar icons and links. eDEX repacks it whenever the
+    theme or accent changes; Chromium has no runtime theme API, so Brave picks it up at its next
+    start.
+  * **eDEX for Brave**, an eDEX-style new tab page (clock and date, search box using the default
+    search engine, most-visited shortcuts, eDEX fonts) whose colours change live through the
+    native messaging host `edex-de brave-host`.
+
+  Both are signed CRX3 files packed by eDEX with per-user keys and installed through Brave's
+  `External Extensions` directory, so no Web Store, developer mode or command-line flags are
+  needed. The shell keeps the host manifests and the theme current.
+* Optional: `edex-brave-policy.path` (root, off by default) copies the accent into Brave's
+  `BrowserThemeColor` policy, which changes the toolbar colour live. Users can only write a
+  validated `#rrggbb` (or `off`) to `/var/lib/edex-de/brave-accent`; nothing else reaches
+  `/etc/brave/policies`. It overrides the eDEX Theme and makes Brave say it is managed.
+
 ## 4.0.3 — 2026-12-18
 
 * **Upgrades can no longer leave the session without keys.** Hyprland reloaded its config by

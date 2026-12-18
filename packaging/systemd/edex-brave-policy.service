@@ -1,0 +1,34 @@
+[Unit]
+Description=Copy the eDEX accent colour into Brave's BrowserThemeColor policy
+Documentation=https://github.com/eDEX-OS/eDEX-DE#brave
+ConditionPathExists=/var/lib/edex-de/brave-accent
+
+[Service]
+Type=oneshot
+# Only ever writes {"BrowserThemeColor": "#rrggbb"} to /etc/brave/policies/managed/edex-de.json
+# (or removes it when the accent file says "off"); anything that is not #rrggbb is refused.
+ExecStartPre=+/usr/bin/mkdir -p /etc/brave/policies/managed
+ExecStart=/usr/bin/edex-de brave-policy
+UMask=0022
+ProtectSystem=strict
+ReadWritePaths=/etc/brave/policies/managed
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

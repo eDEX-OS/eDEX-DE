@@ -1,0 +1,166 @@
+/* eDEX new tab page. The variables are replaced at runtime with the live eDEX theme. */
+:root {
+  --bg: #070907;
+  --panel: #0d100d;
+  --accent: #00d4ff;
+  --text: #e3e8e6;
+  --text2: #9aa4a0;
+  --error: #ff5c5c;
+  --ui: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace;
+  --mono: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace;
+  --line: color-mix(in srgb, var(--accent) 55%, transparent);
+  --faint: color-mix(in srgb, var(--accent) 10%, transparent);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--ui);
+  overflow: hidden;
+}
+
+/* Faint hex-ish grid, like the eDEX wallpaper. */
+.grid {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(var(--faint) 1px, transparent 1px),
+    linear-gradient(90deg, var(--faint) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse at center, #000 20%, transparent 75%);
+}
+
+.top, .bottom {
+  position: fixed;
+  left: 24px;
+  right: 24px;
+  display: flex;
+  justify-content: space-between;
+  font: 12px var(--mono);
+  letter-spacing: 0.18em;
+  color: var(--text2);
+  text-transform: uppercase;
+}
+.top { top: 18px; }
+.bottom { bottom: 16px; letter-spacing: 0.1em; text-transform: none; }
+
+.brand { color: var(--accent); }
+.sep { color: var(--text2); margin: 0 0.4em; }
+
+.status { display: inline-flex; align-items: center; gap: 8px; }
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text2);
+}
+.status.live .dot { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+
+main {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+}
+
+.panel {
+  position: relative;
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  border: 1px solid var(--line);
+}
+/* Corner brackets. */
+.panel::before, .panel::after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-color: var(--accent);
+  border-style: solid;
+  pointer-events: none;
+}
+.panel::before { top: -3px; left: -3px; border-width: 2px 0 0 2px; }
+.panel::after { bottom: -3px; right: -3px; border-width: 0 2px 2px 0; }
+
+.label {
+  font: 11px var(--mono);
+  letter-spacing: 0.25em;
+  color: var(--text2);
+}
+
+.clock {
+  width: min(640px, 90vw);
+  padding: 18px 28px 22px;
+  text-align: center;
+}
+.time {
+  font: 300 clamp(56px, 9vw, 104px)/1.05 var(--mono);
+  color: var(--text);
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
+.time .sec { color: var(--accent); font-size: 0.42em; margin-left: 0.2em; }
+.date {
+  font: 14px var(--mono);
+  letter-spacing: 0.3em;
+  color: var(--accent);
+  text-transform: uppercase;
+}
+
+.search {
+  width: min(640px, 90vw);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 18px;
+  height: 52px;
+}
+.search:focus-within { border-color: var(--accent); box-shadow: 0 0 18px var(--faint); }
+.prompt { color: var(--accent); font: 18px var(--mono); }
+#q {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  color: var(--text);
+  font: 17px var(--mono);
+  caret-color: var(--accent);
+}
+#q::placeholder { color: var(--text2); opacity: 0.7; }
+
+.sites { width: min(640px, 90vw); }
+.sites .label { margin-bottom: 10px; }
+nav {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+nav a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  background: color-mix(in srgb, var(--panel) 85%, transparent);
+  color: var(--text);
+  text-decoration: none;
+  font: 13px var(--ui);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+nav a:hover, nav a:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+  outline: none;
+}
+nav img { width: 16px; height: 16px; flex: none; }
+nav span { overflow: hidden; text-overflow: ellipsis; }
