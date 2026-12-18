@@ -167,6 +167,23 @@ impl LayerSpec {
         }
     }
 
+    /// A transparent 2 px strip at the top edge over fullscreen windows: touching it reveals
+    /// the bars (edge reveal, like an auto-hiding panel).
+    pub fn reveal_zone(output: OutputId, width: u32) -> Self {
+        Self {
+            role: SurfaceRole::Strip,
+            output: Some(output),
+            layer: Layer::Overlay,
+            anchor: Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+            size: (width.max(1), 2),
+            exclusive_zone: -1,
+            keyboard: KeyboardInteractivity::None,
+            namespace: "edex-de:reveal".into(),
+            accepts_input: true,
+            margin: (0, 0, 0, 0),
+        }
+    }
+
     /// Dock centred on the bottom edge; `exclusive` > 0 reserves its height.
     pub fn dock(output: OutputId, width: u32, height: u32, exclusive: i32) -> Self {
         Self {
@@ -718,6 +735,11 @@ impl<E: 'static> Platform<E> {
     /// Back to on-demand focus: the surface keeps focus until the user clicks elsewhere.
     pub fn release_keyboard_grab(&mut self, id: SurfaceId) {
         self.set_keyboard_interactivity(id, KeyboardInteractivity::OnDemand);
+    }
+
+    /// Raise a surface above fullscreen windows (`true`, Overlay layer) or back to Top.
+    pub fn set_above_fullscreen(&mut self, id: SurfaceId, above: bool) {
+        self.set_layer(id, if above { Layer::Overlay } else { Layer::Top });
     }
 
     pub fn set_layer(&mut self, id: SurfaceId, layer_kind: Layer) {

@@ -2,7 +2,7 @@
 
 use crate::{events::HyprEvent, socket::HyprSocket};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MonitorInfo {
     pub id: i32,
     pub name: String,
@@ -345,6 +345,14 @@ impl HyprState {
             .any(|c| Some(c.workspace_id) == ws && c.fullscreen == 1)
     }
 
+    /// A window on this monitor's visible workspace is truly fullscreen (it covers the bars).
+    pub fn fullscreen_on(&self, monitor: &str) -> bool {
+        let ws = self.active_workspace_of(Some(monitor));
+        self.clients
+            .iter()
+            .any(|c| Some(c.workspace_id) == ws && c.fullscreen == 2)
+    }
+
     /// Tiled windows cover the terminal on this monitor's visible workspace.
     pub fn tiled_on(&self, monitor: &str) -> bool {
         let ws = self.active_workspace_of(Some(monitor));
@@ -493,5 +501,20 @@ mod tests {
         assert_eq!(st.clients[0].title, "new");
         // An unknown focused window asks for a resync.
         assert!(st.apply(&HyprEvent::ActiveWindowAddress("ff".into())));
+    }
+
+    #[test]
+    fn fullscreen_vs_maximized() {
+        let mut st = HyprState::default();
+        st.monitors.push(MonitorInfo {
+            name: "eDP-1".into(),
+            active_workspace: 1,
+            ..Default::default()
+        });
+        st.clients.push(client("0x1", 1, "mpv", 1));
+        assert!(st.maximized_on("eDP-1"));
+        assert!(!st.fullscreen_on("eDP-1"));
+        st.clients[0].fullscreen = 2;
+        assert!(st.fullscreen_on("eDP-1"));
     }
 }

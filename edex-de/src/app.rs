@@ -99,6 +99,11 @@ pub struct App {
     /// left (fading out).
     pub hover: Option<(SurfaceId, ui::geometry::Rect, Instant)>,
     pub hover_out: Option<(SurfaceId, ui::geometry::Rect, Instant)>,
+    /// Edge reveal over a fullscreen window: the 2 px top hot zone, whether the bars are
+    /// currently raised above the window, and when to lower them again.
+    pub reveal_zone: Option<SurfaceId>,
+    pub revealed: bool,
+    pub reveal_hide_at: Option<Instant>,
     /// End of a timed do-not-disturb.
     pub dnd_until: Option<chrono::DateTime<chrono::Local>>,
     /// Last quick-notes keystroke (autosave waits for a pause).
@@ -308,6 +313,9 @@ impl App {
             hover_out: None,
             notes_edited: None,
             dnd_until: None,
+            reveal_zone: None,
+            revealed: false,
+            reveal_hide_at: None,
             opts,
             config,
             watcher,
@@ -705,6 +713,103 @@ impl App {
                 let want = (show_handles && rect.w > 0.0 && rect.h > 0.0).then_some(rect);
                 sync_one(platform, &mut self.dirty, shell.output, slot, want);
             }
+        }
+    }
+
+    /// Create or drop the top-edge hot zone as a fullscreen window comes and goes on the
+    /// primary output (fullscreen video and games stay uncovered until the pointer touches
+    /// the top edge).
+    pub fn sync_reveal(&mut self, platform: &mut Platform<AppEvent>) {
+        let Some(primary) = self.primary() else {
+            return;
+        };
+        let (output, name, width) = (primary.output, primary.name.clone(), primary.size.0);
+        let want = self.hypr_state.fullscreen_on(&name);
+        match (want, self.reveal_zone) {
+            (true, None) => {
+                match platform.create_layer_surface(LayerSpec::reveal_zone(output, width)) {
+                    Ok(id) => {
+                        self.reveal_zone = Some(id);
+                        self.dirty.insert(id);
+                    }
+                    Err(e) => warn!("cannot create the reveal zone: {e:#}"),
+                }
+            }
+            (false, Some(id)) => {
+                platform.destroy_surface(id);
+                self.dirty.remove(&id);
+                self.hits.remove(&id);
+                self.reveal_zone = None;
+                self.set_revealed(platform, false);
+            }
+            _ => {}
+        }
+    }
+
+    /// Raise the bars (classic status + top bar and tab strip, or the desktop bar) above a
+    /// fullscreen window, or put them back.
+    pub fn set_revealed(&mut self, platform: &mut Platform<AppEvent>, on: bool) {
+        if self.revealed == on {
+            return;
+        }
+        self.revealed = on;
+        self.reveal_hide_at = None;
+        if let Some(shell) = self.outputs.first() {
+            for (id, _) in shell.chrome.iter().chain(shell.strip.iter()) {
+                platform.set_above_fullscreen(*id, on);
+                self.dirty.insert(*id);
+            }
+        }
+    }
+
+    /// Pointer bookkeeping for the edge reveal.
+    pub fn reveal_pointer(
+        &mut self,
+        platform: &mut Platform<AppEvent>,
+        surface: SurfaceId,
+        inside: bool,
+    ) {
+        if inside && self.reveal_zone == Some(surface) {
+            self.set_revealed(platform, true);
+            return;
+        }
+        if !self.revealed {
+            return;
+        }
+        let bar = self.outputs.first().is_some_and(|o| {
+            o.chrome.is_some_and(|(s, _)| s == surface)
+                || o.strip.is_some_and(|(s, _)| s == surface)
+        });
+        if bar {
+            self.reveal_hide_at = if inside {
+                None
+            } else {
+                Some(Instant::now() + std::time::Duration::from_millis(700))
+            };
+        }
+    }
+
+    /// Lower revealed bars once the pointer has been away for a moment (not while a popover or
+    /// other overlay opened from them is up).
+    pub fn reveal_tick(&mut self, platform: &mut Platform<AppEvent>) {
+        // An overlay opened from the bars just closed with the pointer elsewhere: start the
+        // hide countdown.
+        if self.revealed && self.state.overlay.is_none() && self.reveal_hide_at.is_none() {
+            let on_bar = self.outputs.first().is_some_and(|o| {
+                o.chrome
+                    .iter()
+                    .chain(o.strip.iter())
+                    .any(|(s, _)| self.pointer.contains_key(s))
+            });
+            if !on_bar {
+                self.reveal_hide_at = Some(Instant::now() + std::time::Duration::from_millis(700));
+            }
+        }
+        if self.revealed
+            && self.state.overlay.is_none()
+            && self.reveal_hide_at.is_some_and(|t| Instant::now() >= t)
+        {
+            self.set_revealed(platform, false);
         }
     }
 
@@ -1118,6 +1223,10 @@ impl App {
             }
             SurfaceRole::Toast => render_toasts(&self.state, wf, hf),
             SurfaceRole::Dock => Some(ui::shell::render_dock(&self.state, wf, hf)),
+            SurfaceRole::Strip if self.reveal_zone == Some(id) => Some(ui::shell::Rendered {
+                scene: ui::Scene::new(wf, hf, [0.0, 0.0, 0.0, 0.0]),
+                hits: ui::hit::HitMap::default(),
+            }),
             SurfaceRole::Strip if self.chrome_rect(id).is_some() => {
                 let layout = self
                     .outputs
@@ -1601,6 +1710,7 @@ impl App {
                 crate::aetheris::retry_tick(self);
                 crate::notes::autosave(self, false);
                 crate::overlays::dnd_tick(self, platform);
+                self.sync_reveal(platform);
                 if self.watcher.as_ref().is_some_and(|w| w.changed()) {
                     self.reload_config(platform);
                 }
@@ -1634,6 +1744,7 @@ impl App {
                 // Safety net for transitions: frame callbacks drive them, this makes sure a
                 // missed callback never leaves something half-faded.
                 self.finish_overlay_close(platform);
+                self.reveal_tick(platform);
                 // Eased form scrolling also advances here if frame callbacks stall.
                 if crate::forms::step_scroll(self) {
                     self.mark_overlay_dirty();
@@ -1813,6 +1924,7 @@ impl App {
                 self.mark_canvas_dirty();
             }
             PlatformEvent::PointerEnter { surface, x, y } => {
+                self.reveal_pointer(platform, surface, true);
                 if platform.surface_role(surface) == Some(SurfaceRole::Dock) {
                     crate::desktop::dock_hover(self, platform, true);
                 }
@@ -1820,6 +1932,7 @@ impl App {
                 crate::input::pointer_motion(self, platform, surface, x, y);
             }
             PlatformEvent::PointerLeave { surface } => {
+                self.reveal_pointer(platform, surface, false);
                 if platform.surface_role(surface) == Some(SurfaceRole::Dock) {
                     crate::desktop::dock_hover(self, platform, false);
                 }

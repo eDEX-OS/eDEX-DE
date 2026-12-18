@@ -18,6 +18,12 @@
   were drawn on the background canvas. They now sit on their own Top-layer surfaces: workspace
   buttons, popovers and dragging the file/system panel edges work with apps open. The handles
   moved fully inside the panels' edges (they straddled the boundary, half under the window).
+* **Bars over fullscreen apps: edge reveal.** A truly fullscreen window (games, video, F11)
+  covers everything and stays uncovered, like on other desktops; touching the top edge of the
+  screen with the pointer slides the bars over it (classic status + top bar and tab strip, or the
+  desktop bar), and they hide again 0.7 s after the pointer leaves them (not while a popover or
+  menu opened from them is up). Maximized apps (side panels hidden) keep the bars visible and
+  clickable all the time.
 * **Every status icon opens its popover** in the classic and desktop bars (the laptop was
   still on 4.2.0, before the popovers). The Wi-Fi popover is trimmed to the Wi-Fi switch, the
   network list with connect/disconnect and the password field; saved connections stay on the
