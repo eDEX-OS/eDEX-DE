@@ -23,6 +23,14 @@ pub enum StatusItem {
     Notifications,
     Bluetooth,
     Brightness,
+    /// The CPU/RAM/GPU readout: the system popover.
+    System,
+    /// The now-playing readout: the media popover.
+    Media,
+    /// Screenshot and recording tools.
+    Capture,
+    /// Clipboard history.
+    Clipboard,
 }
 
 /// Desktop-mode bar segments that open something.

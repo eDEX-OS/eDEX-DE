@@ -15,6 +15,8 @@ use crate::{
 pub const HIT_MORE: u32 = 0xffff_ff00;
 /// Popover width in logical pixels.
 pub const WIDTH: f32 = 440.0;
+/// Hit id of action row `i` in list popovers (capture, clipboard).
+pub const HIT_ROW: u32 = 0xfffe_0000;
 
 /// Where the popover panel goes on `screen` (shared with input handling for scroll limits).
 pub fn panel_rect(screen: Rect, state: &ShellState, content_h: f32) -> Rect {
@@ -51,15 +53,21 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     let forms = match p.source {
         PopoverSource::Settings => Some(&state.settings),
         PopoverSource::Privacy => Some(&state.privacy),
-        PopoverSource::Calendar => None,
+        _ => None,
     };
-    let content_h = match forms {
-        Some(f) => {
+    let row_h = (line * 1.5).round();
+    let content_h = match (forms, p.source) {
+        (Some(f), _) => {
             let w = WIDTH - 24.0;
             let label_w = (w * 0.42).round();
             form_height(f, line, w - label_w - 16.0, ctx.metrics.cell_w)
         }
-        None => line * 8.4,
+        (None, PopoverSource::System) => line * 44.0,
+        (None, PopoverSource::Media) => line * 4.2,
+        (None, PopoverSource::Capture | PopoverSource::Clipboard) => {
+            row_h * p.rows.len().max(1) as f32 + 4.0
+        }
+        (None, _) => line * 8.4,
     };
     let panel = panel_rect(screen, state, content_h);
     ctx.scene
@@ -88,9 +96,36 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
                 4.0
             },
     );
-    match forms {
-        Some(f) => draw_form(ctx, body, f),
-        None => {
+    match (forms, p.source) {
+        (Some(f), _) => draw_form(ctx, body, f),
+        (None, PopoverSource::System) => crate::panels::sysinfo::draw_body(ctx, body, state, false),
+        (None, PopoverSource::Media) => {
+            if state.media.is_some() {
+                crate::overlays::sidebar::media(ctx, body, state);
+            } else {
+                ctx.label_small(body, "nothing is playing", t.text_dim);
+            }
+        }
+        (None, PopoverSource::Capture | PopoverSource::Clipboard) => {
+            if p.rows.is_empty() {
+                ctx.label_small(body, "nothing here yet", t.text_dim);
+            }
+            for (i, row) in p.rows.iter().enumerate() {
+                let r = Rect::new(body.x, body.y + i as f32 * row_h, body.w, row_h - 2.0);
+                if r.bottom() > body.bottom() {
+                    break;
+                }
+                ctx.scene.fill_rounded(r, with_alpha(t.border, 0.06), 3.0);
+                let label = ctx.fit_text(row, r.w - 16.0, ctx.font());
+                ctx.label(
+                    Rect::new(r.x + 8.0, r.y + (r.h - line) / 2.0, r.w - 16.0, line),
+                    &label,
+                    t.text_primary,
+                );
+                ctx.hits.push(r, HitTarget::OverlayItem(HIT_ROW + i as u32));
+            }
+        }
+        (None, _) => {
             let h = body.h.min(line * 8.4);
             crate::overlays::sidebar::calendar(ctx, Rect::new(body.x, body.y, body.w, h), state);
         }

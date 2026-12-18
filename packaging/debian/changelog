@@ -1,3 +1,10 @@
+edex-de (4.6.0-1) unstable; urgency=medium
+
+  * Capture, clipboard, system and now-playing drop-downs; desktop bar
+    tray overflow.
+
+ -- eDEX-OS <edex-de@github.com>  Sat, 19 Dec 2026 02:00:00 +0000
+
 edex-de (4.5.0-1) unstable; urgency=medium
 
   * Smooth, bounded scrolling in Settings, Privacy and popovers.

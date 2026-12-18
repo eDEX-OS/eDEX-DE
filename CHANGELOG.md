@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.6.0 — 2026-12-19
+
+More drop-downs from the classic status bar:
+
+* **SHOT** → capture: region to the clipboard, region / active window / whole screen to
+  `~/Pictures/Screenshots` (also copied to the clipboard, with a notification), start/stop a
+  screen recording, open the screenshots folder.
+* **CLIP** → the last 12 clipboard entries (text and images); click one to put it back on the
+  clipboard, or "Search all" to open the launcher in clipboard mode.
+* **The CPU/RAM/GPU readout** → the full System panel (host, per-core CPU, memory, GPUs,
+  temperatures, network, storage, processes) as a drop-down.
+* **Now playing** in the status bar (▶ title — artist, next to the readout) → album art,
+  progress and previous / play-pause / next; middle-click toggles play/pause.
+* The desktop bar shows at most 8 tray icons; the rest and idle items go behind a "+N" chip.
+
 ## 4.5.0 — 2026-12-19
 
 * **Smooth scrolling** in Settings, Privacy and bar popovers: the wheel glides to the new
