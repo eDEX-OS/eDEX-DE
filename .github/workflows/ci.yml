@@ -60,12 +60,15 @@ jobs:
         run: scripts/smoke-sway.sh target/debug/edex-de target/smoke
       - name: Greeter smoke test
         run: scripts/smoke-greeter.sh target/debug/edex-greeter target/smoke
+      - name: Render look preset previews (offscreen, lavapipe)
+        run: scripts/render-presets.sh target/smoke/presets target/debug/edex-de
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: smoke-screenshots
           path: |
             target/smoke/*.png
+            target/smoke/presets/*.png
             target/smoke/*.json
             target/smoke/*.log
 

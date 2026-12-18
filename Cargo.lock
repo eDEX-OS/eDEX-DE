@@ -615,6 +615,7 @@ dependencies = [
  "clap",
  "desktop-bus",
  "hypr",
+ "image",
  "ipc",
  "launcher",
  "notifications",

@@ -31,7 +31,8 @@ sized from the primary output's terminal rect using measured cell metrics.
   pointer, cursor shapes, fractional scale, clipboard via the data device.
 * `renderer` — `GpuContext` (instance/adapter/device, cosmic-text `FontSystem`) and `SurfaceRenderer`
   per surface: instanced SDF rectangles (panels, key caps, circles, hexagons, glow), scanlines, glyphon text
-  with a content-keyed cache.
+  with a content-keyed cache. `OffscreenRenderer` draws the same scenes into a texture and reads the
+  RGBA pixels back (`edex-de render-preview`, `scripts/render-presets.sh`; needs no Wayland display).
 * `ui` — pure data: `Scene`, `HitMap`, `PanelLayout`, theme, widgets, panels and overlays. Snapshot tests
   pin the layout at several resolutions.
 * `terminal` — tabs over `alacritty_terminal::Term`; key encoding, mouse reporting, selection, frame

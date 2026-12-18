@@ -1,6 +1,7 @@
 //! eDEX-DE user interface model and scene builder (no GPU dependency).
 
 pub mod boot;
+pub mod demo;
 pub mod filesystem;
 pub mod form;
 pub mod geometry;

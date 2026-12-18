@@ -26,6 +26,7 @@ ipc = { path = "../ipc" }
 system = { path = "../system" }
 desktop-bus = { path = "../desktop-bus" }
 raster = { path = "../raster" }
+image = { workspace = true }
 calloop = { workspace = true }
 xkbcommon = { workspace = true }
 serde_json = { workspace = true }

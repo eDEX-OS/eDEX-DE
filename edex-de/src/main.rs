@@ -9,6 +9,7 @@ mod icons;
 mod input;
 mod ipc_handler;
 mod overlays;
+mod preview;
 mod status;
 mod toolkits;
 
@@ -54,6 +55,24 @@ enum Cmd {
         #[arg(long)]
         dir: Option<PathBuf>,
     },
+    /// Render a look preset with demo data to a PNG, offscreen (no Wayland needed).
+    RenderPreview {
+        /// Preset id (classic, hybrid, modern, minimal or a user preset).
+        #[arg(long)]
+        preset: String,
+        /// Overlay drawn on top: none|left|right|launcher|terminal|cheatsheet|settings.
+        #[arg(long, default_value = "none", value_parser = preview::parse_overlay)]
+        overlay: ::std::option::Option<ui::state::OverlayKind>,
+        /// Output size in physical pixels.
+        #[arg(long, default_value = "1920x1200", value_parser = preview::parse_size)]
+        size: (u32, u32),
+        /// Output scale (logical size = size / scale).
+        #[arg(long, default_value_t = 1.0)]
+        scale: f32,
+        /// PNG file to write.
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 fn main() {
@@ -83,6 +102,33 @@ fn main() {
                 }
                 Err(e) => {
                     eprintln!("edex-de export-hypr: {e:#}");
+                    1
+                }
+            }
+        }
+        Some(Cmd::RenderPreview {
+            preset,
+            overlay,
+            size,
+            scale,
+            out,
+        }) => {
+            init_logging();
+            let opts = preview::PreviewOptions {
+                preset,
+                overlay,
+                width: size.0,
+                height: size.1,
+                scale,
+                out,
+            };
+            match preview::run(&opts) {
+                Ok(()) => {
+                    println!("{}", opts.out.display());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("edex-de render-preview: {e:#}");
                     1
                 }
             }
