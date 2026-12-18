@@ -475,6 +475,14 @@ pub enum PopoverSource {
     /// The current Privacy page.
     Privacy,
     Calendar,
+    /// Live machine data (the System panel's sections).
+    System,
+    /// Now playing, with album art and controls.
+    Media,
+    /// Screenshot / recording actions.
+    Capture,
+    /// Recent clipboard entries (`PopoverView::rows`).
+    Clipboard,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -486,6 +494,8 @@ pub struct PopoverView {
     pub top: f32,
     /// Label of the link to the full page, if any.
     pub more: Option<String>,
+    /// Action rows for list popovers (capture actions, clipboard entries).
+    pub rows: Vec<String>,
 }
 
 /// Transitions in flight. Everything here is cleared once its animation is done.

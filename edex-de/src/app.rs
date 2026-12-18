@@ -1820,6 +1820,9 @@ impl App {
             AppEvent::IpcReadable => crate::ipc_handler::drain(self, platform),
             AppEvent::Tick(t) => self.handle_tick(platform, t),
             AppEvent::LauncherUpdated => {
+                if self.popover == Some(crate::popover::Pop::Clipboard) {
+                    crate::popover::sync_rows(self);
+                }
                 if self.state.overlay == Some(OverlayKind::Launcher) {
                     crate::overlays::refresh_launcher(self);
                     self.mark_overlay_dirty();

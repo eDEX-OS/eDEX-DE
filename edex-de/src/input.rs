@@ -884,6 +884,16 @@ fn status_click(
             pop(app, platform, Pop::Privacy(pv::TAB_DEVICES))
         }
         StatusItem::Tor => pop(app, platform, Pop::Privacy(pv::TAB_TOR)),
+        StatusItem::System => pop(app, platform, Pop::System),
+        StatusItem::Media => {
+            if btn == button::MIDDLE {
+                crate::desktop::bar_click(app, platform, ui::hit::BarItem::Media, button::LEFT);
+            } else {
+                pop(app, platform, Pop::Media)
+            }
+        }
+        StatusItem::Capture => pop(app, platform, Pop::Capture),
+        StatusItem::Clipboard => pop(app, platform, Pop::Clipboard),
     }
 }
 

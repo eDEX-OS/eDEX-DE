@@ -500,6 +500,17 @@ impl Providers {
         }
     }
 
+    /// Reload the clipboard history now (for the clipboard popover); `notify` fires when done.
+    pub fn refresh_clipboard(&mut self) {
+        self.clipboard_loaded = true;
+        self.clipboard.refresh(self.notify.clone());
+    }
+
+    /// The clipboard history as last loaded.
+    pub fn clipboard(&self) -> ClipState {
+        self.clipboard.snapshot()
+    }
+
     /// The launcher opened: reload the clipboard history lazily and re-run file searches.
     pub fn opened(&mut self) {
         self.clipboard_loaded = false;

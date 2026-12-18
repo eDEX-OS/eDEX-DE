@@ -66,6 +66,16 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
         item: StatusItem::Microphone,
     });
     left.push(Indicator {
+        text: "SHOT".into(),
+        color: t.text_secondary,
+        item: StatusItem::Capture,
+    });
+    left.push(Indicator {
+        text: "CLIP".into(),
+        color: t.text_secondary,
+        item: StatusItem::Clipboard,
+    });
+    left.push(Indicator {
         text: if s.camera_active {
             "CAM ●".into()
         } else {
@@ -220,20 +230,52 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
     }
     let readout = parts.join("  ·  ");
     let free = Rect::new(x + 12.0, rect.y, (rx - x - 24.0).max(0.0), line);
+    // Now playing next to the readout (click: media popover).
+    let media = state.media.as_ref().map(|m| {
+        let mark = if m.playing { "▶" } else { "❚❚" };
+        if m.artist.is_empty() {
+            format!("{mark} {}", m.title)
+        } else {
+            format!("{mark} {} — {}", m.title, m.artist)
+        }
+    });
+    let gap = 24.0;
+    let data_w = ctx.text_w(&readout, size).min(free.w);
+    let media_w = media
+        .as_ref()
+        .map(|m| ctx.text_w(m, size).min((free.w - data_w - gap).max(0.0)))
+        .unwrap_or(0.0);
+    let total = data_w + if media_w > 40.0 { gap + media_w } else { 0.0 };
+    let mut cx = free.x + ((free.w - total) / 2.0).max(0.0);
+    let ty = free.y + (line - ctx.metrics.line) / 2.0;
     let readout = ctx.fit_text(&readout, free.w, size);
     if !readout.is_empty() {
         let hot = si.cpu_temp_c.is_some_and(|c| c >= 85.0);
         ctx.scene.text_aligned(
-            Rect::new(
-                free.x,
-                free.y + (line - ctx.metrics.line) / 2.0,
-                free.w,
-                ctx.metrics.line,
-            ),
+            Rect::new(cx, ty, data_w + 4.0, ctx.metrics.line),
             size,
             if hot { t.warning } else { t.text_dim },
-            Align::Center,
+            Align::Left,
             readout,
+        );
+        ctx.hits.push(
+            Rect::new(cx - 4.0, rect.y, data_w + 8.0, line),
+            HitTarget::Status(StatusItem::System),
+        );
+        cx += data_w + gap;
+    }
+    if let Some(m) = media.filter(|_| media_w > 40.0) {
+        let label = ctx.fit_text(&m, media_w, size);
+        ctx.scene.text_aligned(
+            Rect::new(cx, ty, media_w + 4.0, ctx.metrics.line),
+            size,
+            t.accent,
+            Align::Left,
+            label,
+        );
+        ctx.hits.push(
+            Rect::new(cx - 4.0, rect.y, media_w + 8.0, line),
+            HitTarget::Status(StatusItem::Media),
         );
     }
 }
