@@ -26,6 +26,50 @@ pub struct PreviewOptions {
     pub height: u32,
     pub scale: f32,
     pub out: PathBuf,
+    /// Classic side panel tabs (`filesystem,aetheris`); the last one, or the one marked with
+    /// `*`, is active.
+    pub left_panels: Option<String>,
+    pub right_panels: Option<String>,
+    /// System panel sections in order (`cpu,memory,processes`).
+    pub system_widgets: Option<String>,
+    /// Draw a side panel's "+" menu open: `left` | `right`.
+    pub panel_menu: Option<String>,
+}
+
+/// Parse a tab list for a preview: (ids, active index). The active tab is marked with `*`,
+/// else the last one.
+pub fn parse_panels(s: &str) -> (Vec<String>, usize) {
+    let mut active = None;
+    let ids: Vec<String> = s
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .enumerate()
+        .map(|(i, p)| match p.strip_prefix('*') {
+            Some(id) => {
+                active = Some(i);
+                id.to_string()
+            }
+            None => p.to_string(),
+        })
+        .collect();
+    let active = active.unwrap_or(ids.len().saturating_sub(1));
+    (ids, active)
+}
+
+/// Apply the preview's panel options to `preset` (sanitised like a stored preset).
+pub fn apply_panel_options(preset: &mut Preset, opts: &PreviewOptions) {
+    let l = &mut preset.layout;
+    if let Some(s) = &opts.left_panels {
+        (l.left_panels, l.left_active) = parse_panels(s);
+    }
+    if let Some(s) = &opts.right_panels {
+        (l.right_panels, l.right_active) = parse_panels(s);
+    }
+    if let Some(s) = &opts.system_widgets {
+        l.system_widgets = parse_panels(s).0;
+    }
+    preset.sanitize();
 }
 
 /// `none|left|right|launcher|terminal|cheatsheet|settings`.
@@ -122,15 +166,31 @@ pub fn scenes(state: &ShellState, width: f32, height: f32) -> Vec<(Scene, f32, f
 
 pub fn run(opts: &PreviewOptions) -> Result<()> {
     let store = PresetStore::default();
-    let preset = store
+    let mut preset = store
         .resolve(&opts.preset)
         .with_context(|| format!("preset {:?}", opts.preset))?;
+    apply_panel_options(&mut preset, opts);
     let theme = theme_for(&preset, &themes());
     let font = Some(preset.typography.ui_font.clone()).filter(|f| !f.is_empty());
     let mut gpu = GpuContext::new(font);
     let metrics = gpu.metrics(preset.typography.ui_size, preset.typography.mono_size);
     let mut state = preview_state(&preset, theme, metrics);
     state.overlay = opts.overlay;
+    if let Some(side) = &opts.panel_menu {
+        state.panel_menu = Some(ui::state::PanelMenu {
+            side: if side == "right" {
+                ui::hit::PanelSide::Right
+            } else {
+                ui::hit::PanelSide::Left
+            },
+            items: preset
+                .layout
+                .addable_panels()
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        });
+    }
 
     let mut target = OffscreenRenderer::new(&mut gpu, opts.width, opts.height, opts.scale)?;
     if let Some(info) = gpu.adapter_info() {
@@ -250,6 +310,43 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn classic_panel_previews() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PresetStore::new(dir.path().join("sys"), dir.path().join("user"));
+        let mut preset = store.resolve("classic").unwrap();
+        let opts = PreviewOptions {
+            preset: "classic".into(),
+            overlay: None,
+            width: 1920,
+            height: 1200,
+            scale: 1.0,
+            out: PathBuf::new(),
+            left_panels: Some("filesystem,aetheris".into()),
+            right_panels: Some("system,agents,*calendar".into()),
+            system_widgets: None,
+            panel_menu: None,
+        };
+        apply_panel_options(&mut preset, &opts);
+        assert_eq!(preset.layout.left_active, 1);
+        assert_eq!(preset.layout.right_panels, ["system", "agents", "calendar"]);
+        assert_eq!(preset.layout.right_active, 2);
+        let state = preview_state(&preset, ui::theme::builtin_edex(), Metrics::default());
+        let (canvas, _) = render_canvas(&state, 1920.0, 1200.0);
+        assert!(canvas
+            .hits
+            .rect_of(ui::hit::HitTarget::Sidebar(ui::hit::SidebarItem::AeInput))
+            .is_some());
+        assert!(canvas
+            .hits
+            .rect_of(ui::hit::HitTarget::Sidebar(
+                ui::hit::SidebarItem::CalendarNext
+            ))
+            .is_some());
+        assert_eq!(parse_panels("system,*agents").1, 1);
+        assert_eq!(parse_panels("").0.len(), 0);
     }
 
     #[test]

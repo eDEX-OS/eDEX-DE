@@ -309,6 +309,15 @@ pub enum PanelFocus {
     #[default]
     Terminal,
     Filesystem,
+    /// The Aetheris composer in a classic side panel tab.
+    Aetheris,
+}
+
+/// The "+" menu of a classic side panel: the panels that can be added (ids).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelMenu {
+    pub side: crate::hit::PanelSide,
+    pub items: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -538,6 +547,12 @@ pub struct ShellState {
     pub aetheris: AetherisStatus,
     /// Active tab of the left sidebar (index into `look.left_sidebar`).
     pub left_tab: usize,
+    /// Classic side panels: the open "+" menu.
+    pub panel_menu: Option<PanelMenu>,
+    /// Classic System panel: the section being edited (right click on its header).
+    pub system_edit: Option<usize>,
+    /// Classic agents list: rows scrolled off the top.
+    pub agents_scroll: usize,
     /// Calendar month offset from the current month (right sidebar).
     pub calendar_offset: i32,
     /// The drop-down terminal's rect on the overlay surface (for mouse mapping).
@@ -604,6 +619,9 @@ impl ShellState {
             tray: Vec::new(),
             aetheris: AetherisStatus::Unpaired,
             left_tab: 0,
+            panel_menu: None,
+            system_edit: None,
+            agents_scroll: 0,
             calendar_offset: 0,
             dropdown_rect: None,
             icons: Default::default(),

@@ -17,7 +17,9 @@ level-triggered fd sources; timers drive the clock, sysmon, privacy probes, anim
 
 `settings::preset` resolves the active look preset (`extends` chains deep-merged over the defaults)
 and the app mirrors it into the config (theme, fonts, WM look) and into `ui::look::Look`. In **classic**
-mode the canvas draws the eDEX panels and the reservers keep apps in the terminal slot; in **desktop**
+mode the canvas draws the eDEX panels and the reservers keep apps in the terminal slot (the side
+panels are tab containers, `ui::panels::side`, with permanent FILESYSTEM / SYSTEM tabs; their tab
+lists and the System sections are preset fields edited through `edex-de/src/panels.rs`); in **desktop**
 mode the canvas draws the wallpaper and the bar, the reservers claim only the bar, and the panels
 live in on-demand overlays (sidebars, drop-down terminal, overview, cheatsheet, tray menus, the
 Aetheris approval card). Secondary outputs always get the desktop bar only. A dock (Top layer,
