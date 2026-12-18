@@ -235,6 +235,19 @@ pub fn sidebar_click(
         return;
     };
     let rect = app.hits.get(&surface).and_then(|h| h.rect_of(target));
+    if matches!(
+        item,
+        SidebarItem::AeInput
+            | SidebarItem::AeThread(_)
+            | SidebarItem::AeSend
+            | SidebarItem::AeStop
+            | SidebarItem::AeShare(_)
+            | SidebarItem::AeMic
+            | SidebarItem::AeItem(_)
+            | SidebarItem::AeOption(..)
+    ) {
+        crate::aetheris::touch(app);
+    }
     match item {
         SidebarItem::AeInput => {
             let metrics = app.state.metrics;

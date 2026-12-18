@@ -15,6 +15,11 @@ Aetheris chat panel:
   (`$ cargo test`, `read · file`) and the reply as it streams in, instead of an empty box.
 * **The message box wraps** and grows up to four lines, then scrolls with the caret. Enter
   still sends; Shift+Enter starts a new line. Clicking places the caret on the line you click.
+* **No phone pushes while you chat at the desk.** While the chat is on screen and you have typed
+  or clicked in it within the last 5 minutes, eDEX tells the server every minute
+  (`POST /api/device/presence`), and the server holds phone pushes until 3 minutes after the
+  last heartbeat. Hiding the chat or going idle sends `active: false` and pushes resume at once.
+  Servers without the endpoint are left alone.
 
 ## 4.1.3 — 2026-12-18
 
