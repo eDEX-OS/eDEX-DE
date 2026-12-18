@@ -239,7 +239,11 @@ pub fn thumbnail(
 ) -> Result<ui::scene::ImageData> {
     let theme = theme_for(preset, themes);
     let metrics = gpu.metrics(preset.typography.ui_size, preset.typography.mono_size);
-    let state = preview_state(preset, theme, metrics);
+    let mut state = preview_state(preset, theme, metrics);
+    // Desktop looks are mostly wallpaper when closed: show them with the right sidebar open.
+    if preset.is_desktop() {
+        state.overlay = Some(OverlayKind::RightSidebar);
+    }
     let scale = width as f32 / 1920.0;
     let mut target = OffscreenRenderer::new(gpu, width, height, scale)?;
     let (lw, lh) = target.logical_size();

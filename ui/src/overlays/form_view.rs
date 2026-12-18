@@ -373,14 +373,19 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                         ControlKind::Slider { .. } | ControlKind::Choice { .. }
                     )
                 {
-                    let s = ctx.small();
-                    ctx.scene.text_aligned(
-                        Rect::new(r.x, r.bottom() - line * 0.9, r.w - 6.0, line * 0.9),
-                        s,
-                        t.text_dim,
-                        Align::Right,
-                        "← → adjust",
-                    );
+                    // In the label column's free space (it overlapped the value before).
+                    let label_room =
+                        label_w - 12.0 - control.label.chars().count() as f32 * ctx.char_w();
+                    if label_room > ctx.char_w() * 12.0 {
+                        let s = ctx.small();
+                        ctx.scene.text_aligned(
+                            Rect::new(r.x, r.y + (row_h - line) / 2.0, label_w - 12.0, line),
+                            s,
+                            t.text_dim,
+                            Align::Right,
+                            "← → adjust",
+                        );
+                    }
                     let _ = (PART_DEC, PART_INC);
                 }
             }
@@ -467,7 +472,14 @@ pub fn control_height(
     let h = match &control.kind {
         ControlKind::Separator => line * 0.8,
         ControlKind::Note(text) => {
-            (text.chars().count() as f32 / 80.0).ceil().max(1.0) * line * 1.4 + 8.0
+            // Notes span the whole form width in the small font.
+            let width = (value_w + 16.0) / 0.58 - 12.0;
+            let cols = (width / (cell_w * 0.95)).floor().max(20.0) as usize;
+            let lines: usize = text
+                .lines()
+                .map(|l| l.chars().count().div_ceil(cols).max(1))
+                .sum();
+            lines.max(1) as f32 * line * 1.2 + 8.0
         }
         ControlKind::List { items, .. } => {
             line + 6.0 + items.len().max(1) as f32 * (line * 1.5 + 2.0) + 6.0

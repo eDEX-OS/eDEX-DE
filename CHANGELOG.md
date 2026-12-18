@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.0.3 — 2026-12-18
+
+Fixes from a pass through the settings in a KWin test session.
+
+* The "← → adjust" hint on a focused slider or choice no longer covers the value.
+* Notes in settings are sized to their text (no more blank gaps under them).
+* The GPU note pointed at a list "below" that is above it.
+* The look gallery shows desktop presets with their right sidebar open, so the thumbnails show
+  more than wallpaper.
+
 ## 4.0.2 — 2026-12-18
 
 * **Tabbed side panels in the classic layout.** The left panel keeps its permanent FILESYSTEM

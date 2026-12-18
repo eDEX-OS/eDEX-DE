@@ -393,7 +393,7 @@ fn display(app: &App) -> Form {
         );
     }
     let gpu_note = format!(
-        "Applies at the next login. Shell renderer now: {}. Apps listed below run on the discrete GPU through PRIME offload when launched from eDEX.",
+        "Applies at the next login. Shell renderer now: {}. Apps in the list above run on the discrete GPU through PRIME offload when launched from eDEX.",
         app.gpu.adapter_info().unwrap_or_else(|| "unknown".into())
     );
     let form = form.section(
