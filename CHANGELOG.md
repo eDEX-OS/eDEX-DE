@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.0.1 — unreleased
+## 4.0.1 — 2026-12-18
 
 * Settings: long labels wrap instead of being cut off at the value column (found while testing
   every page in a KWin test session).
