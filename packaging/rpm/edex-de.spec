@@ -77,6 +77,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 %{_datadir}/icons/hicolor/*/apps/edex-de.*
 
 %changelog
+* Fri Dec 18 2026 eDEX-OS <edex-de@github.com> - 4.0.0~beta.1-1
+- Look presets, desktop mode, media and tray, Aetheris integration
+
 * Thu Dec 17 2026 eDEX-OS <edex-de@github.com> - 3.4.0-1
 - Session isolation (own Hyprland config, session-only theming), idle/lock fixes, GPU choice, touchpad settings
 

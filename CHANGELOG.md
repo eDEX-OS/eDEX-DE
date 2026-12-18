@@ -1,5 +1,41 @@
 # Changelog
 
+## 4.0.0-beta.1 — 2026-12-18
+
+eDEX-DE becomes a daily desktop: look presets, a practical desktop mode and Aetheris built in.
+
+* **Look presets.** Classic eDEX, Hybrid (the new default), Modern and Minimal describe the whole
+  look and layout: palette, fonts, surfaces (opacity, blur, radius, glow, scanlines), layout, dock,
+  sidebars, animations and the Hyprland window look. They apply live (Settings → Look,
+  `SUPER+CTRL+P`, `edex-de ipc preset <id>`); edits become "<preset> (custom)", stored as differences;
+  reset, import and export. Battery saver drops blur, scanlines and animations while unplugged.
+* **Desktop mode.** A slim bar in eDEX, pill or flat style with ordered segments (launcher, hex
+  workspaces, window title, clock, media, tray, system meters, network, bluetooth, volume,
+  brightness, battery, Aetheris status, mic/camera privacy); full-width apps; a left sidebar
+  (Aetheris, system, files) on `SUPER+A`, a right sidebar (quick toggles, volume and brightness,
+  notifications, calendar, media) on `SUPER+N`; the eDEX terminal drops down on ``SUPER+` ``; an
+  overview of workspaces and windows on `SUPER+Tab`; a keybind cheatsheet on `SUPER+/`; an optional
+  dock with pinned apps and running windows.
+* **Media and tray.** MPRIS players (play/pause, next, previous, progress) and StatusNotifierItem
+  tray icons with their menus.
+* **Launcher.** Calculator, `>` commands, `:` emoji, `;` clipboard history, `/` file search, `!` web
+  search, `?` ask Aetheris; `SUPER+SHIFT+V` and `SUPER+.` open clipboard history and emoji directly.
+* **Wallpaper and accent.** A wallpaper for desktop mode, and an accent colour taken from it
+  (contrast-checked) for presets that ask for one.
+* **Screen recording** (`SUPER+SHIFT+R`, gpu-screen-recorder or wf-recorder).
+* **Window rules** for daily apps: Steam dialogs float and games may tear, picture-in-picture floats
+  and pins, portal file pickers float, OnlyOffice stays crisp.
+* **Multi-monitor:** the eDEX panels stay on the primary output; the others get the bar.
+* **Aetheris.** Pair with an Aetheris instance (URL + code or `aetheris://pair` link; token in the
+  Secret Service). Chat in the left sidebar with live streaming and "Thought for…" summaries,
+  questions answered from notifications or the chat, worker status in the bar, explicit context
+  sharing, push-to-talk dictation, and approval-gated desktop actions (run a command, open a link
+  or app, screenshot, clipboard), each logged locally.
+* **Previews.** `edex-de render-preview --preset <id>` renders the shell offscreen to PNG (CI uploads
+  every preset).
+* Keys: reloading Hyprland and the shell moved to `SUPER+CTRL+R` (`SUPER+SHIFT+R` records the screen);
+  window cycling moved to `SUPER+ALT+Tab`.
+
 ## 3.4.0 — 2026-12-17
 
 Safe to install next to another desktop (Plasma, GNOME, a plain Hyprland setup).
