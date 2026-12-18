@@ -186,13 +186,7 @@ fn launch_selected(app: &mut App, platform: &mut Platform<AppEvent>, ctrl: bool)
 /// Hook for the Aetheris assistant (`?` in the launcher). Pairing and the transport arrive in a
 /// later milestone (which also sets `app.providers.aetheris_paired`); until then this says so.
 fn ask_aetheris(app: &mut App, platform: &mut Platform<AppEvent>, question: &str) {
-    tracing::debug!(%question, "Aetheris question: not paired");
-    crate::status::push_local_notification(
-        app,
-        platform,
-        "Aetheris is not paired",
-        "Pair eDEX-DE with Aetheris to ask questions from the launcher.",
-    );
+    crate::aetheris::ask(app, platform, question);
 }
 
 fn run_power(app: &mut App, platform: &mut Platform<AppEvent>, action: PowerAction) {
@@ -241,6 +235,20 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
     let Some(kind) = app.state.overlay else {
         return;
     };
+    if kind == OverlayKind::Approval {
+        match key.keysym {
+            ks::KEY_Return | ks::KEY_KP_Enter => crate::aetheris::decide(app, platform, 0),
+            ks::KEY_Escape => crate::aetheris::decide(app, platform, 1),
+            _ => {}
+        }
+        return;
+    }
+    if kind == OverlayKind::LeftSidebar
+        && key.keysym != ks::KEY_Escape
+        && crate::aetheris_ui::chat_key(app, key)
+    {
+        return;
+    }
     // The drop-down terminal gets every key (Escape included: vim needs it); SUPER+` closes it.
     if kind == OverlayKind::Terminal {
         crate::input::shell_key(app, platform, key);

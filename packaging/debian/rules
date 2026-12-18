@@ -27,6 +27,7 @@ override_dh_auto_install:
 	install -dm755 debian/edex-de/usr/share/edex-de/themes debian/edex-de/usr/share/edex-de/hypr debian/edex-de/usr/share/edex-de/backgrounds
 	install -m644 themes/*.toml debian/edex-de/usr/share/edex-de/themes/
 	cp -r share/hypr/. debian/edex-de/usr/share/edex-de/hypr/
+	install -Dm644 -t debian/edex-de/usr/share/edex-de/presets share/presets/*.toml
 	install -m644 assets/generated/backgrounds/*.png debian/edex-de/usr/share/edex-de/backgrounds/
 	for s in 32 48 64 128 256 512; do install -Dm644 assets/generated/icons/edex-de-$$s.png debian/edex-de/usr/share/icons/hicolor/$${s}x$${s}/apps/edex-de.png; done
 	install -Dm644 assets/logo.svg debian/edex-de/usr/share/icons/hicolor/scalable/apps/edex-de.svg

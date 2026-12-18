@@ -18,6 +18,8 @@ pub enum AppEvent {
     Bus(desktop_bus::BusEvent),
     /// An icon finished loading (key, image; `None` when not found).
     Icon(String, Option<std::sync::Arc<ui::scene::ImageData>>),
+    /// Aetheris client threads.
+    Ae(crate::aetheris::AeEvent),
     /// The wallpaper finished loading.
     Wallpaper(Option<std::sync::Arc<ui::scene::ImageData>>),
 }

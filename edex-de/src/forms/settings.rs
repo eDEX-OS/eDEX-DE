@@ -20,9 +20,10 @@ pub const TAB_NOTIFICATIONS: usize = 9;
 pub const TAB_SERVICES: usize = 10;
 pub const TAB_WM: usize = 11;
 pub const TAB_TERMINAL: usize = 12;
-pub const TAB_ABOUT: usize = 13;
+pub const TAB_AETHERIS: usize = 13;
+pub const TAB_ABOUT: usize = 14;
 
-const TABS: [&str; 14] = [
+const TABS: [&str; 15] = [
     "Look",
     "Display",
     "Input",
@@ -36,6 +37,7 @@ const TABS: [&str; 14] = [
     "Services",
     "Window Manager",
     "Terminal",
+    "Aetheris",
     "About",
 ];
 
@@ -174,6 +176,8 @@ pub struct SettingsScratch {
     pub mon_transform: usize,
     pub mon_disabled: bool,
     pub preset_import: String,
+    pub ae_url: String,
+    pub ae_code: String,
 }
 
 pub fn open(app: &mut App) {
@@ -240,6 +244,7 @@ pub fn rebuild(app: &mut App) {
         TAB_SERVICES => services(app),
         TAB_WM => wm(app),
         TAB_TERMINAL => terminal(app),
+        TAB_AETHERIS => crate::forms::aetheris::form(app),
         _ => about(app),
     };
     let forms: &mut TabbedForms = &mut app.state.settings;
@@ -1324,6 +1329,11 @@ fn f_text(c: &Change) -> Option<String> {
 }
 
 pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: Change) {
+    if id >= crate::forms::aetheris::FIRST_ID {
+        crate::forms::aetheris::on_change(app, platform, id, ch);
+        rebuild(app);
+        return;
+    }
     if id >= crate::forms::look::FIRST_ID {
         crate::forms::look::on_change(app, platform, id, ch);
         rebuild(app);

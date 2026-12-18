@@ -25,6 +25,7 @@ hypr = { path = "../hypr" }
 ipc = { path = "../ipc" }
 system = { path = "../system" }
 desktop-bus = { path = "../desktop-bus" }
+aetheris-client = { path = "../aetheris-client" }
 raster = { path = "../raster" }
 image = { workspace = true }
 calloop = { workspace = true }

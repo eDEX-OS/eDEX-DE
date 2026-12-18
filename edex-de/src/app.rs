@@ -142,6 +142,7 @@ pub struct App {
     /// Media players and tray items (MPRIS, StatusNotifierItem).
     pub bus: Option<desktop_bus::DesktopBus>,
     pub icons: crate::icons::IconLoader,
+    pub ae: crate::aetheris::AeState,
 }
 
 impl App {
@@ -328,6 +329,7 @@ impl App {
             desktop: Default::default(),
             bus: None,
             icons: icon_loader,
+            ae: Default::default(),
         };
         if app.opts.smoke.is_none() {
             let btx = app.tx.clone();
@@ -339,6 +341,7 @@ impl App {
             app.bus = desktop_bus::DesktopBus::start(sink)
                 .map_err(|e| warn!("media/tray backend not started: {e:#}"))
                 .ok();
+            crate::aetheris::start(&mut app);
         }
         crate::desktop::poll_power_source(&mut app);
         crate::desktop::load_preset(&mut app);
@@ -1571,6 +1574,7 @@ impl App {
                 }
             }
             AppEvent::Wallpaper(img) => crate::desktop::on_wallpaper(self, platform, img),
+            AppEvent::Ae(ev) => crate::aetheris::on_event(self, platform, ev),
         }
     }
 

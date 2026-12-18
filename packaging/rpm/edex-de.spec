@@ -49,6 +49,7 @@ install -Dm644 packaging/greetd/config.toml %{buildroot}%{_datadir}/edex-de/gree
 install -dm755 %{buildroot}%{_datadir}/edex-de/themes %{buildroot}%{_datadir}/edex-de/hypr %{buildroot}%{_datadir}/edex-de/backgrounds
 install -m644 themes/*.toml %{buildroot}%{_datadir}/edex-de/themes/
 cp -r share/hypr/. %{buildroot}%{_datadir}/edex-de/hypr/
+install -Dm644 -t %{buildroot}%{_datadir}/edex-de/presets share/presets/*.toml
 install -m644 assets/generated/backgrounds/*.png %{buildroot}%{_datadir}/edex-de/backgrounds/
 for s in 32 48 64 128 256 512; do
   install -Dm644 assets/generated/icons/edex-de-$s.png %{buildroot}%{_datadir}/icons/hicolor/${s}x${s}/apps/edex-de.png
@@ -66,6 +67,7 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 %{_datadir}/applications/edex-settings.desktop
 %{_datadir}/applications/edex-privacy.desktop
 %{_datadir}/applications/edex-files.desktop
+%{_datadir}/applications/edex-aetheris-pair.desktop
 %{_datadir}/xdg-desktop-portal/edex-de-portals.conf
 %{_userunitdir}/edex-de.service
 %{_tmpfilesdir}/edex-greeter.conf

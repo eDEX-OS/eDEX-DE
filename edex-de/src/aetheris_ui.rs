@@ -1,16 +1,74 @@
-//! Input glue for the Aetheris chat and approval card (forwards to `aetheris` once the client
-//! is linked in).
+//! Input glue for the Aetheris chat (left sidebar) and the approval card.
 
-use platform::Platform;
-use ui::hit::SidebarItem;
+use platform::{KeyInput, Platform};
+use ui::{hit::SidebarItem, state::AeItem};
+use xkbcommon::xkb::keysyms as ks;
 
 use crate::{app::App, events::AppEvent};
 
 pub fn sidebar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: SidebarItem) {
-    let _ = (app, platform, item);
+    let ae = &mut app.state.ae;
+    match item {
+        SidebarItem::AeThread(i) => crate::aetheris::select_thread(app, i),
+        SidebarItem::AeInput => ae.editing = true,
+        SidebarItem::AeSend => crate::aetheris::send_input(app),
+        SidebarItem::AeStop => crate::aetheris::stop_turn(app),
+        SidebarItem::AeShare(i) => crate::aetheris::share(app, i),
+        SidebarItem::AeMic => crate::aetheris::toggle_dictation(app, platform),
+        SidebarItem::AeItem(i) => {
+            if let Some(AeItem::Turn { expanded, .. }) = ae.items.get_mut(i) {
+                *expanded = !*expanded;
+            }
+        }
+        SidebarItem::AeOption(i, j) => crate::aetheris::answer_option(app, i, j),
+        SidebarItem::AeScrollUp => ae.scroll += 1,
+        SidebarItem::AeScrollDown => ae.scroll = ae.scroll.saturating_sub(1),
+        _ => {}
+    }
+    app.mark_overlay_dirty();
+}
+
+/// Keys while the left sidebar shows the Aetheris chat. True when handled.
+pub fn chat_key(app: &mut App, key: &KeyInput) -> bool {
+    let on_chat = app
+        .state
+        .look
+        .left_sidebar
+        .get(app.state.left_tab)
+        .is_some_and(|w| w == "aetheris");
+    if !on_chat || !app.state.ae.paired {
+        return false;
+    }
+    let ae = &mut app.state.ae;
+    match key.keysym {
+        ks::KEY_Return | ks::KEY_KP_Enter if !key.modifiers.shift => {
+            crate::aetheris::send_input(app);
+        }
+        ks::KEY_Return | ks::KEY_KP_Enter => ae.input.push('\n'),
+        ks::KEY_BackSpace => {
+            if key.modifiers.ctrl {
+                ae.input.clear();
+            } else {
+                ae.input.pop();
+            }
+        }
+        ks::KEY_Page_Up => ae.scroll += 3,
+        ks::KEY_Page_Down => ae.scroll = ae.scroll.saturating_sub(3),
+        ks::KEY_Tab => return false,
+        _ => {
+            let Some(t) = key.text.as_deref() else {
+                return false;
+            };
+            if key.modifiers.ctrl || key.modifiers.alt || t.chars().any(|c| c.is_control()) {
+                return false;
+            }
+            ae.input.push_str(t);
+            ae.editing = true;
+        }
+    }
+    true
 }
 
 pub fn decide(app: &mut App, platform: &mut Platform<AppEvent>, choice: u8) {
-    let _ = choice;
-    app.close_overlay(platform);
+    crate::aetheris::decide(app, platform, choice);
 }

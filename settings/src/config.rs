@@ -310,6 +310,21 @@ impl Default for Privacy {
     }
 }
 
+/// Aetheris integration. The token itself lives in the Secret Service, never here.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Aetheris {
+    /// Instance URL (empty = not paired).
+    pub url: String,
+    pub show_thinking: bool,
+    /// Let Aetheris ask to run commands and open links/apps here (each one needs approval).
+    pub desktop_actions: bool,
+    /// Let Aetheris ask for a screenshot or the clipboard (each one needs approval).
+    pub context_requests: bool,
+    /// Push-to-talk dictation through the instance's speech-to-text.
+    pub dictation: bool,
+}
+
 /// The whole configuration file.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -324,6 +339,7 @@ pub struct Config {
     pub display: Display,
     pub power: Power,
     pub privacy: Privacy,
+    pub aetheris: Aetheris,
 }
 
 impl Config {

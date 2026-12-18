@@ -233,6 +233,27 @@ fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Request) -> Res
                 app.mark_overlay_dirty();
                 Response::ok()
             }
+            "aetheris" => {
+                crate::aetheris::open_thread(app, platform, "main");
+                Response::ok()
+            }
+            "aetheris-dictate" => {
+                crate::aetheris::toggle_dictation(app, platform);
+                Response::ok()
+            }
+            link if link.starts_with("aetheris-pair:") => {
+                match crate::aetheris::handle_link(app, &link["aetheris-pair:".len()..]) {
+                    Ok(()) => {
+                        app.open_overlay(platform, OverlayKind::Settings);
+                        crate::forms::settings::select_tab(
+                            app,
+                            crate::forms::settings::TAB_AETHERIS,
+                        );
+                        Response::ok()
+                    }
+                    Err(e) => Response::err(e),
+                }
+            }
             "next-preset" => {
                 crate::desktop::next_preset(app, platform);
                 Response::ok()

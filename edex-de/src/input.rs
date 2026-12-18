@@ -482,6 +482,13 @@ fn toast_click(app: &mut App, platform: &mut Platform<AppEvent>, target: HitTarg
         HitTarget::ToastAction(code) => {
             let (id, idx) = (code / 8, (code % 8) as usize);
             if let Some(key) = app.store.active_action(id, idx) {
+                if key.starts_with("ae:") {
+                    app.store.dismiss(id);
+                    crate::aetheris::notification_action(app, platform, &key);
+                    crate::status::sync_toasts(app);
+                    app.sync_toast_surface(platform);
+                    return;
+                }
                 if let Some(s) = &app.notif_server {
                     s.emit_action(id, &key);
                     s.emit_closed(id, notifications::server::CLOSE_DISMISSED);

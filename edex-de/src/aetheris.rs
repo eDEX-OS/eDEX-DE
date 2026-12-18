@@ -1,0 +1,1256 @@
+//! Aetheris integration (M3): pairing, the chat in the left sidebar, notifications and
+//! questions, the bar status, context sharing (only on an explicit click) and desktop actions
+//! (only with the owner's approval on an approval card).
+//!
+//! Network calls run on worker threads; their results come back as `AppEvent::Ae`.
+
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write as _,
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+use aetheris_client::{ChannelEvent, Client, DeviceResult, Event, Thread};
+use calloop::channel;
+use platform::Platform;
+use tracing::{info, warn};
+use ui::state::{AeItem, AeThreadView, AetherisStatus, ApprovalView, OverlayKind};
+
+use crate::{app::App, events::AppEvent};
+
+/// Results from the Aetheris worker threads.
+#[derive(Debug)]
+pub enum AeEvent {
+    Event(Event),
+    Channel(ChannelEvent),
+    Threads(Vec<Thread>),
+    History(String, Vec<Event>),
+    Connected(bool),
+    Unauthorized,
+    Paired(Result<(String, String, Vec<String>), String>),
+    TokenLoaded(Option<String>),
+    Status(String),
+    Dictated(String),
+    Usage(String),
+    Error(String),
+}
+
+type Job = Box<dyn FnOnce(&Client) -> Option<AeEvent> + Send>;
+
+/// Runtime state on the app.
+#[derive(Default)]
+pub struct AeState {
+    pub client: Option<Arc<Client>>,
+    jobs: Option<mpsc::Sender<Job>>,
+    stop: Option<Arc<AtomicBool>>,
+    pub last_event: Option<u64>,
+    seen: HashSet<u64>,
+    /// Tool calls of the open turn per thread (for the expanded summary).
+    turn_details: HashMap<String, Vec<String>>,
+    /// Open questions (qid → thread) across all threads.
+    pub open_questions: HashMap<String, String>,
+    /// Context attachments chosen for the next message (attachment ids).
+    pending_ids: Vec<String>,
+    /// Pending desktop requests (full data, matching `state.approvals`).
+    requests: Vec<aetheris_client::DeviceRequest>,
+    allow: Vec<String>,
+    recorder: Option<(std::process::Child, PathBuf)>,
+    pub token: Option<String>,
+}
+
+fn events_sender(app: &App) -> Arc<Mutex<channel::Sender<AppEvent>>> {
+    app.tx.clone()
+}
+
+fn send(tx: &Arc<Mutex<channel::Sender<AppEvent>>>, ev: AeEvent) {
+    if let Ok(t) = tx.lock() {
+        let _ = t.send(AppEvent::Ae(ev));
+    }
+}
+
+fn allow_path() -> PathBuf {
+    settings::paths::config_dir().join("aetheris-allow.txt")
+}
+
+fn audit(line: &str) {
+    let path = settings::paths::state_dir().join("aetheris-actions.log");
+    let _ = std::fs::create_dir_all(settings::paths::state_dir());
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(
+            f,
+            "{} {line}",
+            chrono::Local::now().format("%Y-%m-%dT%H:%M:%S")
+        );
+    }
+}
+
+/// Start: load the token from the Secret Service (if an instance is configured).
+pub fn start(app: &mut App) {
+    app.state.ae.show_thinking = app.config.aetheris.show_thinking;
+    app.ae.allow = std::fs::read_to_string(allow_path())
+        .map(|s| {
+            s.lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let url = app.config.aetheris.url.clone();
+    if url.is_empty() {
+        sync_status(app);
+        return;
+    }
+    app.state.ae.instance = url.clone();
+    let tx = events_sender(app);
+    std::thread::spawn(move || {
+        let tok = aetheris_client::secret::load(&url).unwrap_or_else(|e| {
+            warn!("aetheris: cannot read the token from the Secret Service: {e:#}");
+            None
+        });
+        send(&tx, AeEvent::TokenLoaded(tok));
+    });
+}
+
+/// (Re)connect with the current URL and token: request worker, event stream, device channel.
+fn connect(app: &mut App) {
+    disconnect(app);
+    let Some(token) = app.ae.token.clone() else {
+        return;
+    };
+    let client = Arc::new(Client::new(&app.config.aetheris.url, Some(token)));
+    app.ae.client = Some(client.clone());
+    app.state.ae.paired = true;
+    if app.state.ae.thread.is_empty() {
+        app.state.ae.thread = "main".into();
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    app.ae.stop = Some(stop.clone());
+    // Request worker.
+    let (jtx, jrx) = mpsc::channel::<Job>();
+    app.ae.jobs = Some(jtx);
+    {
+        let c = client.clone();
+        let tx = events_sender(app);
+        std::thread::Builder::new()
+            .name("aetheris-jobs".into())
+            .spawn(move || {
+                for job in jrx {
+                    if let Some(ev) = job(&c) {
+                        send(&tx, ev);
+                    }
+                }
+            })
+            .ok();
+    }
+    // Event stream.
+    {
+        let c = client.clone();
+        let tx = events_sender(app);
+        let stop = stop.clone();
+        let mut since = app.ae.last_event;
+        std::thread::Builder::new()
+            .name("aetheris-stream".into())
+            .spawn(move || {
+                let mut backoff = 1u64;
+                while !stop.load(Ordering::Relaxed) {
+                    send(&tx, AeEvent::Connected(true));
+                    let res = c.stream(since, &stop, &mut |e| {
+                        if let Some(id) = e.id {
+                            since = Some(since.map_or(id, |s| s.max(id)));
+                        }
+                        send(&tx, AeEvent::Event(e));
+                    });
+                    match res {
+                        Ok(_) => backoff = 1,
+                        Err(aetheris_client::Error::Unauthorized) => {
+                            send(&tx, AeEvent::Unauthorized);
+                            return;
+                        }
+                        Err(e) => {
+                            warn!("aetheris stream: {e}");
+                            send(&tx, AeEvent::Connected(false));
+                        }
+                    }
+                    for _ in 0..backoff * 10 {
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    backoff = (backoff * 2).min(30);
+                }
+            })
+            .ok();
+    }
+    // Device channel: notify always; actions and context only when the owner enabled them here.
+    {
+        let mut caps = vec!["notify"];
+        if app.config.aetheris.desktop_actions {
+            caps.extend(["exec", "open_url"]);
+        }
+        if app.config.aetheris.context_requests {
+            caps.extend(["screenshot", "clipboard"]);
+        }
+        let c = client.clone();
+        let tx = events_sender(app);
+        let stop = stop.clone();
+        std::thread::Builder::new()
+            .name("aetheris-channel".into())
+            .spawn(move || {
+                let mut backoff = 2u64;
+                while !stop.load(Ordering::Relaxed) {
+                    match c.channel(&caps, &stop, &mut |e| send(&tx, AeEvent::Channel(e))) {
+                        Ok(()) => backoff = 2,
+                        Err(aetheris_client::Error::Unauthorized) => return,
+                        Err(e) => warn!("aetheris channel: {e}"),
+                    }
+                    for _ in 0..backoff * 10 {
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    backoff = (backoff * 2).min(60);
+                }
+            })
+            .ok();
+    }
+    refresh_threads(app);
+    load_history(app);
+}
+
+fn disconnect(app: &mut App) {
+    if let Some(s) = app.ae.stop.take() {
+        s.store(true, Ordering::Relaxed);
+    }
+    app.ae.jobs = None;
+    app.ae.client = None;
+    app.state.ae.connected = false;
+}
+
+fn job(app: &App, f: impl FnOnce(&Client) -> Option<AeEvent> + Send + 'static) {
+    if let Some(j) = &app.ae.jobs {
+        let _ = j.send(Box::new(f));
+    }
+}
+
+fn refresh_threads(app: &App) {
+    job(app, |c| match c.threads() {
+        Ok(t) => Some(AeEvent::Threads(t)),
+        Err(e) => Some(AeEvent::Error(format!("threads: {e}"))),
+    });
+    job(app, |c| {
+        let u = c.usage().ok()?;
+        if u.get("enabled").and_then(|v| v.as_bool()) != Some(true) {
+            return None;
+        }
+        let used = u.get("used").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let budget = u.get("budget").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        Some(AeEvent::Usage(format!(
+            "week {used:.0}% (pace {budget:.0}%)"
+        )))
+    });
+}
+
+fn load_history(app: &App) {
+    let thread = app.state.ae.thread.clone();
+    job(app, move |c| match c.events(&thread, None, 120) {
+        Ok((ev, _)) => Some(AeEvent::History(thread, ev)),
+        Err(e) => Some(AeEvent::Error(format!("history: {e}"))),
+    });
+}
+
+/// Handle a result from the worker threads.
+pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
+    match ev {
+        AeEvent::TokenLoaded(tok) => {
+            app.ae.token = tok;
+            if app.ae.token.is_some() {
+                connect(app);
+            } else {
+                app.state.ae.paired = false;
+            }
+        }
+        AeEvent::Connected(c) => app.state.ae.connected = c,
+        AeEvent::Unauthorized => {
+            warn!("aetheris: the token was rejected (device removed on the website?)");
+            disconnect(app);
+            app.state.ae.paired = false;
+            app.ae.token = None;
+            let url = app.config.aetheris.url.clone();
+            std::thread::spawn(move || {
+                let _ = aetheris_client::secret::delete(&url);
+            });
+            crate::status::push_local_notification(
+                app,
+                platform,
+                "Aetheris",
+                "This desktop was unpaired (the token is no longer valid). Pair again in Settings → Aetheris.",
+            );
+        }
+        AeEvent::Paired(res) => match res {
+            Ok((token, name, scopes)) => {
+                app.ae.token = Some(token);
+                app.state.settings.status =
+                    Some(format!("paired as {name} ({})", scopes.join(", ")));
+                connect(app);
+            }
+            Err(e) => app.state.settings.status = Some(format!("pairing failed: {e}")),
+        },
+        AeEvent::Threads(threads) => {
+            app.state.ae.threads = threads
+                .iter()
+                .filter(|t| !t.archived)
+                .map(|t| AeThreadView {
+                    id: t.id.clone(),
+                    title: if t.id == "main" {
+                        "main".into()
+                    } else {
+                        t.title.clone()
+                    },
+                    state: t
+                        .worker
+                        .as_ref()
+                        .map(|w| w.state.clone())
+                        .unwrap_or_default(),
+                    pending_questions: t.pending_questions,
+                })
+                .collect();
+            let running = threads
+                .iter()
+                .filter(|t| {
+                    t.worker
+                        .as_ref()
+                        .is_some_and(|w| w.state == "running" || w.state == "background")
+                })
+                .count();
+            app.state.ae.status_line = format!(
+                "{} · {running} working",
+                if app.state.ae.connected {
+                    "connected"
+                } else {
+                    "offline"
+                }
+            );
+        }
+        AeEvent::History(thread, events) => {
+            if thread == app.state.ae.thread {
+                app.state.ae.items.clear();
+                app.ae.seen.clear();
+                app.state.ae.turn_open = false;
+                for e in events {
+                    apply(app, platform, e, false);
+                }
+            }
+        }
+        AeEvent::Event(e) if e.kind == "edex_attached" => {
+            let id = str_of(&e.data, "id");
+            attached(app, &id);
+        }
+        AeEvent::Event(e) => {
+            if let Some(id) = e.id {
+                app.ae.last_event = Some(app.ae.last_event.map_or(id, |s| s.max(id)));
+            }
+            apply(app, platform, e, true);
+        }
+        AeEvent::Channel(c) => on_channel(app, platform, c),
+        AeEvent::Status(s) => app.state.ae.status_line = s,
+        AeEvent::Usage(u) => app.state.ae.usage_line = Some(u),
+        AeEvent::Dictated(text) => {
+            if !text.is_empty() {
+                if !app.state.ae.input.is_empty() {
+                    app.state.ae.input.push(' ');
+                }
+                app.state.ae.input.push_str(&text);
+            }
+        }
+        AeEvent::Error(e) => {
+            warn!("aetheris: {e}");
+            app.state.ae.status_line = e;
+        }
+    }
+    sync_status(app);
+    app.mark_overlay_dirty();
+    app.mark_canvas_dirty();
+}
+
+fn str_of(v: &serde_json::Value, k: &str) -> String {
+    v.get(k)
+        .and_then(|x| x.as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Apply one event to the chat (current thread) and to notifications (any thread, live only).
+fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool) {
+    if let Some(id) = e.id {
+        if !app.ae.seen.insert(id) {
+            return;
+        }
+    }
+    let current = e.thread == app.state.ae.thread;
+    let d = &e.data;
+    match e.kind.as_str() {
+        "threads_changed" | "reset" => refresh_threads(app),
+        "message" => {
+            let role = str_of(d, "role");
+            let source = str_of(d, "source");
+            let text = str_of(d, "text");
+            let attachments: Vec<String> = d
+                .get("attachments")
+                .and_then(|a| a.as_array())
+                .map(|a| a.iter().map(|x| str_of(x, "name")).collect())
+                .unwrap_or_default();
+            if current {
+                app.state.ae.items.push(AeItem::Message {
+                    role: role.clone(),
+                    source: source.clone(),
+                    text: text.clone(),
+                    attachments,
+                });
+                if role == "assistant" {
+                    app.state.ae.stream_text.clear();
+                }
+            }
+            // Deliveries (urgency set) and replies while the chat isn't visible become notices.
+            let visible = current && app.state.overlay == Some(OverlayKind::LeftSidebar);
+            let urgent = d.get("urgency").is_some();
+            if live && role == "assistant" && (urgent || !visible) && !app.store.dnd {
+                notify(app, platform, &e.thread, &text, None);
+            }
+        }
+        "turn_start" => {
+            if current {
+                app.state.ae.turn_open = true;
+                app.state.ae.stream_text.clear();
+                app.state.ae.stream_thinking.clear();
+            }
+            app.ae.turn_details.insert(e.thread.clone(), Vec::new());
+        }
+        "thinking_delta" if current => {
+            if app.state.ae.show_thinking {
+                app.state.ae.stream_thinking.push_str(&str_of(d, "text"));
+            }
+        }
+        "text_delta" if current => app.state.ae.stream_text.push_str(&str_of(d, "text")),
+        "tool_call" => {
+            let kind = str_of(d, "kind");
+            let summary = str_of(d, "summary");
+            let line = if kind == "bash" {
+                format!("$ {summary}")
+            } else {
+                format!("{} · {summary}", str_of(d, "name"))
+            };
+            app.ae
+                .turn_details
+                .entry(e.thread.clone())
+                .or_default()
+                .push(line);
+        }
+        "thinking" if current && app.state.ae.show_thinking => {
+            let text = str_of(d, "text");
+            app.ae
+                .turn_details
+                .entry(e.thread.clone())
+                .or_default()
+                .push(format!(
+                    "thought: {}",
+                    text.lines().next().unwrap_or_default()
+                ));
+        }
+        "turn_end" => {
+            let details = app.ae.turn_details.remove(&e.thread).unwrap_or_default();
+            if current {
+                app.state.ae.turn_open = false;
+                app.state.ae.stream_text.clear();
+                app.state.ae.stream_thinking.clear();
+                app.state.ae.items.push(AeItem::Turn {
+                    summary: aetheris_client::turn_summary(d),
+                    details,
+                    expanded: false,
+                });
+            }
+        }
+        "question" => {
+            let qid = str_of(d, "qid");
+            let options: Vec<String> = d
+                .get("options")
+                .and_then(|o| o.as_array())
+                .map(|o| {
+                    o.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let text = str_of(d, "question");
+            app.ae.open_questions.insert(qid.clone(), e.thread.clone());
+            if current {
+                app.state.ae.items.push(AeItem::Question {
+                    qid: qid.clone(),
+                    text: text.clone(),
+                    options: options.clone(),
+                    answered: None,
+                });
+            }
+            // Questions arrive in the project thread and in main: notify once (from main).
+            if live && e.thread == "main" {
+                let project = str_of(d, "project");
+                notify(
+                    app,
+                    platform,
+                    "main",
+                    &format!("{project}: {text}"),
+                    Some((qid, options)),
+                );
+            }
+        }
+        "question_answered" => {
+            let qid = str_of(d, "qid");
+            let answer = str_of(d, "answer");
+            app.ae.open_questions.remove(&qid);
+            for it in &mut app.state.ae.items {
+                if let AeItem::Question {
+                    qid: q, answered, ..
+                } = it
+                {
+                    if *q == qid {
+                        *answered = Some(answer.clone());
+                    }
+                }
+            }
+        }
+        "notice" => {
+            let text = str_of(d, "text");
+            if current {
+                app.state.ae.items.push(AeItem::Notice {
+                    text: text.clone(),
+                    level: str_of(d, "level"),
+                });
+            }
+            let urgency = str_of(d, "urgency");
+            if live && str_of(d, "source") == "worker_note" && urgency != "low" && !app.store.dnd {
+                notify(app, platform, &e.thread, &text, None);
+            }
+        }
+        "worker_state" => {
+            let state = str_of(d, "state");
+            let project = str_of(d, "project");
+            for t in &mut app.state.ae.threads {
+                if t.id == e.thread || t.title.eq_ignore_ascii_case(&project) {
+                    t.state = state.clone();
+                }
+            }
+        }
+        _ => {}
+    }
+    // Keep the chat bounded.
+    let n = app.state.ae.items.len();
+    if n > 400 {
+        app.state.ae.items.drain(..n - 400);
+    }
+}
+
+/// A desktop notification for an Aetheris message, with answer buttons for questions.
+fn notify(
+    app: &mut App,
+    platform: &mut Platform<AppEvent>,
+    thread: &str,
+    text: &str,
+    question: Option<(String, Vec<String>)>,
+) {
+    let mut actions = vec![(format!("ae:open:{thread}"), "Open".to_string())];
+    let summary = if question.is_some() {
+        "Aetheris asks"
+    } else {
+        "Aetheris"
+    };
+    if let Some((qid, options)) = &question {
+        for (i, o) in options.iter().enumerate().take(4) {
+            actions.push((format!("ae:answer:{qid}:{}", i + 1), o.clone()));
+        }
+    }
+    let id = 0x7e00_0000 + (app.store.history.len() as u32 % 0x00ff_ffff);
+    let n = notifications::Notification {
+        id,
+        app: "Aetheris".into(),
+        icon: String::new(),
+        summary: summary.into(),
+        body: text.chars().take(400).collect(),
+        actions,
+        urgency: if question.is_some() {
+            notifications::Urgency::Critical
+        } else {
+            notifications::Urgency::Normal
+        },
+        timeout_ms: if question.is_some() { Some(0) } else { None },
+        progress: None,
+        transient: false,
+        desktop_entry: None,
+        created: Instant::now(),
+        wall_time: 0,
+    };
+    app.store.push(n);
+    crate::status::sync_toasts(app);
+    app.sync_toast_surface(platform);
+}
+
+/// A notification button with an `ae:` key was clicked.
+pub fn notification_action(app: &mut App, platform: &mut Platform<AppEvent>, key: &str) {
+    let parts: Vec<&str> = key.splitn(4, ':').collect();
+    match parts.as_slice() {
+        ["ae", "open", thread] => open_thread(app, platform, thread),
+        ["ae", "answer", qid, n] => {
+            let (qid, n) = (qid.to_string(), n.to_string());
+            audit(&format!("answer {qid} = {n} (notification)"));
+            job(app, move |c| {
+                c.answer(&qid, &n)
+                    .err()
+                    .map(|e| AeEvent::Error(format!("answer: {e}")))
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Show the chat on `thread`.
+pub fn open_thread(app: &mut App, platform: &mut Platform<AppEvent>, thread: &str) {
+    if let Some(i) = app
+        .state
+        .look
+        .left_sidebar
+        .iter()
+        .position(|w| w == "aetheris")
+    {
+        app.state.left_tab = i;
+    }
+    if app.state.ae.thread != thread {
+        app.state.ae.thread = thread.to_string();
+        app.state.ae.scroll = 0;
+        load_history(app);
+    }
+    app.state.ae.editing = true;
+    app.open_overlay(platform, OverlayKind::LeftSidebar);
+}
+
+/// Send the composer text (plus chosen context) to the current thread.
+pub fn send_input(app: &mut App) {
+    let text = app.state.ae.input.trim().to_string();
+    if text.is_empty() && app.ae.pending_ids.is_empty() {
+        return;
+    }
+    // An open question in this thread without options: the text answers it.
+    send_text(app, &app.state.ae.thread.clone(), &text);
+    app.state.ae.input.clear();
+    app.state.ae.pending.clear();
+    app.state.ae.scroll = 0;
+}
+
+pub fn send_text(app: &mut App, thread: &str, text: &str) {
+    let attachments = std::mem::take(&mut app.ae.pending_ids);
+    let client_id = format!(
+        "edex-{}",
+        chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+    );
+    let (thread, text) = (thread.to_string(), text.to_string());
+    job(app, move |c| {
+        c.send_message(&thread, &text, &client_id, None, &attachments)
+            .err()
+            .map(|e| AeEvent::Error(format!("send: {e}")))
+    });
+}
+
+/// The launcher's `?` query: ask in main and show the answer streaming in the sidebar.
+pub fn ask(app: &mut App, platform: &mut Platform<AppEvent>, query: &str) {
+    if app.ae.client.is_none() {
+        crate::status::push_local_notification(
+            app,
+            platform,
+            "Aetheris",
+            "Not paired: pair this desktop in Settings → Aetheris.",
+        );
+        return;
+    }
+    send_text(app, "main", query);
+    open_thread(app, platform, "main");
+}
+
+pub fn answer_option(app: &mut App, item: usize, option: usize) {
+    if let Some(AeItem::Question { qid, .. }) = app.state.ae.items.get(item) {
+        let (qid, n) = (qid.clone(), (option + 1).to_string());
+        audit(&format!("answer {qid} = {n}"));
+        job(app, move |c| {
+            c.answer(&qid, &n)
+                .err()
+                .map(|e| AeEvent::Error(format!("answer: {e}")))
+        });
+    }
+}
+
+pub fn stop_turn(app: &mut App) {
+    let thread = app.state.ae.thread.clone();
+    if thread == "main" {
+        return;
+    }
+    job(app, move |c| match c.control(&thread, "interrupt") {
+        Ok(t) => Some(AeEvent::Status(t)),
+        Err(e) => Some(AeEvent::Error(format!("interrupt: {e}"))),
+    });
+}
+
+pub fn select_thread(app: &mut App, i: usize) {
+    if let Some(t) = app.state.ae.threads.get(i) {
+        let id = t.id.clone();
+        if id != app.state.ae.thread {
+            app.state.ae.thread = id;
+            app.state.ae.scroll = 0;
+            load_history(app);
+        }
+    }
+}
+
+fn capture(target: &str) -> Result<Vec<u8>, String> {
+    let cmd = match target {
+        "region" => "grim -g \"$(slurp)\" -",
+        "window" => "grim -g \"$(hyprctl activewindow -j | jq -r '\"\\(.at[0]),\\(.at[1]) \\(.size[0])x\\(.size[1])\"')\" -",
+        _ => "grim -",
+    };
+    let out = Command::new("sh")
+        .args(["-c", cmd])
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() && !out.stdout.is_empty() {
+        Ok(out.stdout)
+    } else {
+        Err("capture failed (cancelled?)".into())
+    }
+}
+
+fn clipboard_text() -> Result<String, String> {
+    let out = Command::new("wl-paste")
+        .args(["--no-newline", "--type", "text"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    } else {
+        Err("clipboard is empty or not text".into())
+    }
+}
+
+/// The owner clicked a "share" button: capture now, upload, attach to the next message.
+pub fn share(app: &mut App, what: u8) {
+    let Some(client) = app.ae.client.clone() else {
+        return;
+    };
+    let label = ["screen", "region", "window", "clipboard"][what.min(3) as usize].to_string();
+    let title = app.state.active_window.clone().unwrap_or_default();
+    let tx = events_sender(app);
+    // The pending list shows the label right away; the id is added when the upload finishes.
+    app.state.ae.pending.push(label.clone());
+    let pending_ids = Arc::new(Mutex::new(Vec::<String>::new()));
+    let ids = pending_ids.clone();
+    std::thread::spawn(move || {
+        let res = match label.as_str() {
+            "clipboard" => clipboard_text().and_then(|t| {
+                client
+                    .upload(t.into_bytes(), "text/plain", "clipboard.txt")
+                    .map_err(|e| e.to_string())
+            }),
+            target => capture(target).and_then(|png| {
+                let name = if target == "window" && !title.is_empty() {
+                    format!(
+                        "{}.png",
+                        title
+                            .chars()
+                            .filter(|c| c.is_alphanumeric() || *c == ' ')
+                            .take(40)
+                            .collect::<String>()
+                    )
+                } else {
+                    format!("{target}.png")
+                };
+                client
+                    .upload(png, "image/png", &name)
+                    .map_err(|e| e.to_string())
+            }),
+        };
+        match res {
+            Ok(att) => {
+                audit(&format!("shared {label} as {}", att.id));
+                if let Ok(mut v) = ids.lock() {
+                    v.push(att.id.clone());
+                }
+                send(
+                    &tx,
+                    AeEvent::Status(format!("attached {label}: {}", att.id)),
+                );
+                send(
+                    &tx,
+                    AeEvent::Event(Event {
+                        id: None,
+                        ts: 0.0,
+                        thread: "__edex_attached".into(),
+                        kind: "edex_attached".into(),
+                        turn: None,
+                        data: serde_json::json!({"id": att.id}),
+                    }),
+                );
+            }
+            Err(e) => send(&tx, AeEvent::Error(format!("share {label}: {e}"))),
+        }
+    });
+    let _ = pending_ids;
+}
+
+/// Internal: an attachment finished uploading (see `share`).
+pub fn attached(app: &mut App, id: &str) {
+    app.ae.pending_ids.push(id.to_string());
+}
+
+/// Push-to-talk: first call starts recording, second stops, uploads to `stt` and puts the
+/// text in the composer (the owner sends it).
+pub fn toggle_dictation(app: &mut App, platform: &mut Platform<AppEvent>) {
+    if !app.config.aetheris.dictation {
+        crate::status::push_local_notification(
+            app,
+            platform,
+            "Aetheris",
+            "Dictation is off (Settings → Aetheris).",
+        );
+        return;
+    }
+    if let Some((mut child, path)) = app.ae.recorder.take() {
+        let _ = Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status();
+        let _ = child.wait();
+        app.state.ae.recording = false;
+        let Some(client) = app.ae.client.clone() else {
+            return;
+        };
+        let tx = events_sender(app);
+        std::thread::spawn(move || {
+            let audio = std::fs::read(&path).unwrap_or_default();
+            let _ = std::fs::remove_file(&path);
+            match client.stt(audio, "audio/wav") {
+                Ok(text) => send(&tx, AeEvent::Dictated(text)),
+                Err(e) => send(&tx, AeEvent::Error(format!("dictation: {e}"))),
+            }
+        });
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("edex-dictation-{}.wav", std::process::id()));
+    match Command::new("pw-record")
+        .args(["--rate", "16000", "--channels", "1"])
+        .arg(&path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => {
+            app.ae.recorder = Some((child, path));
+            app.state.ae.recording = true;
+        }
+        Err(e) => warn!("pw-record: {e}"),
+    }
+}
+
+// ─── Device channel ─────────────────────────────────────────────────────────────
+
+fn on_channel(app: &mut App, platform: &mut Platform<AppEvent>, ev: ChannelEvent) {
+    match ev {
+        ChannelEvent::Hello { actions, .. } => {
+            info!(?actions, "aetheris device channel open");
+        }
+        ChannelEvent::Cancel { rid } => {
+            app.ae.requests.retain(|r| r.rid != rid);
+            app.state.approvals.retain(|a| a.rid != rid);
+            if app.state.approvals.is_empty() && app.state.overlay == Some(OverlayKind::Approval) {
+                app.close_overlay(platform);
+            }
+        }
+        ChannelEvent::Request(r) => {
+            audit(&format!(
+                "request {} {} {} reason={:?}",
+                r.rid, r.action, r.args, r.reason
+            ));
+            if r.action == "notify" {
+                let title = str_of(&r.args, "title");
+                let body = str_of(&r.args, "body");
+                crate::status::push_local_notification(app, platform, &title, &body);
+                post(
+                    app,
+                    DeviceResult {
+                        rid: r.rid,
+                        status: "approved".into(),
+                        ..Default::default()
+                    },
+                );
+                return;
+            }
+            let allowed_here = match r.action.as_str() {
+                "exec" | "open_url" => app.config.aetheris.desktop_actions,
+                "screenshot" | "clipboard" => app.config.aetheris.context_requests,
+                _ => false,
+            };
+            if !allowed_here {
+                post(
+                    app,
+                    DeviceResult {
+                        rid: r.rid,
+                        status: "denied".into(),
+                        error: Some("desktop actions are off on this device".into()),
+                        ..Default::default()
+                    },
+                );
+                return;
+            }
+            let detail = match r.action.as_str() {
+                "exec" => str_of(&r.args, "command"),
+                "open_url" => {
+                    let u = str_of(&r.args, "url");
+                    if u.is_empty() {
+                        format!("app: {}", str_of(&r.args, "app"))
+                    } else {
+                        u
+                    }
+                }
+                "screenshot" => format!("{} screenshot", {
+                    let t = str_of(&r.args, "target");
+                    if t.is_empty() {
+                        "screen".to_string()
+                    } else {
+                        t
+                    }
+                }),
+                _ => "the clipboard text".to_string(),
+            };
+            // "Always allow" patterns are exact strings, stored on this device only.
+            let pattern = format!("{}:{detail}", r.action);
+            if app.ae.allow.contains(&pattern) {
+                audit(&format!("auto-approved {} by pattern", r.rid));
+                run_request(app, r, Some(pattern));
+                return;
+            }
+            app.state.approvals.push(ApprovalView {
+                rid: r.rid.clone(),
+                action: r.action.clone(),
+                detail,
+                cwd: str_of(&r.args, "cwd"),
+                reason: r.reason.clone(),
+            });
+            app.ae.requests.push(r);
+            app.open_overlay(platform, OverlayKind::Approval);
+        }
+    }
+}
+
+fn post(app: &App, r: DeviceResult) {
+    audit(&format!("result {} {}", r.rid, r.status));
+    job(app, move |c| {
+        c.post_result(&r)
+            .err()
+            .map(|e| AeEvent::Error(format!("result: {e}")))
+    });
+}
+
+/// Approval card button: 0 approve once, 1 deny, 2 always allow.
+pub fn decide(app: &mut App, platform: &mut Platform<AppEvent>, choice: u8) {
+    if app.state.approvals.is_empty() {
+        app.close_overlay(platform);
+        return;
+    }
+    let view = app.state.approvals.remove(0);
+    let Some(pos) = app.ae.requests.iter().position(|r| r.rid == view.rid) else {
+        return;
+    };
+    let req = app.ae.requests.remove(pos);
+    match choice {
+        1 => post(
+            app,
+            DeviceResult {
+                rid: req.rid,
+                status: "denied".into(),
+                ..Default::default()
+            },
+        ),
+        _ => {
+            let pattern = (choice == 2).then(|| format!("{}:{}", req.action, view.detail));
+            if let Some(p) = &pattern {
+                app.ae.allow.push(p.clone());
+                let _ = std::fs::write(allow_path(), app.ae.allow.join("\n") + "\n");
+            }
+            run_request(app, req, pattern);
+        }
+    }
+    if app.state.approvals.is_empty() {
+        app.close_overlay(platform);
+    }
+}
+
+fn run_request(app: &App, r: aetheris_client::DeviceRequest, pattern: Option<String>) {
+    let Some(client) = app.ae.client.clone() else {
+        return;
+    };
+    let via_hypr = app.hypr.is_some();
+    std::thread::spawn(move || {
+        let mut res = DeviceResult {
+            rid: r.rid.clone(),
+            status: "approved".into(),
+            pattern,
+            ..Default::default()
+        };
+        match r.action.as_str() {
+            "exec" => {
+                let cmd = str_of(&r.args, "command");
+                let cwd = str_of(&r.args, "cwd");
+                let mut c = Command::new("sh");
+                c.args(["-c", &cmd]).stdin(Stdio::null());
+                if !cwd.is_empty() {
+                    c.current_dir(shell_path(&cwd));
+                }
+                match run_with_timeout(c, Duration::from_secs(r.timeout.clamp(5, 1800))) {
+                    Ok((out, err, code)) => {
+                        res.output = Some(out);
+                        res.stderr = Some(err);
+                        res.exit_code = Some(code);
+                    }
+                    Err(e) => {
+                        res.status = "error".into();
+                        res.error = Some(e);
+                    }
+                }
+            }
+            "open_url" => {
+                let url = str_of(&r.args, "url");
+                let target = if url.is_empty() {
+                    str_of(&r.args, "app")
+                } else {
+                    url
+                };
+                let cmd = if target.contains("://") {
+                    format!("xdg-open {}", launcher::desktop::shell_quote(&target))
+                } else {
+                    format!(
+                        "gtk-launch {0} || {0}",
+                        launcher::desktop::shell_quote(&target)
+                    )
+                };
+                if let Err(e) = launcher::runner::spawn_detached(&cmd, via_hypr) {
+                    res.status = "error".into();
+                    res.error = Some(e.to_string());
+                }
+            }
+            "screenshot" => {
+                let target = str_of(&r.args, "target");
+                match capture(if target.is_empty() { "screen" } else { &target }).and_then(|png| {
+                    client
+                        .upload(png, "image/png", "screenshot.png")
+                        .map_err(|e| e.to_string())
+                }) {
+                    Ok(att) => res.attachment = Some(att.id),
+                    Err(e) => {
+                        res.status = "error".into();
+                        res.error = Some(e);
+                    }
+                }
+            }
+            "clipboard" => match clipboard_text() {
+                Ok(t) => res.text = Some(t),
+                Err(e) => {
+                    res.status = "error".into();
+                    res.error = Some(e);
+                }
+            },
+            other => {
+                res.status = "error".into();
+                res.error = Some(format!("unsupported action {other}"));
+            }
+        }
+        audit(&format!(
+            "ran {} {} -> {} exit={:?}",
+            r.rid, r.action, res.status, res.exit_code
+        ));
+        if let Err(e) = client.post_result(&res) {
+            warn!("aetheris result {}: {e}", r.rid);
+        }
+    });
+}
+
+fn shell_path(p: &str) -> PathBuf {
+    match p.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join(rest),
+        None => PathBuf::from(p),
+    }
+}
+
+/// Run a command with a timeout; output capped at 200,000 characters per stream.
+fn run_with_timeout(mut c: Command, timeout: Duration) -> Result<(String, String, i32), String> {
+    let mut child = c
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut out = child.stdout.take();
+    let mut err = child.stderr.take();
+    let ot = std::thread::spawn(move || {
+        let mut s = Vec::new();
+        if let Some(o) = out.as_mut() {
+            let _ = std::io::Read::read_to_end(o, &mut s);
+        }
+        s
+    });
+    let et = std::thread::spawn(move || {
+        let mut s = Vec::new();
+        if let Some(e) = err.as_mut() {
+            let _ = std::io::Read::read_to_end(e, &mut s);
+        }
+        s
+    });
+    let start = Instant::now();
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st.code().unwrap_or(-1),
+            Ok(None) if start.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("timed out after {} s", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let cap = |v: Vec<u8>| {
+        String::from_utf8_lossy(&v)
+            .chars()
+            .take(200_000)
+            .collect::<String>()
+    };
+    Ok((
+        cap(ot.join().unwrap_or_default()),
+        cap(et.join().unwrap_or_default()),
+        code,
+    ))
+}
+
+// ─── Pairing ────────────────────────────────────────────────────────────────────
+
+/// Pair with `url` and `code`; the token goes to the Secret Service.
+pub fn pair(app: &mut App, url: &str, code: &str) {
+    let url = match aetheris_client::normalise_url(url) {
+        Ok(u) => u,
+        Err(e) => {
+            app.state.settings.status = Some(format!("bad URL: {e}"));
+            return;
+        }
+    };
+    app.config.aetheris.url = url.clone();
+    app.state.ae.instance = url.clone();
+    app.state.settings.status = Some("pairing…".into());
+    let code = code.trim().to_string();
+    let name = app.state.hostname.clone();
+    let tx = events_sender(app);
+    std::thread::spawn(move || {
+        let c = Client::new(&url, None);
+        let res = c
+            .instance()
+            .map_err(|e| format!("{url} does not answer as an Aetheris instance: {e}"))
+            .and_then(|_| c.pair(&code, &name).map_err(|e| e.to_string()))
+            .and_then(|p| {
+                aetheris_client::secret::store(&url, &p.token)
+                    .map_err(|e| format!("cannot store the token in the Secret Service: {e:#}"))?;
+                Ok((p.token, p.device.name, p.device.scopes))
+            });
+        send(&tx, AeEvent::Paired(res));
+    });
+}
+
+/// Forget the token here (the owner removes the device on the website to revoke it).
+pub fn unpair(app: &mut App) {
+    disconnect(app);
+    let url = app.config.aetheris.url.clone();
+    app.ae.token = None;
+    app.state.ae = Default::default();
+    std::thread::spawn(move || {
+        let _ = aetheris_client::secret::delete(&url);
+    });
+    app.state.settings.status = Some(
+        "Forgotten here. Remove the device in the web app's Settings → Devices to revoke it."
+            .into(),
+    );
+    sync_status(app);
+}
+
+/// Re-read the always-allow rules (after the settings cleared them).
+pub fn reload_allow(app: &mut App) {
+    app.ae.allow = std::fs::read_to_string(allow_path())
+        .map(|s| {
+            s.lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+}
+
+/// Reconnect after the device-action settings changed (caps are sent when the channel opens).
+pub fn reconnect(app: &mut App) {
+    if app.ae.token.is_some() {
+        connect(app);
+    }
+}
+
+/// Bar dot state.
+pub fn sync_status(app: &mut App) {
+    let ae = &app.state.ae;
+    app.state.aetheris = if !ae.paired {
+        AetherisStatus::Unpaired
+    } else if !ae.connected {
+        AetherisStatus::Offline
+    } else if !app.ae.open_questions.is_empty() {
+        AetherisStatus::Waiting
+    } else if ae.turn_open || ae.threads.iter().any(|t| t.state == "running") {
+        AetherisStatus::Working
+    } else {
+        AetherisStatus::Idle
+    };
+}
+
+/// `aetheris://pair?server=…&code=…` links.
+pub fn handle_link(app: &mut App, link: &str) -> Result<(), String> {
+    let (server, code) = aetheris_client::parse_pair_link(link)
+        .ok_or("not an aetheris://pair link with server and code")?;
+    pair(app, &server, &code);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exec_timeout_and_output() {
+        let mut c = Command::new("sh");
+        c.args(["-c", "echo hi; echo oops >&2; exit 3"]);
+        let (o, e, code) = run_with_timeout(c, Duration::from_secs(5)).unwrap();
+        assert_eq!((o.trim(), e.trim(), code), ("hi", "oops", 3));
+        let mut c = Command::new("sh");
+        c.args(["-c", "sleep 5"]);
+        assert!(run_with_timeout(c, Duration::from_millis(200)).is_err());
+    }
+}

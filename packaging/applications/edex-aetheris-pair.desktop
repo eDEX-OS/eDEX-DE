@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Pair eDEX-DE with Aetheris
+Comment=Opens aetheris://pair links in the eDEX-DE shell
+Exec=sh -c 'edex-de ipc action "aetheris-pair:$1"' edex-aetheris-pair %u
+Icon=edex-de
+NoDisplay=true
+MimeType=x-scheme-handler/aetheris;
+OnlyShowIn=eDEX-DE;

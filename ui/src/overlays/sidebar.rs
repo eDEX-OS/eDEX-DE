@@ -440,7 +440,7 @@ pub const CHEATSHEET: [(&str, &str); 30] = [
     ("Print", "Screenshot to ~/Pictures/Screenshots"),
     ("SUPER+SHIFT+R", "Start / stop screen recording"),
     ("SUPER+CTRL+P", "Next look preset"),
-    ("3 / 4 fingers", "Swipe workspaces / scratchpad"),
+    ("SUPER+SHIFT+D", "Dictate to Aetheris (push again to stop)"),
 ];
 
 pub fn draw_cheatsheet(ctx: &mut Ctx, screen: Rect, _state: &ShellState) {
