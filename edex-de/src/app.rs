@@ -29,6 +29,7 @@ use tracing::{debug, error, info, warn};
 use ui::{
     hit::HitMap,
     layout::PanelLayout,
+    motion,
     overlays::toasts::{required_height, TOAST_W},
     panels::terminal_view,
     shell::{osd_expired, render_overlay, render_strip, render_toasts},
@@ -712,7 +713,11 @@ impl App {
             return;
         }
         if self.state.overlay.is_some() {
-            self.close_overlay(platform);
+            // Switching overlays: the old one goes at once, the new one fades in.
+            self.close_overlay_now(platform);
+        }
+        if self.state.motion.closing.is_some() {
+            self.destroy_overlay_surfaces(platform);
         }
         let Some(idx) = self.active_output_index() else {
             warn!("no output to show the overlay on");
@@ -725,6 +730,14 @@ impl App {
             Ok(id) => {
                 self.outputs[idx].overlay = Some(id);
                 self.dirty.insert(id);
+                if self.state.animations {
+                    let dur = match kind {
+                        OverlayKind::LeftSidebar | OverlayKind::RightSidebar => motion::SLOW,
+                        OverlayKind::TrayMenu => motion::FAST,
+                        _ => motion::NORMAL,
+                    };
+                    self.state.motion.overlay = Some(motion::Anim::enter(Instant::now(), dur));
+                }
             }
             Err(e) => {
                 error!("cannot create overlay surface: {e:#}");
@@ -733,13 +746,59 @@ impl App {
         }
     }
 
+    /// Close the overlay: input goes back at once, the surface fades out and is destroyed when
+    /// the fade is done (see [`App::finish_overlay_close`]).
     pub fn close_overlay(&mut self, platform: &mut Platform<AppEvent>) {
+        let kind = self.state.overlay;
+        let has_surface = self.outputs.iter().any(|o| o.overlay.is_some());
+        if !(self.state.animations && kind.is_some() && has_surface) {
+            self.close_overlay_now(platform);
+            return;
+        }
+        self.overlay_state_closed();
+        self.state.motion.closing = kind;
+        self.state.motion.overlay = Some(motion::Anim::leave(Instant::now(), motion::FAST));
+        for shell in &self.outputs {
+            if let Some(id) = shell.overlay {
+                // Keys go back to the shell right away, not to the fading surface.
+                platform.drop_keyboard(id);
+                self.dirty.insert(id);
+            }
+        }
+        self.mark_canvas_dirty();
+    }
+
+    /// Destroy a fading-out overlay once its animation is over.
+    pub fn finish_overlay_close(&mut self, platform: &mut Platform<AppEvent>) {
+        if self.state.motion.closing.is_some()
+            && self
+                .state
+                .motion
+                .overlay
+                .is_none_or(|a| a.done(Instant::now()))
+        {
+            self.destroy_overlay_surfaces(platform);
+        }
+    }
+
+    fn overlay_state_closed(&mut self) {
         if self.state.overlay == Some(OverlayKind::TrayMenu) {
             crate::desktop::tray_menu_closed(self);
         }
         self.state.overlay = None;
         self.state.settings.form_state.editing = None;
         self.state.privacy.form_state.editing = None;
+    }
+
+    /// Close the overlay without a fade.
+    pub fn close_overlay_now(&mut self, platform: &mut Platform<AppEvent>) {
+        self.overlay_state_closed();
+        self.destroy_overlay_surfaces(platform);
+    }
+
+    fn destroy_overlay_surfaces(&mut self, platform: &mut Platform<AppEvent>) {
+        self.state.motion.closing = None;
+        self.state.motion.overlay = None;
         for shell in &mut self.outputs {
             if let Some(id) = shell.overlay.take() {
                 platform.destroy_surface(id);
@@ -762,7 +821,9 @@ impl App {
 
     /// Create, resize or destroy the toast surface to match the toasts/OSD in the state.
     pub fn sync_toast_surface(&mut self, platform: &mut Platform<AppEvent>) {
-        let want = !self.state.toasts.is_empty() || self.state.osd.is_some();
+        let want = !self.state.toasts.is_empty()
+            || self.state.osd.is_some()
+            || !self.state.motion.toasts_out.is_empty();
         let Some(idx) = self.active_output_index() else {
             return;
         };
@@ -1398,6 +1459,18 @@ impl App {
             Tick::Anim => {
                 let now = Instant::now();
                 self.state.now = now;
+                // Safety net for transitions: frame callbacks drive them, this makes sure a
+                // missed callback never leaves something half-faded.
+                self.finish_overlay_close(platform);
+                if self.state.motion.busy(now) {
+                    for shell in &self.outputs {
+                        if let Some(id) = shell.overlay {
+                            self.dirty.insert(id);
+                        }
+                    }
+                    self.mark_toast_dirty();
+                    self.render_dirty(platform);
+                }
                 let mut dirty = false;
                 if !self.state.boot.done {
                     self.state.boot.update(now);
@@ -1432,6 +1505,10 @@ impl App {
             }
             Tick::Toast => {
                 let now = Instant::now();
+                if !self.state.motion.busy(now) && self.state.motion.gc(now) {
+                    self.sync_toast_surface(platform);
+                    self.mark_toast_dirty();
+                }
                 let expired = self.store.expire(now);
                 let mut changed = !expired.is_empty();
                 for id in expired {
@@ -1496,6 +1573,22 @@ impl App {
                 self.dirty.insert(surface);
             }
             PlatformEvent::Frame { surface } => {
+                self.finish_overlay_close(platform);
+                // Keep drawing every frame while something is moving.
+                if self.state.animations && self.state.motion.busy(Instant::now()) {
+                    match platform.surface_role(surface) {
+                        Some(SurfaceRole::Overlay) | Some(SurfaceRole::Toast) => {
+                            self.dirty.insert(surface);
+                        }
+                        Some(SurfaceRole::Canvas) if self.state.motion.page.is_some() => {
+                            self.dirty.insert(surface);
+                        }
+                        _ => {}
+                    }
+                } else if self.state.motion.gc(Instant::now()) {
+                    self.sync_toast_surface(platform);
+                    self.mark_toast_dirty();
+                }
                 if self.dirty.contains(&surface) {
                     self.render_surface(platform, surface);
                 }

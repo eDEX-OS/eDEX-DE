@@ -227,3 +227,36 @@ pub fn measure_mono(
         / 10.0;
     (if w > 0.0 { w } else { size * 0.6 }, line_height)
 }
+
+/// Average advance per character of `sample` at `size` in `family` (UI text layout estimates).
+pub fn measure_avg(
+    font_system: &mut FontSystem,
+    family: Option<&str>,
+    size: f32,
+    sample: &str,
+) -> f32 {
+    let mut buffer = Buffer::new(font_system, Metrics::new(size, size * 1.4));
+    buffer.set_size(font_system, None, None);
+    let fam = match family {
+        Some(n) => Family::Name(n),
+        None => Family::Monospace,
+    };
+    buffer.set_text(
+        font_system,
+        sample,
+        &Attrs::new().family(fam),
+        Shaping::Advanced,
+        None,
+    );
+    buffer.shape_until_scroll(font_system, false);
+    let w = buffer
+        .layout_runs()
+        .map(|r| r.line_w)
+        .fold(0.0f32, f32::max);
+    let n = sample.chars().count().max(1) as f32;
+    if w > 0.0 {
+        w / n
+    } else {
+        size * 0.6
+    }
+}

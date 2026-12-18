@@ -12,7 +12,7 @@ use crate::{
 pub const HIT_TAB_BASE: u32 = 0xfff0_0000;
 pub const HIT_CLOSE: u32 = 0xffff_fff0;
 
-pub fn draw(ctx: &mut Ctx, screen: Rect, _state: &ShellState, forms: &TabbedForms) {
+pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState, forms: &TabbedForms) {
     let t = ctx.theme;
     let line = ctx.line();
     let w = (screen.w * 0.72).clamp(640.0, 1200.0);
@@ -76,7 +76,13 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, _state: &ShellState, forms: &TabbedForm
                 0.0
             },
     );
+    let mark = ctx.scene.mark();
     draw_form(ctx, content, forms);
+    if state.animations && state.motion.page_panel.is_none() {
+        let p = crate::motion::presence(state.motion.page, state.now);
+        ctx.scene
+            .fade_since(mark, 0.35 + 0.65 * p, 0.0, (1.0 - p) * 10.0);
+    }
     if let Some(status) = &forms.status {
         let r = Rect::new(
             content.x,

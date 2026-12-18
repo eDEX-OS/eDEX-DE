@@ -88,6 +88,13 @@ pub fn select_tab(app: &mut App, tab: usize) {
     f.active = tab.min(TABS.len() - 1);
     f.form_state = Default::default();
     rebuild(app);
+    if app.state.animations {
+        app.state.motion.page_panel = None;
+        app.state.motion.page = Some(ui::motion::Anim::enter(
+            std::time::Instant::now(),
+            ui::motion::NORMAL,
+        ));
+    }
 }
 
 pub fn rebuild(app: &mut App) {

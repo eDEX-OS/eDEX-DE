@@ -101,6 +101,7 @@ pub fn refresh_privacy(app: &mut App) {
 
 /// Rebuild the toast list in the shell state from the notification store.
 pub fn sync_toasts(app: &mut App) {
+    let old = std::mem::take(&mut app.state.toasts);
     app.state.toasts = app
         .store
         .active
@@ -119,6 +120,27 @@ pub fn sync_toasts(app: &mut App) {
             actions: n.actions.clone(),
         })
         .collect();
+    if app.state.animations {
+        let now = std::time::Instant::now();
+        let motion = &mut app.state.motion;
+        for t in &app.state.toasts {
+            if !old.iter().any(|o| o.id == t.id) {
+                motion
+                    .toasts_in
+                    .insert(t.id, ui::motion::Anim::enter(now, ui::motion::NORMAL));
+            }
+        }
+        for (i, o) in old.iter().enumerate() {
+            if !app.state.toasts.iter().any(|t| t.id == o.id) {
+                motion.toasts_in.remove(&o.id);
+                motion.toasts_out.push((
+                    i,
+                    o.clone(),
+                    ui::motion::Anim::leave(now, ui::motion::NORMAL),
+                ));
+            }
+        }
+    }
     app.state.status.unread_notifications = app.store.unread;
     app.state.status.dnd = app.store.dnd;
     // The history list is also shown by a classic panel tab: keep it current.
