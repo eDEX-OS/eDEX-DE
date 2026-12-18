@@ -805,12 +805,7 @@ pub fn toggle(app: &mut App, platform: &mut Platform<AppEvent>, id: &str) {
             app.system.send(SysRequest::BluetoothPower(on));
             app.state.status.bluetooth_on = on;
         }
-        "dnd" => {
-            app.store.dnd = !app.store.dnd;
-            app.config.notifications.dnd = app.store.dnd;
-            app.commit_config(platform, false);
-            crate::status::sync_toasts(app);
-        }
+        "dnd" => crate::overlays::toggle_dnd(app, platform),
         "night" => {
             app.config.display.night_light = !app.config.display.night_light;
             app.system.send(SysRequest::NightLight {

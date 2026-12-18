@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.7.0 — 2026-12-19
+
+* **Notifications drop down from the bar** (NOTIF item) instead of opening a full window:
+  history, clear all and do not disturb in one place. Right-click still toggles DND.
+* **Timed do not disturb**: "quiet for 1 hour" and "quiet until 08:00". The button shows
+  "DND UNTIL 14:54", the status bar shows DND, and when the time is up notifications come back
+  with a short note. Turning DND off (or on) by hand cancels the timer.
+
 ## 4.6.0 — 2026-12-19
 
 More drop-downs from the classic status bar:

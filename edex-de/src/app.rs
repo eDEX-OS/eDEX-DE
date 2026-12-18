@@ -94,6 +94,8 @@ pub struct App {
     /// left (fading out).
     pub hover: Option<(SurfaceId, ui::geometry::Rect, Instant)>,
     pub hover_out: Option<(SurfaceId, ui::geometry::Rect, Instant)>,
+    /// End of a timed do-not-disturb.
+    pub dnd_until: Option<chrono::DateTime<chrono::Local>>,
     /// Last quick-notes keystroke (autosave waits for a pause).
     pub notes_edited: Option<Instant>,
     pub opts: RunOptions,
@@ -300,6 +302,7 @@ impl App {
             hover: None,
             hover_out: None,
             notes_edited: None,
+            dnd_until: None,
             opts,
             config,
             watcher,
@@ -1508,6 +1511,7 @@ impl App {
                 self.tick_clock();
                 crate::aetheris::presence_tick(self);
                 crate::notes::autosave(self, false);
+                crate::overlays::dnd_tick(self, platform);
                 if self.watcher.as_ref().is_some_and(|w| w.changed()) {
                     self.reload_config(platform);
                 }

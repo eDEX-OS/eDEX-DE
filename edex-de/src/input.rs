@@ -6,7 +6,7 @@ use platform::{button, Cursor, KeyInput, Platform, SurfaceId, SurfaceRole};
 use ui::{
     hit::{HitTarget, PanelItem, ResizeHandle, StatusItem},
     keyboard::{action_for_keysym, find_key, KeyAction, ROWS},
-    overlays::notifications::{HIT_CLEAR_ALL, HIT_TOGGLE_DND},
+    overlays::notifications::{HIT_CLEAR_ALL, HIT_DND_HOUR, HIT_DND_MORNING, HIT_TOGGLE_DND},
     panels::terminal_view,
     state::{OverlayKind, PanelFocus},
 };
@@ -796,6 +796,8 @@ fn canvas_click(
             crate::overlays::clear_notifications(app, platform)
         }
         HitTarget::OverlayItem(HIT_TOGGLE_DND) => crate::overlays::toggle_dnd(app, platform),
+        HitTarget::OverlayItem(HIT_DND_HOUR) => crate::overlays::dnd_timed(app, platform, false),
+        HitTarget::OverlayItem(HIT_DND_MORNING) => crate::overlays::dnd_timed(app, platform, true),
         HitTarget::OverlayItem(id) => {
             if let Some(i) = app.state.notifications.rows.iter().position(|r| r.id == id) {
                 app.state.notifications.selected = i;
@@ -870,12 +872,9 @@ fn status_click(
         StatusItem::Network => pop(app, platform, Pop::Settings(st::TAB_NETWORK)),
         StatusItem::Notifications => {
             if btn == button::RIGHT {
-                app.store.dnd = !app.store.dnd;
-                app.config.notifications.dnd = app.store.dnd;
-                app.commit_config(platform, false);
-                crate::status::sync_toasts(app);
+                crate::overlays::toggle_dnd(app, platform);
             } else {
-                app.open_overlay(platform, OverlayKind::Notifications);
+                pop(app, platform, Pop::Notifications);
             }
         }
         StatusItem::Tailscale => pop(app, platform, Pop::Privacy(pv::TAB_TAILSCALE)),
