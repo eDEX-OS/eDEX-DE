@@ -94,7 +94,7 @@ pub fn form(app: &App) -> Form {
                 button(id::CLEAR_ALLOWED, "Forget every always-allow rule", "CLEAR"),
                 note(
                     0,
-                    "Nothing leaves this desktop without a click: the share buttons under the chat attach a screenshot, region, window or clipboard to your next message only when you press them. Each switch here also needs its grant in the web app (Settings → Devices): commands and links need "exec", screenshots and the clipboard need "context", interface control needs "Drive the interface". Every request and result is logged to ~/.local/state/edex-de/aetheris-actions.log.",
+                    "Nothing leaves this desktop without a click: the share buttons under the chat attach a screenshot, region, window or clipboard to your next message only when you press them. Each switch here also needs its grant in the web app (Settings → Devices): commands and links need \"exec\", screenshots and the clipboard need \"context\", interface control needs \"Drive the interface\". Every request and result is logged to ~/.local/state/edex-de/aetheris-actions.log.",
                 ),
             ],
         )
