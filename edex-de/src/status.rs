@@ -267,6 +267,9 @@ pub fn system_reply(app: &mut App, platform: &mut Platform<AppEvent>, reply: Sys
             rebuild = true;
         }
     }
+    // Bar segments and quick toggles read these (Wi-Fi showed OFF while connected).
+    crate::desktop::sync_status(app);
+    app.mark_canvas_dirty();
     if rebuild {
         match app.state.overlay {
             Some(OverlayKind::Settings) => crate::forms::settings::rebuild(app),

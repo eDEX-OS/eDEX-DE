@@ -4,6 +4,8 @@
 
 * Settings: long labels wrap instead of being cut off at the value column (found while testing
   every page in a KWin test session).
+* Quick toggles and the bar follow backend state changes right away (Wi-Fi showed OFF while
+  connected until something else refreshed the view).
 * **Aetheris can drive the eDEX interface** (opt-in: Settings → Aetheris → "may drive the eDEX
   interface"). A new device-channel action `ui` takes an `edex-de ipc` command — open or close
   panels and settings, focus the terminal, switch looks, read `state` and the on-screen text with
