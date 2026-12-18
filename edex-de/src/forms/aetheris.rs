@@ -87,14 +87,14 @@ pub fn form(app: &App) -> Form {
                 ),
                 toggle(
                     id::UI,
-                    "Aetheris may drive the eDEX interface (open panels and settings, switch tabs and looks, read what is on screen)",
+                    "Aetheris may drive the eDEX interface (open panels and settings, switch tabs and looks, read what is on screen). Also needs \"Drive the interface\" granted to this desktop in the web app's Settings → Devices",
                     c.ui_control,
                 ),
                 info(id::ALLOWED, "\"Always allow\" rules", format!("{allowed}")),
                 button(id::CLEAR_ALLOWED, "Forget every always-allow rule", "CLEAR"),
                 note(
                     0,
-                    "Nothing leaves this desktop without a click: the share buttons under the chat attach a screenshot, region, window or clipboard to your next message only when you press them. The web app must also grant this device the exec / context scopes. Every request and result is logged to ~/.local/state/edex-de/aetheris-actions.log.",
+                    "Nothing leaves this desktop without a click: the share buttons under the chat attach a screenshot, region, window or clipboard to your next message only when you press them. Each switch here also needs its grant in the web app (Settings → Devices): commands and links need "exec", screenshots and the clipboard need "context", interface control needs "Drive the interface". Every request and result is logged to ~/.local/state/edex-de/aetheris-actions.log.",
                 ),
             ],
         )
