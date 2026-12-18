@@ -42,7 +42,7 @@ install -Dm644 packaging/session/edex-de.desktop %{buildroot}%{_datadir}/wayland
 install -Dm644 -t %{buildroot}%{_datadir}/applications packaging/applications/*.desktop
 install -Dm644 packaging/session/edex-de-portals.conf %{buildroot}%{_datadir}/xdg-desktop-portal/edex-de-portals.conf
 install -Dm644 packaging/systemd/edex-de.service %{buildroot}%{_userunitdir}/edex-de.service
-install -Dm644 packaging/tmpfiles/edex-greeter.conf %{buildroot}%{_tmpfilesdir}/edex-greeter.conf
+install -Dm644 packaging/tmpfiles/edex-greeter.conf %{buildroot}%{_datadir}/edex-de/greetd/edex-greeter.tmpfiles
 install -Dm644 packaging/polkit/50-edex-greeter-power.rules %{buildroot}%{_datadir}/polkit-1/rules.d/50-edex-greeter-power.rules
 install -Dm644 packaging/greeter/greeter.toml %{buildroot}%{_sysconfdir}/edex-greeter/greeter.toml
 install -Dm644 packaging/greetd/config.toml %{buildroot}%{_datadir}/edex-de/greetd/config.toml
@@ -70,7 +70,6 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 %{_datadir}/applications/edex-aetheris-pair.desktop
 %{_datadir}/xdg-desktop-portal/edex-de-portals.conf
 %{_userunitdir}/edex-de.service
-%{_tmpfilesdir}/edex-greeter.conf
 %{_datadir}/polkit-1/rules.d/50-edex-greeter-power.rules
 %config(noreplace) %{_sysconfdir}/edex-greeter/greeter.toml
 %{_datadir}/edex-de/

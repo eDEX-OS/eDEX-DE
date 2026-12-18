@@ -89,7 +89,8 @@ package() {
     install -Dm644 -t "$pkgdir/usr/share/applications" packaging/applications/*.desktop
     install -Dm644 packaging/session/edex-de-portals.conf "$pkgdir/usr/share/xdg-desktop-portal/edex-de-portals.conf"
     install -Dm644 packaging/systemd/edex-de.service "$pkgdir/usr/lib/systemd/user/edex-de.service"
-    install -Dm644 packaging/tmpfiles/edex-greeter.conf "$pkgdir/usr/lib/tmpfiles.d/edex-greeter.conf"
+    # Only for the optional eDEX login screen (needs the greeter user from greetd).
+    install -Dm644 packaging/tmpfiles/edex-greeter.conf "$pkgdir/usr/share/edex-de/greetd/edex-greeter.tmpfiles"
     install -Dm644 packaging/polkit/50-edex-greeter-power.rules "$pkgdir/usr/share/polkit-1/rules.d/50-edex-greeter-power.rules"
     install -Dm644 packaging/greeter/greeter.toml "$pkgdir/etc/edex-greeter/greeter.toml"
     install -Dm644 packaging/greetd/config.toml "$pkgdir/usr/share/edex-de/greetd/config.toml"

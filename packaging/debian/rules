@@ -20,7 +20,7 @@ override_dh_auto_install:
 	install -Dm644 -t debian/edex-de/usr/share/applications packaging/applications/*.desktop
 	install -Dm644 packaging/session/edex-de-portals.conf debian/edex-de/usr/share/xdg-desktop-portal/edex-de-portals.conf
 	install -Dm644 packaging/systemd/edex-de.service debian/edex-de/usr/lib/systemd/user/edex-de.service
-	install -Dm644 packaging/tmpfiles/edex-greeter.conf debian/edex-de/usr/lib/tmpfiles.d/edex-greeter.conf
+	install -Dm644 packaging/tmpfiles/edex-greeter.conf debian/edex-de/usr/share/edex-de/greetd/edex-greeter.tmpfiles
 	install -Dm644 packaging/polkit/50-edex-greeter-power.rules debian/edex-de/usr/share/polkit-1/rules.d/50-edex-greeter-power.rules
 	install -Dm644 packaging/greeter/greeter.toml debian/edex-de/etc/edex-greeter/greeter.toml
 	install -Dm644 packaging/greetd/config.toml debian/edex-de/usr/share/edex-de/greetd/config.toml
