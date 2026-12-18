@@ -181,6 +181,14 @@ impl App {
             })
             .map_err(|e| anyhow::anyhow!("insert app channel: {e}"))?;
         let tx = Arc::new(Mutex::new(tx));
+        {
+            let tx = tx.clone();
+            launcher::runner::set_failure_hook(move |f| {
+                if let Ok(t) = tx.lock() {
+                    let _ = t.send(AppEvent::LaunchFailed(f));
+                }
+            });
+        }
 
         // Terminal
         let term_tx = tx.clone();
@@ -1637,6 +1645,10 @@ impl App {
             }
             AppEvent::Wallpaper(img) => crate::desktop::on_wallpaper(self, platform, img),
             AppEvent::Ae(ev) => crate::aetheris::on_event(self, platform, ev),
+            AppEvent::LaunchFailed(f) => {
+                let (summary, body) = launch_failure_text(&f);
+                crate::status::push_local_notification(self, platform, &summary, &body);
+            }
         }
     }
 
@@ -1821,4 +1833,34 @@ fn publish_greeter_theme(theme: &str) {
         let _ = std::fs::remove_file(&tmp);
         tracing::debug!("publishing the login theme: {e}");
     }
+}
+
+/// Toast text for an app that failed right after launch: what failed, how, its last output
+/// and where the full log is.
+fn launch_failure_text(f: &launcher::runner::LaunchFailure) -> (String, String) {
+    let tag = launcher::runner::log_tag(&f.command);
+    let prog = tag.trim_start_matches("edex-app-").to_string();
+    let how = match f.code {
+        Some(127) => "command not found".to_string(),
+        Some(c) => format!("exited with status {c}"),
+        None => "was killed".to_string(),
+    };
+    let tail: Vec<&str> = f
+        .output
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let last = tail[tail.len().saturating_sub(3)..].join("\n");
+    let mut body = if last.is_empty() {
+        format!("{how}, without printing anything.")
+    } else {
+        format!("{how}:\n{last}")
+    };
+    let out = f.output.to_ascii_lowercase();
+    if out.contains("32-bit") || out.contains("lib32") || out.contains("i386") {
+        body.push_str("\nSteam and many games need the 32-bit graphics drivers: enable [multilib] and install lib32-mesa plus lib32-vulkan-radeon or lib32-nvidia-utils.");
+    }
+    body.push_str(&format!("\nFull output: journalctl --user -t {tag}"));
+    (format!("{prog} failed to start"), body)
 }

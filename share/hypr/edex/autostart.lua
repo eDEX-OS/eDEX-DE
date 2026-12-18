@@ -6,11 +6,13 @@ local xdg = os.getenv("XDG_CONFIG_HOME") or (home .. "/.config")
 local idle_conf = xdg .. "/edex-de/hypr/hypridle.conf"
 local vars = "WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP HYPRLAND_INSTANCE_SIGNATURE"
     .. " QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_WAYLAND_DISABLE_WINDOWDECORATION GTK_THEME XCURSOR_SIZE XCURSOR_THEME HYPRCURSOR_SIZE"
-    .. " EDEX_GPU AQ_DRM_DEVICES GDK_BACKEND SDL_VIDEODRIVER CLUTTER_BACKEND MOZ_ENABLE_WAYLAND ELECTRON_OZONE_PLATFORM_HINT TERMINAL"
+    .. " EDEX_GPU AQ_DRM_DEVICES GDK_BACKEND CLUTTER_BACKEND MOZ_ENABLE_WAYLAND ELECTRON_OZONE_PLATFORM_HINT TERMINAL"
 
 hl.on("hyprland.start", function()
     hl.exec_cmd("dbus-update-activation-environment --systemd " .. vars)
     hl.exec_cmd("systemctl --user import-environment " .. vars)
+    -- Older eDEX sessions exported SDL_VIDEODRIVER=wayland, which breaks Steam; drop it.
+    hl.exec_cmd("systemctl --user unset-environment SDL_VIDEODRIVER")
     hl.exec_cmd("systemctl --user restart xdg-desktop-portal-hyprland.service xdg-desktop-portal.service")
     hl.exec_cmd("systemctl --user start hyprpolkitagent.service")
     -- hypridle reads the eDEX idle config (written by the shell; the shell starts hypridle itself
