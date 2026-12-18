@@ -195,7 +195,8 @@ config file.
   `~/.local/state/edex-de/aetheris-actions.log`.
 * **Interface control** (off by default): with "may drive the eDEX interface" on, Aetheris can use
   the `edex-de ipc` interface commands (open panels or settings, switch looks and tabs, read the
-  shell's state and on-screen text) through the device channel's `ui` action. It cannot run
+  shell's state and on-screen text) through the device channel's `ui` action; the web app grants it
+  with the same per-device exec permission as commands. It cannot run
   programs, quit the shell or touch power this way; every command shows an OSD and is logged.
 * **Dictation** (off by default): push-to-talk with `SUPER+SHIFT+D` or the MIC button records with
   PipeWire and transcribes on your instance; the text lands in the message box for you to send.

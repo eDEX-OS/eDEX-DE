@@ -11,7 +11,7 @@
   panels and settings, focus the terminal, switch looks, read `state` and the on-screen text with
   `screenshot-scene` — so Aetheris can, for example, read an error the shell shows and open the
   right settings page. Programs, power, quitting and installer actions are refused; every command
-  shows an OSD and is logged.
+  shows an OSD and is logged. The web app grants it with the device's exec permission.
 
 ## 4.0.0 — 2026-12-18
 
