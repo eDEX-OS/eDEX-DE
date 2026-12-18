@@ -41,6 +41,8 @@ struct Seg {
 }
 
 enum Part {
+    /// The Aetheris mark: a hexagon with an "A", in the given colour.
+    Mark(Color),
     /// A loaded icon (tray); falls back to the text when missing.
     Icon(std::sync::Arc<crate::scene::ImageData>),
     Text(String, Color),
@@ -48,7 +50,6 @@ enum Part {
     Hexes(Vec<(i32, bool, bool)>),
     /// Two mini meters (cpu, ram) 0..1.
     Meters(f32, f32),
-    Dot(Color),
 }
 
 pub fn height(state: &ShellState) -> f32 {
@@ -348,13 +349,19 @@ fn segment(name: &str, state: &ShellState, ctx: &Ctx) -> Option<Seg> {
             }
         }
         "aetheris" => {
-            let c = match state.aetheris {
-                AetherisStatus::Unpaired | AetherisStatus::Offline => t.text_dim,
-                AetherisStatus::Idle => t.accent,
-                AetherisStatus::Working => t.border,
-                AetherisStatus::Waiting => t.warning,
+            // The Aetheris mark (a hex "A" in the eDEX style) coloured by state, so it reads as
+            // Aetheris and not as an anonymous dot; unpaired says so and opens pairing.
+            let (c, hint) = match state.aetheris {
+                AetherisStatus::Unpaired => (t.text_dim, Some("pair")),
+                AetherisStatus::Offline => (t.warning, Some("offline")),
+                AetherisStatus::Idle => (t.accent, None),
+                AetherisStatus::Working => (t.border, None),
+                AetherisStatus::Waiting => (t.warning, Some("?")),
             };
-            let mut parts = vec![Part::Dot(c)];
+            let mut parts = vec![Part::Mark(c)];
+            if let Some(h) = hint {
+                parts.push(txt(h.into(), c));
+            }
             if s.unread_notifications > 0 && !s.dnd {
                 parts.push(txt(
                     format!("{} {}", glyph::BELL, s.unread_notifications),
@@ -392,7 +399,7 @@ fn part_w(ctx: &Ctx, p: &Part, h: f32) -> f32 {
         Part::Text(s, _) => text_w(ctx, s),
         Part::Hexes(ws) => ws.len() as f32 * ((h * 0.62).max(18.0).min(h) + 4.0),
         Part::Meters(..) => h * 1.4,
-        Part::Dot(_) => h * 0.42,
+        Part::Mark(_) => (h * 0.66).round(),
         Part::Icon(_) => (h * 0.62).round(),
     }
 }
@@ -508,11 +515,20 @@ fn place(ctx: &mut Ctx, segs: &[Seg], mut x: f32, bar: Rect, gap: f32, limit: Op
                             .push(Rect::new(px, bar.y, pw, h), HitTarget::Tray(pi));
                     }
                 }
-                Part::Dot(c) => {
-                    let d = h * 0.32;
-                    let r = Rect::new(px + (pw - d) / 2.0, bar.y + (h - d) / 2.0, d, d);
+                Part::Mark(c) => {
+                    let d = (h * 0.66).round();
+                    let r = Rect::new(px, bar.y + (h - d) / 2.0, d, d);
                     ctx.scene
-                        .shape(RectKind::Circle, r, *c, with_alpha(*c, 0.6), 1.0);
+                        .shape(RectKind::Hexagon, r, with_alpha(*c, 0.18), *c, 1.5);
+                    let fs = (d * 0.55).round().max(9.0);
+                    let lh = (fs * 1.4).round();
+                    ctx.scene.text_bold(
+                        Rect::new(r.x, r.y + (r.h - lh) / 2.0, r.w, lh),
+                        fs,
+                        *c,
+                        Align::Center,
+                        "A",
+                    );
                 }
             }
             px += pw + 6.0;

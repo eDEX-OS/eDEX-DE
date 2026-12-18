@@ -46,13 +46,17 @@ pub fn draw(ctx: &mut Ctx, area: Rect, state: &ShellState) {
     let x = area.right() - TOAST_W - 8.0;
 
     if let Some(osd) = &state.osd {
-        let r = Rect::new(x, y, TOAST_W, line * 3.0);
+        // A negative value is a plain message (preset switched, recording, …): no meter.
+        let meter = osd.value >= 0.0;
+        let r = Rect::new(x, y, TOAST_W, if meter { line * 3.0 } else { line + 16.0 });
         ctx.scene
             .panel(r, with_alpha(t.panel_bg, 0.95), t.border, 1.0, 0.5);
         let label = if osd.muted {
             format!("{}  MUTED", osd.label)
-        } else {
+        } else if meter {
             format!("{}  {:.0}%", osd.label, osd.value * 100.0)
+        } else {
+            osd.label.clone()
         };
         ctx.scene.text_bold(
             Rect::new(r.x + 12.0, r.y + 8.0, r.w - 24.0, line),
@@ -61,13 +65,15 @@ pub fn draw(ctx: &mut Ctx, area: Rect, state: &ShellState) {
             Align::Left,
             label,
         );
-        let bar = Rect::new(r.x + 12.0, r.y + line + 14.0, r.w - 24.0, 8.0);
-        ctx.scene.bar(
-            bar,
-            osd.value,
-            with_alpha(t.text_secondary, 0.2),
-            if osd.muted { t.text_dim } else { t.border },
-        );
+        if meter {
+            let bar = Rect::new(r.x + 12.0, r.y + line + 14.0, r.w - 24.0, 8.0);
+            ctx.scene.bar(
+                bar,
+                osd.value,
+                with_alpha(t.text_secondary, 0.2),
+                if osd.muted { t.text_dim } else { t.border },
+            );
+        }
         y += r.h + 8.0;
     }
 

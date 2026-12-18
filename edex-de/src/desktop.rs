@@ -175,7 +175,7 @@ pub fn set_preset(
     load_preset(app);
     app.commit_config(platform, true);
     let label = format!("LOOK: {}", app.desktop.preset.name.to_ascii_uppercase());
-    crate::ipc_handler::show_osd(app, platform, &label, 1.0, false);
+    crate::ipc_handler::show_osd(app, platform, &label, -1.0, false);
     Ok(())
 }
 
@@ -630,6 +630,10 @@ pub fn bar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: BarItem
             }
             app.toggle_overlay(platform, OverlayKind::LeftSidebar);
         }
+        BarItem::Aetheris if app.state.aetheris == ui::state::AetherisStatus::Unpaired => {
+            app.open_overlay(platform, OverlayKind::Settings);
+            crate::forms::settings::select_tab(app, crate::forms::settings::TAB_AETHERIS);
+        }
         BarItem::Aetheris => {
             if let Some(i) = app
                 .state
@@ -822,7 +826,7 @@ pub fn toggle_recording(app: &mut App, platform: &mut Platform<AppEvent>) {
                 app,
                 platform,
                 "RECORDING  //  SUPER+SHIFT+R TO STOP",
-                1.0,
+                -1.0,
                 false,
             );
         }

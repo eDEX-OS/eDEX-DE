@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.0.0-beta.2 — 2026-12-18
+
+* **The Aetheris indicator is a real mark.** The bar showed a bare dot that was grey while not paired,
+  which read as a broken logo. It is now a hex "A" coloured by state (grey + "pair" when not paired,
+  amber "offline", green idle, cyan working, amber "?" when a question waits); clicking it while
+  unpaired opens Settings → Aetheris.
+* The desktop bar is its own Top-layer surface, so it stays clickable over maximized windows.
+* Look gallery: every preset as a live thumbnail (Settings → Look → GALLERY, `edex-de ipc toggle gallery`).
+* Message-only OSDs (preset switched, recording) no longer show a meaningless "100%".
+* Installing without greetd no longer errors: the greeter's tmpfiles entry ships in
+  `/usr/share/edex-de/greetd/` and is installed only when setting up the eDEX login screen.
+
 ## 4.0.0-beta.1 — 2026-12-18
 
 eDEX-DE becomes a daily desktop: look presets, a practical desktop mode and Aetheris built in.
