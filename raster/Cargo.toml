@@ -1,0 +1,17 @@
+[package]
+name = "raster"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "eDEX-DE image loading: PNG/JPEG decoding and SVG rasterisation into ui::scene::ImageData"
+
+[dependencies]
+ui = { path = "../ui" }
+image = { workspace = true, features = ["jpeg"] }
+resvg = { workspace = true }
+anyhow = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
