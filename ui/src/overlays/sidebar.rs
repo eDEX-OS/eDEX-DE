@@ -267,22 +267,47 @@ pub fn media(ctx: &mut Ctx, r: Rect, state: &ShellState) {
     };
     ctx.scene
         .fill_rounded(r, with_alpha(t.border, 0.06), state.look.radius);
+    // Album art on the left when the player provides it; the text moves over.
+    let art = m.art.as_ref().and_then(|k| state.icons.get(k));
+    let side = (r.h - 8.0).min(line * 3.6).max(0.0);
+    let tx = if let Some(img) = art {
+        let ar = Rect::new(r.x + 4.0, r.y + 4.0, side, side);
+        ctx.scene.image(
+            ar,
+            img,
+            crate::scene::ImageOptions::icon().radius(state.look.radius.min(6.0)),
+        );
+        r.x + side + 12.0
+    } else {
+        r.x + 8.0
+    };
+    let tw = r.right() - 8.0 - tx;
+    let title = ctx.fit_text(&m.title, tw, ctx.font());
     ctx.scene.text_bold(
-        Rect::new(r.x + 8.0, r.y + 4.0, r.w - 16.0, line),
+        Rect::new(tx, r.y + 4.0, tw, line),
         ctx.font(),
         t.text_primary,
         Align::Left,
-        m.title.clone(),
+        title,
     );
+    let sub = ctx.fit_text(&format!("{}  ·  {}", m.artist, m.player), tw, ctx.small());
     ctx.label_small(
-        Rect::new(r.x + 8.0, r.y + 4.0 + line, r.w - 16.0, line),
-        &format!("{}  ·  {}", m.artist, m.player),
+        Rect::new(tx, r.y + 4.0 + line, tw, line),
+        &sub,
         t.text_secondary,
     );
     if let (Some(p), Some(len)) = (m.position, m.length) {
         if len > 0.0 {
+            let fmt = |s: f64| format!("{}:{:02}", (s / 60.0) as u32, (s % 60.0) as u32);
+            ctx.scene.text_aligned(
+                Rect::new(tx, r.y + line * 1.9, tw, line),
+                ctx.small(),
+                t.text_dim,
+                Align::Right,
+                format!("{} / {}", fmt(p), fmt(len)),
+            );
             ctx.scene.bar(
-                Rect::new(r.x + 8.0, r.y + line * 2.2, r.w - 16.0, 3.0),
+                Rect::new(tx, r.y + line * 2.2, tw * 0.7, 3.0),
                 (p / len) as f32,
                 with_alpha(t.border, 0.15),
                 t.border,
@@ -291,7 +316,7 @@ pub fn media(ctx: &mut Ctx, r: Rect, state: &ShellState) {
     }
     let bw = line * 2.0;
     let by = r.y + line * 2.6;
-    let bx = r.x + (r.w - bw * 3.0 - 16.0) / 2.0;
+    let bx = tx + (r.right() - tx - bw * 3.0 - 16.0) / 2.0;
     for (i, (g, item)) in [
         (glyph::PREV, SidebarItem::MediaPrev),
         (

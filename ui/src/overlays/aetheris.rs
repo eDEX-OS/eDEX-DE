@@ -27,9 +27,21 @@ pub struct ComposerLayout {
 /// Lay the composer value out for an input `width` wide (8 px text inset each side), keeping
 /// the caret's line in view. Shared by drawing and click handling.
 pub fn composer_layout(input: &str, caret: usize, width: f32, char_w: f32) -> ComposerLayout {
+    text_layout(input, caret, width, char_w, COMPOSER_LINES)
+}
+
+/// Wrapped layout of an editable text `width` wide showing at most `max_lines`, scrolled so
+/// the caret's line is visible (the composer, quick notes).
+pub fn text_layout(
+    input: &str,
+    caret: usize,
+    width: f32,
+    char_w: f32,
+    max_lines: usize,
+) -> ComposerLayout {
     let cols = ((width - 16.0) / char_w.max(1.0)).floor().max(4.0) as usize;
     let lines = rich::wrap_input(input, cols);
-    let visible = lines.len().clamp(1, COMPOSER_LINES);
+    let visible = lines.len().clamp(1, max_lines.max(1));
     let cl = rich::caret_line(&lines, caret);
     let first = cl.saturating_sub(visible - 1).min(lines.len() - visible);
     ComposerLayout {
@@ -60,6 +72,32 @@ fn draw_composer(
     anchor: Option<usize>,
     editing: bool,
 ) {
+    draw_text_editor(
+        ctx,
+        rect,
+        input,
+        comp,
+        caret,
+        anchor,
+        editing,
+        "message Aetheris…  (Enter sends, Shift+Enter new line)",
+        HitTarget::Sidebar(SidebarItem::AeInput),
+    );
+}
+
+/// A wrapped, multi-line text box with caret and selection (see [`text_layout`]).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text_editor(
+    ctx: &mut Ctx,
+    rect: Rect,
+    input: &str,
+    comp: &ComposerLayout,
+    caret: usize,
+    anchor: Option<usize>,
+    editing: bool,
+    placeholder: &str,
+    target: HitTarget,
+) {
     let t = ctx.theme;
     let line = ctx.line();
     let cw = crate::widgets::char_w(ctx.metrics);
@@ -74,16 +112,11 @@ fn draw_composer(
         1.0,
         if editing { 0.6 } else { 0.0 },
     );
-    ctx.hits
-        .push(rect, HitTarget::Sidebar(SidebarItem::AeInput));
+    ctx.hits.push(rect, target);
     let x0 = rect.x + 8.0;
     let y0 = rect.y + line * 0.3;
     if input.is_empty() && !editing {
-        let p = ctx.fit_text(
-            "message Aetheris…  (Enter sends, Shift+Enter new line)",
-            rect.w - 16.0,
-            ctx.font(),
-        );
+        let p = ctx.fit_text(placeholder, rect.w - 16.0, ctx.font());
         ctx.label(Rect::new(x0, y0, rect.w - 16.0, line), &p, t.text_dim);
         return;
     }

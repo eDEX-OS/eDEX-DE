@@ -68,6 +68,8 @@ pub enum SidebarItem {
     AeOption(usize, usize),
     AeScrollUp,
     AeScrollDown,
+    /// The quick notes editor.
+    NotesArea,
 }
 
 /// Which classic side panel.
@@ -170,6 +172,15 @@ impl HitMap {
             .find(|(r, _)| r.contains(x, y))
             .map(|(_, t)| *t)
             .unwrap_or(HitTarget::None)
+    }
+
+    /// The topmost entry under (`x`, `y`) with its rectangle.
+    pub fn resolve_rect(&self, x: f32, y: f32) -> Option<(Rect, HitTarget)> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|(r, _)| r.contains(x, y))
+            .copied()
     }
 
     pub fn rect_of(&self, target: HitTarget) -> Option<Rect> {

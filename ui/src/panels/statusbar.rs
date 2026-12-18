@@ -155,7 +155,7 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
             } else {
                 t.text_dim
             },
-            item: StatusItem::Network,
+            item: StatusItem::Bluetooth,
         },
         Indicator {
             text: format!(
@@ -188,6 +188,53 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
         );
         ctx.hits.push(r, HitTarget::Status(ind.item));
         rx -= w + 12.0;
+    }
+
+    // Live machine readout in the free middle: CPU, RAM, the busiest GPU, hottest sensor.
+    let si = &state.sysinfo;
+    let cpu = if si.cpu_cores.is_empty() {
+        0.0
+    } else {
+        si.cpu_cores.iter().sum::<f32>() / si.cpu_cores.len() as f32
+    };
+    let mut parts = vec![match si.cpu_temp_c {
+        Some(c) => format!("CPU {cpu:.0}% {c:.0}°"),
+        None => format!("CPU {cpu:.0}%"),
+    }];
+    if si.ram_total_kb > 0 {
+        parts.push(format!(
+            "RAM {:.0}%",
+            si.ram_used_kb as f32 / si.ram_total_kb as f32 * 100.0
+        ));
+    }
+    if let Some(g) = si.gpus.iter().max_by(|a, b| {
+        a.busy_pct
+            .unwrap_or(0.0)
+            .total_cmp(&b.busy_pct.unwrap_or(0.0))
+    }) {
+        let mut gp = format!("GPU {:.0}%", g.busy_pct.unwrap_or(0.0));
+        if let Some(c) = g.temp_c {
+            gp.push_str(&format!(" {c:.0}°"));
+        }
+        parts.push(gp);
+    }
+    let readout = parts.join("  ·  ");
+    let free = Rect::new(x + 12.0, rect.y, (rx - x - 24.0).max(0.0), line);
+    let readout = ctx.fit_text(&readout, free.w, size);
+    if !readout.is_empty() {
+        let hot = si.cpu_temp_c.is_some_and(|c| c >= 85.0);
+        ctx.scene.text_aligned(
+            Rect::new(
+                free.x,
+                free.y + (line - ctx.metrics.line) / 2.0,
+                free.w,
+                ctx.metrics.line,
+            ),
+            size,
+            if hot { t.warning } else { t.text_dim },
+            Align::Center,
+            readout,
+        );
     }
 }
 

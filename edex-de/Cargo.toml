@@ -27,6 +27,8 @@ system = { path = "../system" }
 desktop-bus = { path = "../desktop-bus" }
 aetheris-client = { path = "../aetheris-client" }
 raster = { path = "../raster" }
+# Album art over http(s) (same build as aetheris-client's).
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 image = { workspace = true }
 calloop = { workspace = true }
 xkbcommon = { workspace = true }

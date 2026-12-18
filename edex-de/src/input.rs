@@ -66,6 +66,10 @@ pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInpu
         crate::panels::composer_key(app, platform, key);
         return;
     }
+    if app.state.focus == PanelFocus::Notes {
+        crate::notes::key(app, platform, key);
+        return;
+    }
     let m = key.modifiers;
     // Global shell shortcuts.
     if m.ctrl && m.shift {
@@ -95,7 +99,9 @@ pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInpu
             ks::KEY_F | ks::KEY_f => {
                 app.state.focus = match app.state.focus {
                     PanelFocus::Terminal => PanelFocus::Filesystem,
-                    PanelFocus::Filesystem | PanelFocus::Aetheris => PanelFocus::Terminal,
+                    PanelFocus::Filesystem | PanelFocus::Aetheris | PanelFocus::Notes => {
+                        PanelFocus::Terminal
+                    }
                 };
                 app.mark_canvas_dirty();
                 return;
@@ -145,6 +151,7 @@ pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInpu
     match app.state.focus {
         PanelFocus::Filesystem => filesystem_key(app, key),
         PanelFocus::Aetheris => crate::panels::composer_key(app, platform, key),
+        PanelFocus::Notes => crate::notes::key(app, platform, key),
         PanelFocus::Terminal => {
             if app.terminal.active_exited()
                 && matches!(key.keysym, ks::KEY_Return | ks::KEY_KP_Enter)
@@ -337,6 +344,8 @@ fn onscreen_key(app: &mut App, platform: &mut Platform<AppEvent>, row: usize, co
         filesystem_key(app, &input);
     } else if app.state.focus == PanelFocus::Aetheris {
         crate::panels::composer_key(app, platform, &input);
+    } else if app.state.focus == PanelFocus::Notes {
+        crate::notes::key(app, platform, &input);
     } else {
         app.terminal.key_press(keysym, input.text.as_deref(), mods);
     }
@@ -363,6 +372,44 @@ fn terminal_cell(app: &App, surface: SurfaceId, x: f64, y: f64) -> Option<(usize
     Some((col, row))
 }
 
+/// Track the interactive element under the pointer so it can be highlighted (with a short
+/// fade in and out, see `App::hover`).
+pub fn update_hover(app: &mut App, surface: SurfaceId, x: f64, y: f64) {
+    let found = app
+        .hits
+        .get(&surface)
+        .and_then(|h| h.resolve_rect(x as f32, y as f32))
+        .filter(|(r, t)| hoverable(*t) && r.w * r.h < 400.0 * 300.0);
+    let now = std::time::Instant::now();
+    let current = app.hover.map(|(s, r, _)| (s, r));
+    let next = found.map(|(r, _)| (surface, r));
+    if current == next {
+        return;
+    }
+    if let Some((s, r, _)) = app.hover.take() {
+        app.hover_out = Some((s, r, now));
+        app.mark_surface_dirty(s);
+    }
+    if let Some((s, r)) = next {
+        app.hover = Some((s, r, now));
+        app.mark_surface_dirty(s);
+    }
+}
+
+fn hoverable(t: HitTarget) -> bool {
+    !matches!(
+        t,
+        HitTarget::None
+            | HitTarget::OverlayClose
+            | HitTarget::OverlayPanel
+            | HitTarget::TerminalArea
+            | HitTarget::FilesystemArea
+            | HitTarget::ResizeHandle(_)
+            | HitTarget::KeyboardKey(..)
+            | HitTarget::Toast(_)
+    )
+}
+
 pub fn pointer_motion(
     app: &mut App,
     platform: &mut Platform<AppEvent>,
@@ -371,6 +418,7 @@ pub fn pointer_motion(
     y: f64,
 ) {
     let role = platform.surface_role(surface);
+    update_hover(app, surface, x, y);
     if role != Some(SurfaceRole::Canvas) {
         let t = hit(app, surface, x, y);
         platform.set_cursor(if matches!(t, HitTarget::None | HitTarget::OverlayPanel) {

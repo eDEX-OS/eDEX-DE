@@ -90,6 +90,12 @@ pub struct App {
     pub popover: Option<crate::popover::Pop>,
     /// The popover a bar click just closed (so clicking its own item toggles it off).
     pub popover_just_closed: Option<(crate::popover::Pop, Instant)>,
+    /// The interactive element under the pointer (surface, rect, since) and the one it just
+    /// left (fading out).
+    pub hover: Option<(SurfaceId, ui::geometry::Rect, Instant)>,
+    pub hover_out: Option<(SurfaceId, ui::geometry::Rect, Instant)>,
+    /// Last quick-notes keystroke (autosave waits for a pause).
+    pub notes_edited: Option<Instant>,
     pub opts: RunOptions,
     pub config: Config,
     pub watcher: Option<ConfigWatcher>,
@@ -291,6 +297,9 @@ impl App {
         let mut app = Self {
             popover: None,
             popover_just_closed: None,
+            hover: None,
+            hover_out: None,
+            notes_edited: None,
             opts,
             config,
             watcher,
@@ -377,6 +386,7 @@ impl App {
         app.system.send(SysRequest::BluetoothQuery);
         app.system.send(SysRequest::PowerQuery);
 
+        crate::notes::load(&mut app);
         for out in platform.outputs() {
             app.add_output(platform, out.id);
         }
@@ -774,6 +784,55 @@ impl App {
         self.mark_canvas_dirty();
     }
 
+    /// Hover highlight for surface `id`: a soft accent tint behind the element under the
+    /// pointer, fading in, and the previous one fading out.
+    fn draw_hover(&mut self, id: SurfaceId, scene: &mut ui::Scene) {
+        let now = Instant::now();
+        let t = &self.state.theme;
+        let anim = self.state.animations;
+        let mut tint = |rect: ui::geometry::Rect, p: f32| {
+            if p > 0.01 {
+                let c = ui::geometry::with_alpha(t.border, 0.13 * p);
+                scene.fill_rounded(rect, c, 3.0);
+            }
+        };
+        if let Some((s, r, since)) = self.hover {
+            if s == id {
+                let p = if anim {
+                    motion::Anim::enter(since, motion::FAST).presence(now)
+                } else {
+                    1.0
+                };
+                tint(r, p);
+            }
+        }
+        if let Some((s, r, since)) = self.hover_out {
+            if s == id {
+                let a = motion::Anim::leave(since, motion::FAST);
+                if anim && !a.done(now) {
+                    tint(r, a.presence(now));
+                } else {
+                    self.hover_out = None;
+                }
+            }
+        }
+    }
+
+    /// Whether a hover fade is still running on `id`.
+    pub fn hover_animating(&self, id: SurfaceId) -> bool {
+        let now = Instant::now();
+        self.state.animations
+            && (self.hover.is_some_and(|(s, _, t)| {
+                s == id && !motion::Anim::enter(t, motion::FAST).done(now)
+            }) || self.hover_out.is_some_and(|(s, _, t)| {
+                s == id && !motion::Anim::leave(t, motion::FAST).done(now)
+            }))
+    }
+
+    pub fn mark_surface_dirty(&mut self, id: SurfaceId) {
+        self.dirty.insert(id);
+    }
+
     /// Destroy a fading-out overlay once its animation is over.
     pub fn finish_overlay_close(&mut self, platform: &mut Platform<AppEvent>) {
         if self.state.motion.closing.is_some()
@@ -1003,6 +1062,8 @@ impl App {
             self.dirty.remove(&id);
             return;
         };
+        let mut rendered = rendered;
+        self.draw_hover(id, &mut rendered.scene);
         self.hits.insert(id, rendered.hits);
         if !platform.request_frame(id) {
             return;
@@ -1446,6 +1507,7 @@ impl App {
                 }
                 self.tick_clock();
                 crate::aetheris::presence_tick(self);
+                crate::notes::autosave(self, false);
                 if self.watcher.as_ref().is_some_and(|w| w.changed()) {
                     self.reload_config(platform);
                 }
@@ -1591,6 +1653,9 @@ impl App {
             }
             PlatformEvent::Frame { surface } => {
                 self.finish_overlay_close(platform);
+                if self.hover_animating(surface) {
+                    self.dirty.insert(surface);
+                }
                 // Keep drawing every frame while something is moving.
                 if self.state.animations && self.state.motion.busy(Instant::now()) {
                     match platform.surface_role(surface) {
@@ -1657,6 +1722,11 @@ impl App {
                     crate::desktop::dock_hover(self, platform, false);
                 }
                 self.pointer.remove(&surface);
+                if let Some((s, r, _)) = self.hover.filter(|(s, _, _)| *s == surface) {
+                    self.hover = None;
+                    self.hover_out = Some((s, r, Instant::now()));
+                    self.dirty.insert(s);
+                }
                 self.state.keyboard.hover = None;
                 self.state.resize.hover = None;
                 self.mark_canvas_dirty();
@@ -1702,6 +1772,8 @@ impl App {
                     self.mark_overlay_dirty();
                 } else if self.state.focus == ui::state::PanelFocus::Aetheris {
                     crate::panels::paste(self, &text);
+                } else if self.state.focus == ui::state::PanelFocus::Notes {
+                    crate::notes::paste(self, &text);
                 } else {
                     self.terminal.paste(&text);
                 }
@@ -1906,6 +1978,7 @@ pub fn run(opts: RunOptions) -> Result<i32> {
             last_flush = Instant::now();
         }
     }
+    crate::notes::autosave(&mut app, true);
     app.shutdown();
     if smoke.is_some() {
         let report = crate::ipc_handler::state_json(&app, &platform);

@@ -22,6 +22,8 @@ pub enum IconSource {
     },
     /// An image file at its natural aspect (wallpapers use `raster::load_wallpaper` instead).
     File(PathBuf),
+    /// An image on the web (album art), cached under `~/.cache/edex-de/art`.
+    Url(String),
 }
 
 /// Requests icons once per key; a single worker thread does the lookups.
@@ -61,6 +63,7 @@ impl IconLoader {
 fn load(src: &IconSource, size: u32) -> Option<ImageData> {
     let path = match src {
         IconSource::File(p) => p.clone(),
+        IconSource::Url(url) => fetch_cached(url)?,
         IconSource::Named { name, extra_dirs } => {
             let direct = extra_dirs
                 .iter()
@@ -75,4 +78,81 @@ fn load(src: &IconSource, size: u32) -> Option<ImageData> {
         }
     };
     raster::load_icon(&path, size).ok()
+}
+
+/// Download `url` once into the art cache (at most 8 MiB, 5 s timeout) and return the file.
+fn fetch_cached(url: &str) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut h);
+    let dir = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?
+        .join("edex-de/art");
+    let file = dir.join(format!("{:016x}", h.finish()));
+    if file.exists() {
+        return Some(file);
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(5)))
+        .build()
+        .into();
+    let mut resp = agent.get(url).call().ok()?;
+    let bytes = resp
+        .body_mut()
+        .with_config()
+        .limit(8 * 1024 * 1024)
+        .read_to_vec()
+        .ok()?;
+    let tmp = file.with_extension("part");
+    std::fs::write(&tmp, &bytes).ok()?;
+    std::fs::rename(&tmp, &file).ok()?;
+    Some(file)
+}
+
+/// Turn an MPRIS `artUrl` into an icon source (file:// paths are decoded; http(s) is fetched).
+pub fn art_source(url: &str) -> Option<IconSource> {
+    if let Some(rest) = url.strip_prefix("file://") {
+        let mut out = Vec::with_capacity(rest.len());
+        let b = rest.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' && i + 2 < b.len() {
+                if let Ok(v) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(b[i]);
+            i += 1;
+        }
+        let path = PathBuf::from(std::ffi::OsStr::from_bytes(&out));
+        return Some(IconSource::File(path));
+    }
+    if url.starts_with("https://") || url.starts_with("http://") {
+        return Some(IconSource::Url(url.to_string()));
+    }
+    None
+}
+
+use std::os::unix::ffi::OsStrExt;
+
+#[cfg(test)]
+mod art_tests {
+    use super::*;
+
+    #[test]
+    fn art_urls() {
+        match art_source("file:///tmp/My%20Cover.png") {
+            Some(IconSource::File(p)) => assert_eq!(p, PathBuf::from("/tmp/My Cover.png")),
+            _ => panic!("file url"),
+        }
+        assert!(matches!(
+            art_source("https://i.scdn.co/image/ab67"),
+            Some(IconSource::Url(_))
+        ));
+        assert!(art_source("data:image/png;base64,xx").is_none());
+    }
 }

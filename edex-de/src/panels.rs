@@ -256,6 +256,10 @@ pub fn sidebar_click(
         crate::aetheris::touch(app);
     }
     match item {
+        SidebarItem::NotesArea => {
+            crate::notes::click(app, platform, x, y);
+            return;
+        }
         SidebarItem::AeInput => {
             let metrics = app.state.metrics;
             let ae = &mut app.state.ae;
