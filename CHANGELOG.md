@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.0.1 — unreleased
+
+* **Aetheris can drive the eDEX interface** (opt-in: Settings → Aetheris → "may drive the eDEX
+  interface"). A new device-channel action `ui` takes an `edex-de ipc` command — open or close
+  panels and settings, focus the terminal, switch looks, read `state` and the on-screen text with
+  `screenshot-scene` — so Aetheris can, for example, read an error the shell shows and open the
+  right settings page. Programs, power, quitting and installer actions are refused; every command
+  shows an OSD and is logged.
+
 ## 4.0.0 — 2026-12-18
 
 The first stable 4.0: everything in 4.0.0-beta.1 below, plus fixes from the first real-hardware run.

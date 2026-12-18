@@ -19,6 +19,7 @@ mod id {
     pub const DICTATION: u32 = 3013;
     pub const ALLOWED: u32 = 3014;
     pub const CLEAR_ALLOWED: u32 = 3015;
+    pub const UI: u32 = 3016;
 }
 
 pub fn form(app: &App) -> Form {
@@ -84,6 +85,11 @@ pub fn form(app: &App) -> Form {
                     "Aetheris may ask for a screenshot or the clipboard (each request shows an approval card)",
                     c.context_requests,
                 ),
+                toggle(
+                    id::UI,
+                    "Aetheris may drive the eDEX interface (open panels and settings, switch tabs and looks, read what is on screen)",
+                    c.ui_control,
+                ),
                 info(id::ALLOWED, "\"Always allow\" rules", format!("{allowed}")),
                 button(id::CLEAR_ALLOWED, "Forget every always-allow rule", "CLEAR"),
                 note(
@@ -129,6 +135,11 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         (id::CONTEXT, Change::Toggle(v)) => {
             app.config.aetheris.context_requests = v;
+            app.commit_config(platform, false);
+            crate::aetheris::reconnect(app);
+        }
+        (id::UI, Change::Toggle(v)) => {
+            app.config.aetheris.ui_control = v;
             app.commit_config(platform, false);
             crate::aetheris::reconnect(app);
         }

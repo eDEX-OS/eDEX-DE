@@ -323,6 +323,9 @@ pub struct Aetheris {
     pub context_requests: bool,
     /// Push-to-talk dictation through the instance's speech-to-text.
     pub dictation: bool,
+    /// Let Aetheris drive the eDEX interface (open panels and settings, switch tabs and looks,
+    /// read what the shell shows). No commands run on the system through this.
+    pub ui_control: bool,
 }
 
 /// The whole configuration file.

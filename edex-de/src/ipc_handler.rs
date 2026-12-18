@@ -61,7 +61,7 @@ pub fn show_osd(
     app.sync_toast_surface(platform);
 }
 
-fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Request) -> Response {
+pub(crate) fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Request) -> Response {
     match req {
         Request::Ping => Response::with_data(
             serde_json::json!({"version": app.state.version, "uptime_secs": app.started.elapsed().as_secs()}),
