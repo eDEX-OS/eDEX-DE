@@ -353,10 +353,10 @@ fn segment(name: &str, state: &ShellState, ctx: &Ctx) -> Option<Seg> {
             // Aetheris and not as an anonymous dot; unpaired says so and opens pairing.
             let (c, hint) = match state.aetheris {
                 AetherisStatus::Unpaired => (t.text_dim, Some("pair")),
-                AetherisStatus::Offline => (t.warning, Some("offline")),
+                AetherisStatus::Offline => (t.text_dim, Some("offline")),
                 AetherisStatus::Idle => (t.accent, None),
-                AetherisStatus::Working => (t.border, None),
-                AetherisStatus::Waiting => (t.warning, Some("?")),
+                AetherisStatus::Working => (t.accent, Some("working")),
+                AetherisStatus::Waiting => (t.warning, Some("? waiting")),
             };
             let mut parts = vec![Part::Mark(c)];
             if let Some(h) = hint {

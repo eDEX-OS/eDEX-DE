@@ -23,9 +23,9 @@ The first stable 4.0: everything in 4.0.0-beta.1 below, plus fixes from the firs
   the command Tailscale suggests, keeping the current settings. DOWN asks for confirmation (it drops
   the machine off the tailnet).
 * **The Aetheris indicator is a real mark.** The bar showed a bare dot that was grey while not paired,
-  which read as a broken logo. It is now a hex "A" coloured by state (grey + "pair" when not paired,
-  amber "offline", green idle, cyan working, amber "?" when a question waits); clicking it while
-  unpaired opens Settings → Aetheris.
+  which read as a broken logo. It is now a hex "A" in the accent colour with a word for its state
+  ("pair" in grey when not paired, "offline", "working", "? waiting" when a question waits);
+  clicking it while unpaired opens Settings → Aetheris.
 * The desktop bar is its own Top-layer surface, so it stays clickable over maximized windows.
 * Look gallery: every preset as a live thumbnail (Settings → Look → GALLERY, `edex-de ipc toggle gallery`).
 * Message-only OSDs (preset switched, recording) no longer show a meaningless "100%".
