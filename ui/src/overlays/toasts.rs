@@ -17,7 +17,7 @@ pub const OSD_DURATION: Duration = Duration::from_millis(1600);
 pub fn required_height(state: &ShellState, line: f32) -> f32 {
     let mut h = 0.0;
     for toast in &state.toasts {
-        h += toast_height(toast, line) + 8.0;
+        h += toast_height(toast, &state.metrics, line) + 8.0;
     }
     if state.osd.is_some() {
         h += line * 3.0 + 8.0;
@@ -25,18 +25,44 @@ pub fn required_height(state: &ShellState, line: f32) -> f32 {
     h + 8.0
 }
 
-fn toast_height(toast: &crate::state::ToastView, line: f32) -> f32 {
-    let body_lines = if toast.body.is_empty() {
-        0.0
-    } else {
-        (toast.body.chars().count() as f32 / 44.0).ceil().min(4.0)
-    };
+/// Body layout: (wrapped line count, line height) for the toast body in the small font.
+fn body_layout(body: &str, metrics: &crate::layout::Metrics) -> (usize, f32) {
+    if body.trim().is_empty() {
+        return (0, 0.0);
+    }
+    let small = (metrics.ui_font * 0.85).round();
+    let cw = crate::widgets::char_w(metrics) * small / metrics.ui_font.max(1.0);
+    let cols = ((TOAST_W - 24.0) / cw.max(1.0)).floor().max(10.0) as usize;
+    let mut lines = 0;
+    for para in body.lines() {
+        let mut col = 0;
+        lines += 1;
+        for word in para.split_whitespace() {
+            let n = word.chars().count();
+            if col > 0 && col + 1 + n > cols {
+                lines += 1;
+                col = n;
+            } else {
+                col += if col > 0 { 1 + n } else { n };
+            }
+        }
+    }
+    (lines.min(6), (small * 1.4).round())
+}
+
+fn toast_height(
+    toast: &crate::state::ToastView,
+    metrics: &crate::layout::Metrics,
+    line: f32,
+) -> f32 {
+    let (n, lh) = body_layout(&toast.body, metrics);
     let actions = if toast.actions.is_empty() {
         0.0
     } else {
-        line * 1.6 + 6.0
+        line * 1.4 + 10.0
     };
-    line * 2.2 + body_lines * line + actions + 12.0
+    // app name + summary, body, actions, padding
+    6.0 + line * 2.0 + 4.0 + n as f32 * lh + actions + 10.0
 }
 
 pub fn draw(ctx: &mut Ctx, area: Rect, state: &ShellState) {
@@ -78,15 +104,14 @@ pub fn draw(ctx: &mut Ctx, area: Rect, state: &ShellState) {
     }
 
     for toast in &state.toasts {
-        let h = toast_height(toast, line);
+        let h = toast_height(toast, ctx.metrics, line);
         let r = Rect::new(x, y, TOAST_W, h);
         let accent = match toast.urgency {
             2 => t.error,
             0 => t.text_secondary,
             _ => t.border,
         };
-        ctx.scene
-            .panel(r, with_alpha(t.panel_bg, 0.96), accent, 1.0, 0.4);
+        ctx.scene.panel(r, t.panel_bg, accent, 1.0, 0.4);
         ctx.scene.fill(Rect::new(r.x, r.y, 3.0, r.h), accent);
         ctx.hits.push(r, HitTarget::Toast(toast.id));
         let s = ctx.small();
@@ -108,22 +133,23 @@ pub fn draw(ctx: &mut Ctx, area: Rect, state: &ShellState) {
             Align::Left,
             toast.summary.clone(),
         );
-        let mut by = r.y + 6.0 + line * 2.2;
-        if !toast.body.is_empty() {
-            let body_h = h - (by - r.y) - 8.0;
+        let mut by = r.y + 6.0 + line * 2.0 + 4.0;
+        let (n, lh) = body_layout(&toast.body, ctx.metrics);
+        if n > 0 {
+            let body_h = n as f32 * lh;
             ctx.scene.paragraph(
                 Rect::new(r.x + 12.0, by, r.w - 24.0, body_h),
                 s,
                 t.text_secondary,
                 toast.body.clone(),
             );
-            by += (toast.body.chars().count() as f32 / 44.0).ceil().min(4.0) * line;
+            by += body_h;
         }
         if !toast.actions.is_empty() {
             let mut ax = r.x + 12.0;
             for (i, (_key, label)) in toast.actions.iter().enumerate().take(3) {
                 let w = (label.chars().count() as f32 * ctx.metrics.cell_w * 0.9).round() + 20.0;
-                let ar = Rect::new(ax, by + 4.0, w, line * 1.4);
+                let ar = Rect::new(ax, by + 6.0, w, line * 1.4);
                 ctx.button(
                     ar,
                     label,

@@ -14,6 +14,10 @@
     start (the old one is kept as `hyprland.lua.bak`); a copy without the "-- eDEX-DE" header is
     yours and left alone. Personal settings belong in `user.lua`.
 
+* **Notifications look right:** opaque background (the panel behind showed through), the body is
+  wrapped and sized to its text so it no longer runs into the action buttons, and in desktop mode
+  toasts open below the bar instead of over it.
+
 Fixes from a pass through the settings in a KWin test session:
 
 * The "← → adjust" hint on a focused slider or choice no longer covers the value.

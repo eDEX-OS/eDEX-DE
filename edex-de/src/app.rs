@@ -764,7 +764,19 @@ impl App {
         let top = self.outputs[idx]
             .layout
             .as_ref()
-            .map(|l| l.top_bar.bottom().round() as i32 + 8)
+            .map(|l| {
+                // Below the bar (desktop mode, bar on top) or the classic top bar.
+                let edge = if l.is_desktop() {
+                    if l.status_bar.y > 0.0 {
+                        0.0
+                    } else {
+                        l.status_bar.bottom()
+                    }
+                } else {
+                    l.top_bar.bottom()
+                };
+                edge.round() as i32 + 8
+            })
             .unwrap_or(48);
         // Destroy toast surfaces on other outputs.
         for (i, shell) in self.outputs.iter_mut().enumerate() {
