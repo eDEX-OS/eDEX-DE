@@ -52,6 +52,9 @@ enum Part {
     Meters(f32, f32),
 }
 
+/// Most tray icons shown on the desktop bar before the "+N" overflow.
+const MAX_BAR_TRAY: usize = 8;
+
 pub fn height(state: &ShellState) -> f32 {
     state.look.bar_h(state.metrics.line)
 }
@@ -223,33 +226,44 @@ fn segment(name: &str, state: &ShellState, ctx: &Ctx) -> Option<Seg> {
             }
         }
         "tray" => {
-            if state.tray.iter().all(|i| i.passive) {
+            if state.tray.is_empty() {
                 return None;
             }
-            // Drawn as one segment; individual hit boxes are added in `place`.
+            // Drawn as one segment; individual hit boxes are added in `place`. At most
+            // MAX_BAR_TRAY active icons; the rest (and idle items) go behind a "+N" part.
+            let active: Vec<_> = state.tray.iter().filter(|i| !i.passive).collect();
+            let shown = if active.len() == state.tray.len() && active.len() <= MAX_BAR_TRAY {
+                active.len()
+            } else {
+                active.len().min(MAX_BAR_TRAY - 1)
+            };
+            let hidden = state.tray.len() - shown;
+            let mut parts: Vec<Part> = active
+                .iter()
+                .take(shown)
+                .map(|i| {
+                    let c = if i.needs_attention {
+                        t.warning
+                    } else {
+                        t.text_secondary
+                    };
+                    let initial = i
+                        .title
+                        .chars()
+                        .find(|c| c.is_alphanumeric())
+                        .unwrap_or('•')
+                        .to_ascii_uppercase();
+                    match i.icon.as_ref().and_then(|k| state.icons.get(k)) {
+                        Some(img) => Part::Icon(img.clone()),
+                        None => txt(format!("[{initial}]"), c),
+                    }
+                })
+                .collect();
+            if hidden > 0 {
+                parts.push(txt(format!("+{hidden}"), t.text_secondary));
+            }
             Seg {
-                parts: state
-                    .tray
-                    .iter()
-                    .filter(|i| !i.passive)
-                    .map(|i| {
-                        let c = if i.needs_attention {
-                            t.warning
-                        } else {
-                            t.text_secondary
-                        };
-                        let initial = i
-                            .title
-                            .chars()
-                            .find(|c| c.is_alphanumeric())
-                            .unwrap_or('•')
-                            .to_ascii_uppercase();
-                        match i.icon.as_ref().and_then(|k| state.icons.get(k)) {
-                            Some(img) => Part::Icon(img.clone()),
-                            None => txt(format!("[{initial}]"), c),
-                        }
-                    })
-                    .collect(),
+                parts,
                 target: HitTarget::Tray(usize::MAX),
             }
         }
@@ -449,8 +463,14 @@ fn place(ctx: &mut Ctx, segs: &[Seg], mut x: f32, bar: Rect, gap: f32, limit: Op
                         s.clone(),
                     );
                     if seg.target == HitTarget::Tray(usize::MAX) {
+                        // A text part in the tray is an icon fallback or the "+N" chip.
+                        let target = if s.starts_with('+') {
+                            crate::hit::TRAY_OVERFLOW
+                        } else {
+                            pi
+                        };
                         ctx.hits
-                            .push(Rect::new(px, bar.y, pw, h), HitTarget::Tray(pi));
+                            .push(Rect::new(px, bar.y, pw, h), HitTarget::Tray(target));
                     }
                 }
                 Part::Hexes(ws) => {
