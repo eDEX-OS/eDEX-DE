@@ -566,9 +566,9 @@ fn audio(app: &App) -> Form {
         .map(|d| {
             item(
                 d.name.clone(),
-                format!("id {}", d.id),
+                String::new(),
                 d.default,
-                if d.default { Some("default") } else { None },
+                if d.default { Some("IN USE") } else { None },
             )
         })
         .collect();
@@ -578,9 +578,9 @@ fn audio(app: &App) -> Form {
         .map(|d| {
             item(
                 d.name.clone(),
-                format!("id {}", d.id),
+                String::new(),
                 d.default,
-                if d.default { Some("default") } else { None },
+                if d.default { Some("IN USE") } else { None },
             )
         })
         .collect();
@@ -734,24 +734,48 @@ fn bluetooth(app: &App) -> Form {
         .devices
         .iter()
         .map(|d| {
-            item(
+            let state = if d.connected {
+                "connected  "
+            } else if d.paired {
+                "paired  "
+            } else {
+                ""
+            };
+            let mut it = item(
                 d.name.clone(),
                 format!(
-                    "{}{}",
+                    "{state}{}{}",
                     d.mac,
                     d.battery.map(|p| format!("  {p}%")).unwrap_or_default()
                 ),
                 d.connected,
-                if d.connected {
-                    Some("connected")
-                } else if d.paired {
-                    Some("paired")
-                } else {
-                    None
-                },
-            )
+                None,
+            );
+            it.action = Some(if d.connected { "DISCONNECT" } else { "CONNECT" }.into());
+            it
         })
         .collect();
+    let mut dev_controls = vec![list(
+        id::BT_DEVICES,
+        "Devices (click one to highlight it)",
+        devs,
+        None,
+        if !b.powered {
+            "Bluetooth is off"
+        } else if b.discovering {
+            "searching…"
+        } else {
+            "no devices yet: turn on Discover devices to find new ones"
+        },
+    )];
+    if !b.devices.is_empty() {
+        dev_controls.push(button(id::BT_PAIR, "Pair the highlighted device", "PAIR"));
+        dev_controls.push(button(
+            id::BT_REMOVE,
+            "Forget the highlighted device",
+            "REMOVE",
+        ));
+    }
     Form::default()
         .section(
             "Adapter",
@@ -769,24 +793,7 @@ fn bluetooth(app: &App) -> Form {
                 toggle(id::BT_SCAN, "Discover devices", b.discovering),
             ],
         )
-        .section(
-            "Devices",
-            vec![
-                list(
-                    id::BT_DEVICES,
-                    "Devices",
-                    devs,
-                    Some("TOGGLE"),
-                    if b.powered {
-                        "no devices"
-                    } else {
-                        "adapter off"
-                    },
-                ),
-                button(id::BT_PAIR, "Selected device", "PAIR"),
-                button(id::BT_REMOVE, "Selected device", "REMOVE"),
-            ],
-        )
+        .section("Devices", dev_controls)
 }
 
 const CLICK_METHODS: [&str; 2] = ["clickfinger", "areas"];
@@ -889,44 +896,56 @@ fn power(app: &App) -> Form {
 
 fn security(app: &App) -> Form {
     let f = &app.sys.fprint;
-    let enrolled = f
-        .enrolled
-        .iter()
-        .map(|e| item(e.clone(), "", false, None))
-        .collect();
-    let fingers: Vec<&str> = system::fprint::FINGERS.to_vec();
-    let mut fp = vec![
-        info(
-            id::FP_DEVICE,
-            "Reader",
-            if f.available {
-                f.device.clone()
-            } else {
-                "no fingerprint reader / fprintd".into()
-            },
-        ),
-        list(id::FP_ENROLLED, "Enrolled fingers", enrolled, None, "none"),
-        choice(
-            id::FP_FINGER,
-            "Finger to enrol",
-            &fingers,
-            app.scratch.finger,
-        ),
-        button(
-            id::FP_ENROLL,
-            "Enrol (touch the reader repeatedly)",
-            "ENROL",
-        ),
-        button(id::FP_DELETE, "Remove all fingerprints", "DELETE"),
-        toggle(
-            id::FP_LOGIN,
-            "Allow fingerprint at login/lock",
-            app.config.privacy.fingerprint_login,
-        ),
-    ];
-    if let Some(p) = &app.sys.fprint_progress {
-        fp.insert(4, info(id::FP_PROGRESS, "Enrolment", p.clone()));
-    }
+    let fp = if f.available {
+        let enrolled = f
+            .enrolled
+            .iter()
+            .map(|e| item(finger_label(e), "", false, None))
+            .collect();
+        let fingers: Vec<String> = system::fprint::FINGERS
+            .iter()
+            .map(|n| finger_label(n))
+            .collect();
+        let mut fp = vec![
+            info(id::FP_DEVICE, "Reader", f.device.clone()),
+            list(
+                id::FP_ENROLLED,
+                "Enrolled fingers",
+                enrolled,
+                None,
+                "none yet",
+            ),
+            choice_owned(
+                id::FP_FINGER,
+                "Finger to enrol",
+                fingers,
+                app.scratch.finger,
+            ),
+            button(
+                id::FP_ENROLL,
+                "Enrol the chosen finger (touch the reader repeatedly)",
+                "ENROL",
+            ),
+            button(id::FP_DELETE, "Remove all fingerprints", "DELETE"),
+            toggle(
+                id::FP_LOGIN,
+                "Allow fingerprint at login/lock",
+                app.config.privacy.fingerprint_login,
+            ),
+        ];
+        if let Some(p) = &app.sys.fprint_progress {
+            fp.insert(4, info(id::FP_PROGRESS, "Enrolment", p.clone()));
+        }
+        fp
+    } else {
+        vec![
+            info(id::FP_DEVICE, "Reader", "none found"),
+            note(
+                0,
+                "Fingerprint login needs a supported reader and the fprintd service. Enrolment appears here once one is detected.",
+            ),
+        ]
+    };
     let keyring = app.sysmon.process_running("gnome-keyring-d");
     Form::default()
         .section("Screen lock", vec![
@@ -977,19 +996,38 @@ fn users(app: &App) -> Form {
                     &s.real_name,
                     selected.map(|u| u.real_name.as_str()).unwrap_or(""),
                 ),
-                button(id::SET_NAME, "Full name", "SAVE"),
+                button(id::SET_NAME, "Save the full name", "SAVE"),
                 button(id::PASSWD, "Password (opens in a terminal tab)", "CHANGE"),
-                button(
-                    id::LOCK_USER,
-                    if selected.is_some_and(|u| u.locked) {
-                        "Unlock account"
-                    } else {
-                        "Lock account"
-                    },
-                    "TOGGLE",
-                ),
+                lock_button(app, selected),
             ],
         )
+}
+
+fn lock_button(app: &App, selected: Option<&system::users::UserInfo>) -> ui::form::Control {
+    let own = selected.is_some_and(|u| u.name == app.state.username);
+    let locked = selected.is_some_and(|u| u.locked);
+    if own {
+        return button(
+            id::LOCK_USER,
+            "You can't lock your own account (you would be shut out)",
+            "LOCK",
+        )
+        .disabled();
+    }
+    if locked {
+        button(
+            id::LOCK_USER,
+            "Account is locked: unlock to allow logins",
+            "UNLOCK",
+        )
+    } else {
+        button(id::LOCK_USER, "Lock account (blocks logins)", "LOCK")
+    }
+}
+
+/// "left-index-finger" -> "left index", "right-thumb" -> "right thumb".
+pub(crate) fn finger_label(name: &str) -> String {
+    name.trim_end_matches("-finger").replace('-', " ")
 }
 
 const POSITIONS: [&str; 4] = ["top-right", "top-left", "bottom-right", "bottom-left"];
@@ -1060,7 +1098,7 @@ fn services(app: &App) -> Form {
     };
     let filter = s.service_filter.to_lowercase();
     let cur = app.state.settings.form_state.list_cursor(id::UNITS);
-    let items = st
+    let units: Vec<&system::services::UnitInfo> = st
         .units
         .iter()
         .filter(|u| {
@@ -1069,36 +1107,77 @@ fn services(app: &App) -> Form {
                 || u.description.to_lowercase().contains(&filter)
         })
         .take(200)
+        .collect();
+    let items = units
+        .iter()
         .enumerate()
         .map(|(i, u)| {
-            item(
+            let mut it = item(
                 u.name.trim_end_matches(".service").to_string(),
-                format!("{}  {}", u.active, u.description),
+                format!(
+                    "{}{}  {}",
+                    u.active,
+                    if u.enabled.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {}", u.enabled)
+                    },
+                    u.description
+                ),
                 i == cur,
-                if u.enabled.is_empty() {
-                    None
+                None,
+            );
+            it.action = Some(
+                if u.active == "active" {
+                    "STOP"
                 } else {
-                    Some(u.enabled.as_str())
-                },
-            )
+                    "START"
+                }
+                .into(),
+            );
+            it
         })
         .collect();
-    Form::default().section(
-        "systemd",
-        vec![
-            choice(
-                id::SCOPE,
-                "Scope",
-                &["system", "user"],
-                if s.services_user { 1 } else { 0 },
-            ),
-            text(id::FILTER, "Filter", &s.service_filter, "type to filter"),
-            list(id::UNITS, "Units", items, Some("START/STOP"), "no units"),
-            button(id::ENABLE, "Selected unit", "ENABLE"),
-            button(id::DISABLE, "Selected unit", "DISABLE"),
-            button(id::RESTART, "Selected unit", "RESTART"),
-        ],
-    )
+    let picked = units
+        .get(cur)
+        .map(|u| u.name.trim_end_matches(".service").to_string());
+    let target = picked.as_deref().unwrap_or("the highlighted unit");
+    let mut unit_buttons = vec![
+        button(id::ENABLE, &format!("Start {target} at boot"), "ENABLE"),
+        button(
+            id::DISABLE,
+            &format!("Don't start {target} at boot"),
+            "DISABLE",
+        ),
+        button(id::RESTART, &format!("Restart {target}"), "RESTART"),
+    ];
+    if picked.is_none() {
+        unit_buttons = unit_buttons.into_iter().map(|b| b.disabled()).collect();
+    }
+    Form::default()
+        .section(
+            "systemd",
+            vec![
+                choice(
+                    id::SCOPE,
+                    "Scope",
+                    &["system", "user"],
+                    if s.services_user { 1 } else { 0 },
+                ),
+                text(id::FILTER, "Filter", &s.service_filter, "type to filter"),
+            ],
+        )
+        .section("Highlighted unit", unit_buttons)
+        .section(
+            "Units",
+            vec![list(
+                id::UNITS,
+                "Click a unit to highlight it; START/STOP acts right away",
+                items,
+                None,
+                "no units match",
+            )],
+        )
 }
 
 const LAYOUTS: [&str; 3] = ["dwindle", "master", "scrolling"];
@@ -2058,7 +2137,12 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         id::LOCK_USER => {
             let cur = app.state.settings.form_state.list_cursor(id::USERS);
-            if let Some(u) = app.sys.users.get(cur) {
+            if let Some(u) = app
+                .sys
+                .users
+                .get(cur)
+                .filter(|u| u.name != app.state.username)
+            {
                 app.system.send(SysRequest::SetUserLocked {
                     user: u.name.clone(),
                     locked: !u.locked,

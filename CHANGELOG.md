@@ -1,5 +1,30 @@
 # Changelog
 
+## 4.1.2 — 2026-12-18
+
+Settings and Privacy sweep (every page clicked through):
+
+* **Audio**: cameras' audio-less video sources are no longer listed as microphones; the device in
+  use shows IN USE instead of a USE button that did nothing, and raw PipeWire ids are gone.
+* **Bluetooth**: each device has its own CONNECT or DISCONNECT button; PAIR and REMOVE only appear
+  when there are devices, and the empty list says what to do.
+* **Security**: without a fingerprint reader the page says so instead of showing enrolment
+  controls that cannot work; finger names read "left index" rather than "left-index-finger".
+* **Users**: you can no longer lock your own account from here (it would shut you out); the lock
+  button says LOCK or UNLOCK; the save button no longer repeats the "Full name" label.
+* **Services**: the unit list no longer spills out of the window (long lists scroll inside the
+  form); each unit has START or STOP to match its state; ENABLE, DISABLE and RESTART sit above
+  the list and name the highlighted unit.
+* **Privacy → Tor**: when tor is not installed the page says how to get it instead of showing
+  dead bootstrap, identity and bridge controls; when installed but stopped it says how to start
+  it.
+* **Privacy → Tailscale**: only the buttons that make sense right now (DOWN when connected, UP or
+  LOGIN otherwise); peers show online or offline.
+* **Privacy → VPN**: per-connection CONNECT or DISCONNECT; the public-key and DELETE rows only
+  appear when there is a tunnel to act on.
+* **Privacy → DNS & Firewall**: an inactive firewall no longer claims to drop inbound traffic.
+* Scrolling the Settings and Privacy forms moves further per wheel step.
+
 ## 4.1.1 — 2026-12-18
 
 * Packaging: the RPM spec listed the Brave units in its install script, which stopped the 4.1.0

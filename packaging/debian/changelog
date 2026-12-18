@@ -1,3 +1,10 @@
+edex-de (4.1.2-1) unstable; urgency=medium
+
+  * Settings and Privacy sweep: clearer Audio, Bluetooth, Security, Users,
+    Services, Tor, Tailscale, VPN and firewall pages.
+
+ -- eDEX-OS <edex-de@github.com>  Fri, 18 Dec 2026 14:00:00 +0000
+
 edex-de (4.1.1-1) unstable; urgency=medium
 
   * Packaging fix for the Brave units (4.1.0 was not published).
