@@ -1,5 +1,38 @@
 # Changelog
 
+## 4.3.0 — 2026-12-18
+
+**Bar popovers.** Clicking a bar item now drops down a compact panel under it instead of opening
+the full Settings window:
+
+* **Sound**: volume, mute, output and input devices (switch with one click), mic mute.
+* **Network**: Wi-Fi on/off, airplane mode, networks with signal bars (▂▄▆█), security and
+  CONNECT/DISCONNECT, saved connections with their own CONNECT/DISCONNECT (Docker bridges,
+  loopback and tunnel devices are no longer listed).
+* **Bluetooth**: power, discovery, devices with battery level and CONNECT/DISCONNECT.
+* **Power & battery** (battery and brightness items): battery state and time left, brightness,
+  power profile.
+* **Tailscale, VPN, Tor, devices** (privacy indicators): the matching Privacy page.
+* **Clock**: the calendar (scroll or ‹ › for other months); right-click the clock for the power
+  menu.
+
+Each popover has an "All settings ›" link to the full page. Clicking another bar item switches
+popovers directly; clicking the same item again or anywhere else closes it. Popovers use the
+same controls as Settings, so everything works the same in both places, and they animate with the
+rest of the shell.
+
+**System tray in the classic top bar.** StatusNotifierItem/AppIndicator icons (Discord, Steam,
+KDE Connect, Nextcloud, …) now show in the classic layout's top bar too, themed from the icon
+theme or the app's own pixmap:
+
+* Left click activates the app, middle click is its secondary action, right click opens its
+  menu, dropped down under the icon (also in the desktop bar); scrolling over an icon is passed
+  to the app (volume for media players, for example), and scrolling now works on the desktop bar
+  too (volume, brightness, workspaces).
+* Icons that need attention get a warning-coloured underline.
+* When icons don't fit (they get at most a third of the free space), the rest go behind a "+N"
+  chip that lists every tray item; idle ("passive") items live only in that list, as in Plasma.
+
 ## 4.2.0 — 2026-12-18
 
 **Motion.** eDEX now has one motion system (`ui::motion`: three durations, ease-out for things

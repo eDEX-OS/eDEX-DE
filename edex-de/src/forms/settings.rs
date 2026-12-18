@@ -256,6 +256,12 @@ pub fn rebuild(app: &mut App) {
         TAB_AETHERIS => crate::forms::aetheris::form(app),
         _ => about(app),
     };
+    // A bar popover shows the quick controls only; the rest stays on the full page.
+    let mut form = form;
+    if app.popover.is_some() {
+        form.sections
+            .retain(|s| !matches!(s.title.as_str(), "VPN" | "Idle" | "Lid"));
+    }
     let forms: &mut TabbedForms = &mut app.state.settings;
     // Preserve in-progress text edits.
     if let Some(editing) = forms.form_state.editing {
@@ -633,34 +639,49 @@ fn network(app: &App) -> Form {
         .networks
         .iter()
         .map(|w| {
-            item(
+            let mut it = item(
                 w.ssid.clone(),
                 format!(
-                    "{}%  {}",
+                    "{} {}%  {}",
+                    signal_bars(w.signal),
                     w.signal,
-                    if w.security.is_empty() {
+                    if w.security.is_empty() || w.security == "--" {
                         "open"
                     } else {
                         &w.security
                     }
                 ),
                 w.in_use,
-                if w.in_use { Some("connected") } else { None },
-            )
+                None,
+            );
+            it.action = Some(if w.in_use { "DISCONNECT" } else { "CONNECT" }.into());
+            it
         })
         .collect();
-    let conns = n
-        .connections
-        .iter()
+    let conns = user_connections(app)
+        .into_iter()
         .map(|c| {
-            item(
+            let mut it = item(
                 c.name.clone(),
-                format!("{} {}", c.kind, c.device),
+                format!(
+                    "{}{}",
+                    connection_kind(&c.kind),
+                    if c.device.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", c.device)
+                    }
+                ),
                 c.active,
-                if c.active { Some("active") } else { None },
-            )
+                None,
+            );
+            it.action = Some(if c.active { "DISCONNECT" } else { "CONNECT" }.into());
+            it
         })
         .collect();
+    let picked = user_connections(app)
+        .get(app.state.settings.form_state.list_cursor(id::CONNECTIONS))
+        .map(|c| c.name.clone());
     Form::default()
         .section(
             "Wi-Fi",
@@ -676,7 +697,7 @@ fn network(app: &App) -> Form {
                     id::NETWORKS,
                     "Available networks",
                     nets,
-                    Some("CONNECT"),
+                    None,
                     if n.wifi_hardware {
                         "no networks found"
                     } else {
@@ -709,13 +730,15 @@ fn network(app: &App) -> Form {
                 ),
                 list(
                     id::CONNECTIONS,
-                    "Saved connections",
+                    "Saved connections (click one to highlight it)",
                     conns,
-                    Some("TOGGLE"),
+                    None,
                     "no connections",
                 ),
-                button(id::CONN_DELETE, "Selected connection", "DELETE"),
-            ],
+            ]
+            .into_iter()
+            .chain(picked.map(|name| button(id::CONN_DELETE, &format!("Forget {name}"), "DELETE")))
+            .collect(),
         )
         .section(
             "VPN",
@@ -733,6 +756,43 @@ fn network(app: &App) -> Form {
                 ),
             ],
         )
+}
+
+/// Saved connections a person manages: no loopback, bridges (Docker), virtual or tunnel
+/// devices that other software owns (Tailscale, libvirt, …).
+fn user_connections(app: &App) -> Vec<&system::network::Connection> {
+    app.sys
+        .network
+        .connections
+        .iter()
+        .filter(|c| {
+            !matches!(
+                c.kind.as_str(),
+                "loopback" | "bridge" | "tun" | "veth" | "dummy" | "macvlan" | "vlan"
+            )
+        })
+        .collect()
+}
+
+fn connection_kind(kind: &str) -> &str {
+    match kind {
+        "802-3-ethernet" | "ethernet" => "wired",
+        "802-11-wireless" | "wifi" => "wifi",
+        "wireguard" => "WireGuard",
+        "vpn" => "VPN",
+        "gsm" => "mobile",
+        other => other,
+    }
+}
+
+/// Signal strength as four bars.
+pub(crate) fn signal_bars(signal: u8) -> &'static str {
+    match signal {
+        75.. => "▂▄▆█",
+        50.. => "▂▄▆_",
+        25.. => "▂▄__",
+        _ => "▂___",
+    }
 }
 
 fn bluetooth(app: &App) -> Form {
@@ -1977,7 +2037,19 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         id::NETWORKS => {
             if let Change::ListAction(i) = ch {
-                if let Some(n) = app.sys.network.networks.get(i) {
+                if let Some(n) = app.sys.network.networks.get(i).filter(|n| n.in_use) {
+                    let name = n.ssid.clone();
+                    if let Some(c) = app
+                        .sys
+                        .network
+                        .connections
+                        .iter()
+                        .find(|c| c.active && c.kind.contains("wireless"))
+                    {
+                        app.state.settings.status = Some(format!("disconnecting from {name}…"));
+                        app.system.send(SysRequest::ConnectionDown(c.name.clone()));
+                    }
+                } else if let Some(n) = app.sys.network.networks.get(i) {
                     let pw = app.scratch.wifi_password.clone();
                     app.state.settings.status = Some(format!("connecting to {}…", n.ssid));
                     app.system.send(SysRequest::WifiConnect {
@@ -1990,7 +2062,7 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         id::CONNECTIONS => {
             if let Change::ListAction(i) = ch {
-                if let Some(c) = app.sys.network.connections.get(i) {
+                if let Some(c) = user_connections(app).get(i).copied().cloned() {
                     app.system.send(if c.active {
                         SysRequest::ConnectionDown(c.name.clone())
                     } else {
@@ -2001,7 +2073,7 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         id::CONN_DELETE => {
             let cur = app.state.settings.form_state.list_cursor(id::CONNECTIONS);
-            if let Some(c) = app.sys.network.connections.get(cur) {
+            if let Some(c) = user_connections(app).get(cur).copied().cloned() {
                 app.system
                     .send(SysRequest::ConnectionDelete(c.name.clone()));
             }

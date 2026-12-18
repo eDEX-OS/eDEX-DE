@@ -149,6 +149,9 @@ pub enum HitTarget {
     ToastAction(u32),
 }
 
+/// `HitTarget::Tray` index of the overflow chip that lists every tray item.
+pub const TRAY_OVERFLOW: usize = usize::MAX - 1;
+
 #[derive(Clone, Debug, Default)]
 pub struct HitMap {
     entries: Vec<(Rect, HitTarget)>,

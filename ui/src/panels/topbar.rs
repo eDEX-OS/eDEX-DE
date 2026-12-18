@@ -113,6 +113,68 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
     );
     right -= kb_w + 16.0;
 
+    // System tray (StatusNotifierItem): icons right-aligned before the keyboard layout; when
+    // they don't fit in a third of the free space, the rest go behind a "+N" chip.
+    if !state.tray.is_empty() {
+        let d = (rect.h - 12.0).clamp(14.0, 22.0);
+        let slot = d + 8.0;
+        let budget = ((right - x) / 3.0).max(slot);
+        let fit = (budget / slot).floor().max(1.0) as usize;
+        // Active items come first in the list; passive ones only show in the overflow.
+        let active = state.tray.iter().filter(|i| !i.passive).count();
+        let n = state.tray.len();
+        let shown = if active <= fit && active == n {
+            active
+        } else {
+            active.min(fit.saturating_sub(1))
+        };
+        let s = ctx.small();
+        if shown < n {
+            let label = format!("+{}", n - shown);
+            let w = ctx.text_w(&label, s) + 14.0;
+            let r = Rect::new(right - w, rect.y + 6.0, w, rect.h - 12.0);
+            ctx.chip_sized(
+                r,
+                &label,
+                false,
+                HitTarget::Tray(crate::hit::TRAY_OVERFLOW),
+                s,
+            );
+            right -= w + 8.0;
+        }
+        for i in (0..shown).rev() {
+            let item = &state.tray[i];
+            let slot_r = Rect::new(right - slot, rect.y, slot, rect.h);
+            let r = Rect::new(slot_r.x + 4.0, rect.y + (rect.h - d) / 2.0, d, d);
+            match item.icon.as_ref().and_then(|k| state.icons.get(k)) {
+                Some(img) => ctx.scene.image(r, img, crate::scene::ImageOptions::icon()),
+                None => {
+                    let initial = item
+                        .title
+                        .chars()
+                        .chain(item.id.chars())
+                        .find(|c| c.is_alphanumeric())
+                        .unwrap_or('•')
+                        .to_ascii_uppercase();
+                    ctx.scene.text_aligned(
+                        Rect::new(slot_r.x, ty, slot_r.w, line),
+                        s,
+                        t.text_secondary,
+                        Align::Center,
+                        initial.to_string(),
+                    );
+                }
+            }
+            if item.needs_attention {
+                ctx.scene
+                    .fill(Rect::new(r.x, rect.bottom() - 4.0, r.w, 2.0), t.warning);
+            }
+            ctx.hits.push(slot_r, HitTarget::Tray(i));
+            right -= slot;
+        }
+        right -= 10.0;
+    }
+
     // Active window title (center, remaining space)
     if right > x + 40.0 {
         let title = state

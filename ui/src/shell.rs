@@ -369,6 +369,7 @@ pub fn render_overlay(state: &ShellState, width: f32, height: f32) -> Option<Ren
             OverlayKind::Approval => overlays::aetheris::draw_approval(&mut ctx, screen, state),
             OverlayKind::Gallery => overlays::sidebar::draw_gallery(&mut ctx, screen, state),
             OverlayKind::Launcher => overlays::launcher::draw(&mut ctx, screen, state),
+            OverlayKind::Popover => overlays::popover::draw(&mut ctx, screen, state),
             OverlayKind::Power => overlays::power::draw(&mut ctx, screen, state),
             OverlayKind::Notifications => overlays::notifications::draw(&mut ctx, screen, state),
             OverlayKind::Settings => {
@@ -386,7 +387,7 @@ pub fn render_overlay(state: &ShellState, width: f32, height: f32) -> Option<Ren
         let (dx, dy) = match kind {
             OverlayKind::LeftSidebar => (-travel, 0.0),
             OverlayKind::RightSidebar | OverlayKind::Notifications => (travel, 0.0),
-            OverlayKind::TrayMenu => (0.0, -travel * 0.4),
+            OverlayKind::TrayMenu | OverlayKind::Popover => (0.0, -travel * 0.4),
             _ => (0.0, travel * 0.4),
         };
         scene.fade(p, dx, dy);

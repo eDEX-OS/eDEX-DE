@@ -223,7 +223,7 @@ fn segment(name: &str, state: &ShellState, ctx: &Ctx) -> Option<Seg> {
             }
         }
         "tray" => {
-            if state.tray.is_empty() {
+            if state.tray.iter().all(|i| i.passive) {
                 return None;
             }
             // Drawn as one segment; individual hit boxes are added in `place`.
@@ -231,6 +231,7 @@ fn segment(name: &str, state: &ShellState, ctx: &Ctx) -> Option<Seg> {
                 parts: state
                     .tray
                     .iter()
+                    .filter(|i| !i.passive)
                     .map(|i| {
                         let c = if i.needs_attention {
                             t.warning

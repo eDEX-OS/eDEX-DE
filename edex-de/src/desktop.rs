@@ -314,11 +314,11 @@ pub fn on_bus(app: &mut App, ev: desktop_bus::BusEvent) {
             let _ = PlaybackStatus::Playing;
         }
         BusEvent::TrayChanged(t) => {
-            app.desktop.tray = t
-                .items
-                .into_iter()
-                .filter(|i| i.status != ItemStatus::Passive)
-                .collect();
+            // Passive items (idle apps) are kept but only listed in the overflow, after the
+            // active ones (so bar hit indices of active items stay the item indices).
+            let mut items = t.items;
+            items.sort_by_key(|i| i.status == ItemStatus::Passive);
+            app.desktop.tray = items;
             let mut views = Vec::new();
             for item in &app.desktop.tray {
                 let attention = item.status == ItemStatus::NeedsAttention;
@@ -378,6 +378,7 @@ pub fn on_bus(app: &mut App, ev: desktop_bus::BusEvent) {
                         item.title.clone()
                     },
                     needs_attention: attention,
+                    passive: item.status == ItemStatus::Passive,
                     icon: key,
                 });
             }
@@ -435,7 +436,42 @@ pub fn tray_click(
     btn: u32,
     x: i32,
     y: i32,
+    anchor: Option<(f32, f32)>,
 ) {
+    if index == TRAY_OVERFLOW {
+        // The "+N" chip: every tray item as a menu row.
+        app.state.tray_menu = Some(ui::state::TrayMenuView {
+            title: "Tray".into(),
+            item: 0,
+            rows: app
+                .desktop
+                .tray
+                .iter()
+                .enumerate()
+                .map(|(i, t)| ui::state::TrayMenuRow {
+                    id: i as i32,
+                    label: format!(
+                        "{}{}",
+                        if t.title.is_empty() { &t.id } else { &t.title },
+                        if t.status == desktop_bus::ItemStatus::Passive {
+                            "  (idle)"
+                        } else {
+                            ""
+                        }
+                    ),
+                    enabled: true,
+                    separator: false,
+                    toggle: None,
+                    submenu: t.menu.is_some(),
+                })
+                .collect(),
+            nested: false,
+            anchor,
+            overflow: true,
+        });
+        app.open_overlay(platform, OverlayKind::TrayMenu);
+        return;
+    }
     let Some(item) = app.desktop.tray.get(index).cloned() else {
         return;
     };
@@ -459,6 +495,8 @@ pub fn tray_click(
             item: index,
             rows: Vec::new(),
             nested: false,
+            anchor,
+            overflow: false,
         });
         app.open_overlay(platform, OverlayKind::TrayMenu);
     } else if btn == button::RIGHT {
@@ -509,8 +547,21 @@ pub fn sync_tray_menu(app: &mut App) {
     }
 }
 
+/// Hit index of the tray overflow ("+N") chip.
+pub const TRAY_OVERFLOW: usize = ui::hit::TRAY_OVERFLOW;
+
 /// A row of the open tray menu was clicked (`u32::MAX` = back).
 pub fn tray_menu_click(app: &mut App, platform: &mut Platform<AppEvent>, row: u32) {
+    if let Some(m) = app.state.tray_menu.as_ref().filter(|m| m.overflow) {
+        // Overflow list: the row is a tray item; items with a menu open it there.
+        let anchor = m.anchor;
+        let i = m.rows.get(row as usize).map(|r| r.id as usize);
+        app.close_overlay_now(platform);
+        if let Some(i) = i {
+            tray_click(app, platform, i, button::LEFT, 0, 0, anchor);
+        }
+        return;
+    }
     let Some((service, _, path)) = app.desktop.menu.as_mut() else {
         return;
     };

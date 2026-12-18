@@ -86,6 +86,10 @@ pub struct SysCache {
 pub type Loop = EventLoop<'static, Platform<AppEvent>>;
 
 pub struct App {
+    /// What the open bar popover shows.
+    pub popover: Option<crate::popover::Pop>,
+    /// The popover a bar click just closed (so clicking its own item toggles it off).
+    pub popover_just_closed: Option<(crate::popover::Pop, Instant)>,
     pub opts: RunOptions,
     pub config: Config,
     pub watcher: Option<ConfigWatcher>,
@@ -285,6 +289,8 @@ impl App {
 
         let icon_loader = crate::icons::IconLoader::new(tx.clone());
         let mut app = Self {
+            popover: None,
+            popover_just_closed: None,
             opts,
             config,
             watcher,
@@ -788,6 +794,17 @@ impl App {
         self.state.overlay = None;
         self.state.settings.form_state.editing = None;
         self.state.privacy.form_state.editing = None;
+        self.popover = None;
+    }
+
+    /// Which forms are on screen (full window or a bar popover), for live rebuilds.
+    pub fn forms_shown(&self) -> Option<crate::forms::Which> {
+        match self.state.overlay {
+            Some(OverlayKind::Settings) => Some(crate::forms::Which::Settings),
+            Some(OverlayKind::Privacy) => Some(crate::forms::Which::Privacy),
+            Some(OverlayKind::Popover) => crate::popover::which(self),
+            _ => None,
+        }
     }
 
     /// Close the overlay without a fade.
@@ -1308,7 +1325,7 @@ impl App {
             self.apply_config_to_state();
             self.relayout(platform);
             self.mark_all_dirty();
-            if self.state.overlay == Some(OverlayKind::Settings) {
+            if self.forms_shown() == Some(crate::forms::Which::Settings) {
                 crate::forms::settings::rebuild(self);
             }
         }
@@ -1451,7 +1468,7 @@ impl App {
                     self.mark_all_dirty();
                 }
                 crate::status::refresh_privacy(self);
-                if self.state.overlay == Some(OverlayKind::Privacy) {
+                if self.forms_shown() == Some(crate::forms::Which::Privacy) {
                     self.system.send(SysRequest::PrivacyQuery);
                 }
                 self.mark_canvas_dirty();

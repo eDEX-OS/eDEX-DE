@@ -99,7 +99,7 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState, forms: &TabbedForms
     }
 }
 
-fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
+pub fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
     let t = ctx.theme;
     let line = ctx.line();
     let row_h = line * 1.9;
@@ -339,32 +339,43 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                             ctx.hits
                                 .push(ir, HitTarget::OverlayItem(hit_id(control.id, i as u8 + 1)));
                             let mark = if item.selected { "● " } else { "○ " };
+                            let s = ctx.small();
+                            // Detail on the right, the label gets whatever room is left.
+                            let right_w = if action_label.is_some()
+                                || (item.selected && item.badge.is_some())
+                            {
+                                110.0
+                            } else {
+                                8.0
+                            };
+                            let detail_w = if item.detail.is_empty() {
+                                0.0
+                            } else {
+                                (ctx.text_w(&item.detail, s) + 4.0).min(ir.w * 0.55 - right_w)
+                            };
+                            let label_w = (ir.w - 20.0 - right_w - detail_w).max(40.0);
+                            let label =
+                                ctx.fit_text(&format!("{mark}{}", item.label), label_w, ctx.font());
                             ctx.label(
-                                Rect::new(ir.x + 8.0, ir.y + (ir.h - line) / 2.0, ir.w * 0.5, line),
-                                &format!("{mark}{}", item.label),
+                                Rect::new(ir.x + 8.0, ir.y + (ir.h - line) / 2.0, label_w, line),
+                                &label,
                                 if item.selected { t.accent } else { fg },
                             );
-                            let s = ctx.small();
-                            let detail_w = ir.w * 0.5
-                                - if action_label.is_some()
-                                    || (item.selected && item.badge.is_some())
-                                {
-                                    110.0
-                                } else {
-                                    8.0
-                                };
-                            ctx.scene.text_aligned(
-                                Rect::new(
-                                    ir.x + ir.w * 0.5,
-                                    ir.y + (ir.h - line) / 2.0,
-                                    detail_w,
-                                    line,
-                                ),
-                                s,
-                                t.text_secondary,
-                                Align::Right,
-                                item.detail.clone(),
-                            );
+                            if detail_w > 0.0 {
+                                let detail = ctx.fit_text(&item.detail, detail_w, s);
+                                ctx.scene.text_aligned(
+                                    Rect::new(
+                                        ir.right() - right_w - detail_w,
+                                        ir.y + (ir.h - line) / 2.0,
+                                        detail_w,
+                                        line,
+                                    ),
+                                    s,
+                                    t.text_secondary,
+                                    Align::Right,
+                                    detail,
+                                );
+                            }
                             let ar = Rect::new(ir.right() - 100.0, ir.y + 3.0, 94.0, ir.h - 6.0);
                             match (&item.badge, action_label) {
                                 // The current choice shows its badge ("IN USE") instead of a

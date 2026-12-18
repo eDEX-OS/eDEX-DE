@@ -63,12 +63,14 @@ pub fn state(look: Look, theme: Theme, metrics: Metrics) -> ShellState {
             id: "nm-applet".into(),
             title: "Network".into(),
             needs_attention: false,
+            passive: false,
             icon: None,
         },
         TrayView {
             id: "syncthing".into(),
             title: "Syncthing".into(),
             needs_attention: false,
+            passive: false,
             icon: None,
         },
     ];

@@ -495,7 +495,19 @@ pub fn draw_tray_menu(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     } else {
         bar_y + 6.0
     };
-    let panel = Rect::new(screen.right() - w - 12.0, y, w, h.min(screen.h - 20.0)).round();
+    let panel = match menu.anchor {
+        Some((ax, top)) => {
+            let y = if top >= 0.0 {
+                top + 6.0
+            } else {
+                screen.bottom() + top - 6.0 - h
+            };
+            let x = (ax - w / 2.0).clamp(screen.x + 8.0, screen.right() - w - 8.0);
+            Rect::new(x, y.max(screen.y + 4.0), w, h.min(screen.h - 20.0))
+        }
+        None => Rect::new(screen.right() - w - 12.0, y, w, h.min(screen.h - 20.0)),
+    }
+    .round();
     ctx.hits.push(panel, HitTarget::OverlayPanel);
     let inner = panel_frame(ctx, state, panel, &menu.title.to_ascii_uppercase());
     let mut ry = inner.y;

@@ -295,10 +295,10 @@ pub fn system_reply(app: &mut App, platform: &mut Platform<AppEvent>, reply: Sys
     crate::desktop::sync_status(app);
     app.mark_canvas_dirty();
     if rebuild {
-        match app.state.overlay {
-            Some(OverlayKind::Settings) => crate::forms::settings::rebuild(app),
-            Some(OverlayKind::Privacy) => crate::forms::privacy::rebuild(app),
-            _ => {}
+        match app.forms_shown() {
+            Some(crate::forms::Which::Settings) => crate::forms::settings::rebuild(app),
+            Some(crate::forms::Which::Privacy) => crate::forms::privacy::rebuild(app),
+            None => {}
         }
         app.mark_overlay_dirty();
     }
