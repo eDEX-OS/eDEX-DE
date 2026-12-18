@@ -8,7 +8,8 @@ hl.env("QT_QPA_PLATFORMTHEME", "qt6ct")
 hl.env("GTK_THEME", "eDEX")
 hl.env("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
 hl.env("GDK_BACKEND", "wayland,x11,*")
-hl.env("SDL_VIDEODRIVER", "wayland")
+-- No SDL_VIDEODRIVER: forcing "wayland" breaks Steam (its 32-bit client and many games only
+-- have X11 SDL builds) and older SDL games; SDL picks Wayland by itself where it can.
 hl.env("CLUTTER_BACKEND", "wayland")
 hl.env("MOZ_ENABLE_WAYLAND", "1")
 hl.env("ELECTRON_OZONE_PLATFORM_HINT", "auto")

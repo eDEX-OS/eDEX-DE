@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.1.5 — 2026-12-18
+
+* **Steam starts from eDEX again.** The eDEX session exported `SDL_VIDEODRIVER=wayland`, which
+  makes Steam's X11-only client (and many SDL games) exit straight away without a window. The
+  variable is no longer set; the session clears a stale value from the systemd user manager at
+  login, and the launcher hands apps `wayland,x11` if a session still forces Wayland.
+* **Launch failures are visible.** Apps started from the launcher, dock, tray or bar now run
+  with the environment of the running Hyprland, their output goes to the journal
+  (`journalctl --user -t edex-app-<program>`), and if an app exits with an error within 20
+  seconds a toast shows the exit status, its last lines of output and where the full log is
+  (with a hint for missing 32-bit drivers). Before, failures were silent.
+
 ## 4.1.4 — 2026-12-18
 
 Aetheris chat panel:

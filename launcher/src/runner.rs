@@ -14,7 +14,7 @@ use crate::desktop::{expand_exec, AppEntry};
 pub struct LaunchOptions {
     /// Command prefix used for `Terminal=true` entries or forced terminal launches.
     pub terminal_command: String,
-    /// When true, launch through Hyprland (`hl.dsp.exec_cmd`) so it opens on the current workspace.
+    /// When true, the app gets the running Hyprland's environment (as if Hyprland started it).
     pub via_hyprland: bool,
     pub force_terminal: bool,
     /// Run on the discrete GPU (NVIDIA PRIME render offload).
@@ -80,46 +80,216 @@ pub fn launch(app: &AppEntry, opts: &LaunchOptions) -> Result<()> {
     spawn_detached(&cmd, opts.via_hyprland)
 }
 
-/// Spawn an arbitrary shell command detached from the shell.
-pub fn spawn_detached(cmd: &str, via_hyprland: bool) -> Result<()> {
-    if via_hyprland {
-        if let Some(socket) = hypr::HyprSocket::from_env() {
-            match socket.exec(cmd) {
-                Ok(()) => return Ok(()),
-                Err(e) => {
-                    tracing::warn!("launching through Hyprland failed, spawning directly: {e:#}")
-                }
-            }
+/// An app that exited with an error soon after it was launched.
+#[derive(Clone, Debug)]
+pub struct LaunchFailure {
+    pub command: String,
+    /// Exit status, or `None` when it was killed by a signal.
+    pub code: Option<i32>,
+    /// The last lines it printed (stdout and stderr).
+    pub output: String,
+}
+
+type FailureHook = Box<dyn Fn(LaunchFailure) + Send + Sync>;
+static FAILURE_HOOK: std::sync::OnceLock<FailureHook> = std::sync::OnceLock::new();
+
+/// Called (on a background thread) when a launched command exits with an error within
+/// [`WATCH`] of starting; the shell turns it into a toast.
+pub fn set_failure_hook(hook: impl Fn(LaunchFailure) + Send + Sync + 'static) {
+    let _ = FAILURE_HOOK.set(Box::new(hook));
+}
+
+/// How long a launch is watched for an early failure.
+pub const WATCH: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The environment of the running Hyprland, which is what apps should inherit (the shell runs
+/// as a systemd user service whose environment can be stale or minimal).
+fn hyprland_env() -> Option<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+    use std::os::unix::ffi::OsStrExt;
+    let uid = rustix::process::getuid().as_raw();
+    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let path = entry.path();
+        let comm = std::fs::read_to_string(path.join("comm")).unwrap_or_default();
+        if !matches!(comm.trim(), "Hyprland" | "hyprland") {
+            continue;
+        }
+        let owned = std::fs::metadata(&path)
+            .map(|m| std::os::unix::fs::MetadataExt::uid(&m) == uid)
+            .unwrap_or(false);
+        let Ok(raw) = std::fs::read(path.join("environ")) else {
+            continue;
+        };
+        if !owned {
+            continue;
+        }
+        let vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = raw
+            .split(|b| *b == 0)
+            .filter_map(|kv| {
+                let eq = kv.iter().position(|b| *b == b'=')?;
+                Some((
+                    std::ffi::OsStr::from_bytes(&kv[..eq]).to_owned(),
+                    std::ffi::OsStr::from_bytes(&kv[eq + 1..]).to_owned(),
+                ))
+            })
+            .collect();
+        // With several Hyprland instances, prefer ours.
+        let ours = sig.as_deref().is_none_or(|s| {
+            vars.iter()
+                .any(|(k, v)| k == "HYPRLAND_INSTANCE_SIGNATURE" && v.to_str() == Some(s))
+        });
+        if ours && !vars.is_empty() {
+            return Some(vars);
         }
     }
-    // In its own transient scope when systemd is around: otherwise the app lives in the shell's
-    // service cgroup and a shell restart (or crash + Restart=on-failure) would kill it.
-    let mut launcher = Command::new("setsid");
-    launcher.arg("-f");
-    if in_systemd_user_session() {
-        launcher.args([
-            "systemd-run",
-            "--user",
-            "--scope",
-            "--quiet",
-            "--collect",
-            "--",
-        ]);
+    None
+}
+
+fn hyprland_sdl_wayland_only(c: &Command) -> bool {
+    c.get_envs()
+        .any(|(k, v)| k == "SDL_VIDEODRIVER" && v.is_some_and(|v| v == "wayland"))
+}
+
+/// A journal tag for a command: `edex-app-<program>`.
+pub fn log_tag(cmd: &str) -> String {
+    let prog = cmd
+        .split_whitespace()
+        .filter(|w| !w.contains('=') && *w != "env" && *w != "cd" && *w != "&&")
+        .find(|w| !w.starts_with('\''))
+        .unwrap_or("app");
+    let base = prog.rsplit('/').next().unwrap_or(prog);
+    let clean: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(40)
+        .collect();
+    format!("edex-app-{}", if clean.is_empty() { "app" } else { &clean })
+}
+
+/// Spawn an arbitrary shell command detached from the shell.
+///
+/// The app gets Hyprland's environment when `via_hyprland` (as if Hyprland had started it),
+/// runs in its own process group and, under systemd, its own transient scope (so a shell
+/// restart never takes it down) with its output in the journal (`journalctl --user -t
+/// edex-app-<program>`). If it exits with an error within [`WATCH`], the failure hook gets
+/// its last output.
+pub fn spawn_detached(cmd: &str, via_hyprland: bool) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let systemd = in_systemd_user_session();
+    let journal = systemd && std::path::Path::new("/usr/bin/systemd-cat").exists();
+    let tag = log_tag(cmd);
+    let mut c = if systemd {
+        let mut c = Command::new("systemd-run");
+        c.args(["--user", "--scope", "--quiet", "--collect", "--"]);
+        if journal {
+            c.args(["systemd-cat", "-t", &tag, "--level-prefix=false", "--"]);
+        }
+        c.args(["sh", "-c", cmd]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", cmd]);
+        c
+    };
+    if via_hyprland {
+        if let Some(env) = hyprland_env() {
+            c.env_clear().envs(env);
+        }
     }
-    let mut child = launcher
-        .arg("sh")
-        .arg("-c")
-        .arg(cmd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("spawning `{cmd}`"))?;
-    // `setsid -f` forks and exits immediately; reap it so it never becomes a zombie.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+    // A session that forces SDL onto Wayland (older eDEX configs did) makes Steam and X11-only
+    // SDL games exit at once; let SDL fall back to X11.
+    if std::env::var("SDL_VIDEODRIVER").as_deref() == Ok("wayland") || hyprland_sdl_wayland_only(&c)
+    {
+        c.env("SDL_VIDEODRIVER", "wayland,x11");
+    }
+    c.stdin(Stdio::null()).process_group(0);
+    if journal {
+        c.stdout(Stdio::null()).stderr(Stdio::null());
+    } else {
+        // No journal: keep the first output in memory to explain an early failure.
+        c.stdout(Stdio::null()).stderr(Stdio::piped());
+    }
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut child = c.spawn().with_context(|| format!("spawning `{cmd}`"))?;
+    let stderr = child.stderr.take();
+    let cmd = cmd.to_string();
+    std::thread::Builder::new()
+        .name("launch-watch".into())
+        .spawn(move || {
+            let tail = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            if let Some(err) = stderr {
+                // Drain stderr for the app's whole life so it never blocks on a full pipe.
+                let tail = tail.clone();
+                std::thread::spawn(move || {
+                    use std::io::BufRead;
+                    for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                        if let Ok(mut t) = tail.lock() {
+                            t.push(line);
+                            if t.len() > 40 {
+                                t.remove(0);
+                            }
+                        }
+                    }
+                });
+            }
+            let start = std::time::Instant::now();
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break Some(st),
+                    Ok(None) if start.elapsed() < WATCH => {
+                        std::thread::sleep(std::time::Duration::from_millis(250))
+                    }
+                    Ok(None) => {
+                        let _ = child.wait();
+                        break None;
+                    }
+                    Err(_) => break None,
+                }
+            };
+            let Some(status) = status else { return };
+            if status.success() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let output = if journal {
+                journal_tail(&tag, since)
+            } else {
+                tail.lock().map(|t| t.join("\n")).unwrap_or_default()
+            };
+            tracing::warn!(%cmd, code = ?status.code(), "launched command failed: {output}");
+            if let Some(hook) = FAILURE_HOOK.get() {
+                hook(LaunchFailure {
+                    command: cmd,
+                    code: status.code(),
+                    output,
+                });
+            }
+        })
+        .context("starting the launch watcher")?;
     Ok(())
+}
+
+/// The last lines a launched command wrote to the journal.
+fn journal_tail(tag: &str, since: u64) -> String {
+    Command::new("journalctl")
+        .args([
+            "--user",
+            "-t",
+            tag,
+            "--since",
+            &format!("@{since}"),
+            "-o",
+            "cat",
+            "-n",
+            "12",
+            "--no-pager",
+        ])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
 }
 
 fn in_systemd_user_session() -> bool {
@@ -192,6 +362,29 @@ mod tests {
             ..Default::default()
         };
         assert!(command_line(&app, &opts).starts_with("env __NV_PRIME_RENDER_OFFLOAD=1 "));
+    }
+
+    #[test]
+    fn early_failures_reach_the_hook() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        set_failure_hook(move |f| {
+            let _ = tx.lock().unwrap().send(f);
+        });
+        spawn_detached("echo 'missing 32-bit libraries' >&2; exit 3", false).unwrap();
+        let f = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(f.code, Some(3));
+        // The journal may lag in CI; the stderr fallback carries the text directly.
+        if !in_systemd_user_session() {
+            assert!(f.output.contains("missing 32-bit"));
+        }
+    }
+
+    #[test]
+    fn log_tags() {
+        assert_eq!(log_tag("/usr/bin/steam -silent"), "edex-app-steam");
+        assert_eq!(log_tag("env A=1 B=2 /usr/bin/steam"), "edex-app-steam");
+        assert_eq!(log_tag("cd '/tmp' && kitty -e htop"), "edex-app-kitty");
     }
 
     #[test]

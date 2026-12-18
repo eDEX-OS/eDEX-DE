@@ -159,6 +159,7 @@ fn aetheris() -> AetherisView {
             ),
         ],
         status_line: "connected · 0 working".into(),
+        usage_line: Some("week 78% (pace 78%)".into()),
         ..Default::default()
     }
 }

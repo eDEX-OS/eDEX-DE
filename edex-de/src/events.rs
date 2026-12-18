@@ -20,6 +20,8 @@ pub enum AppEvent {
     Icon(String, Option<std::sync::Arc<ui::scene::ImageData>>),
     /// Aetheris client threads.
     Ae(crate::aetheris::AeEvent),
+    /// A launched app exited with an error right after starting.
+    LaunchFailed(launcher::runner::LaunchFailure),
     /// The wallpaper finished loading.
     Wallpaper(Option<std::sync::Arc<ui::scene::ImageData>>),
 }
