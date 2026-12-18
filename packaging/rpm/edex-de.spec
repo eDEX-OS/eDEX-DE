@@ -43,9 +43,6 @@ install -Dm644 packaging/session/edex-de.desktop %{buildroot}%{_datadir}/wayland
 install -Dm644 -t %{buildroot}%{_datadir}/applications packaging/applications/*.desktop
 install -Dm644 packaging/session/edex-de-portals.conf %{buildroot}%{_datadir}/xdg-desktop-portal/edex-de-portals.conf
 install -Dm644 packaging/systemd/edex-de.service %{buildroot}%{_userunitdir}/edex-de.service
-%{_unitdir}/edex-brave-policy.path
-%{_unitdir}/edex-brave-policy.service
-%{_tmpfilesdir}/edex-de-brave.conf
 install -Dm644 -t %{buildroot}%{_datadir}/edex-de/brave/extension share/brave/extension/*
 install -Dm644 packaging/tmpfiles/edex-de-brave.conf %{buildroot}%{_tmpfilesdir}/edex-de-brave.conf
 install -Dm644 -t %{buildroot}%{_unitdir} packaging/systemd/edex-brave-policy.path packaging/systemd/edex-brave-policy.service
@@ -89,6 +86,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Fri Dec 18 2026 eDEX-OS <edex-de@github.com> - 4.1.1-1
+- Packaging fix for the Brave units
+
 * Fri Dec 18 2026 eDEX-OS <edex-de@github.com> - 4.1.0-1
 - Brave follows the eDEX theme
 

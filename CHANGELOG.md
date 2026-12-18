@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.1.1 — 2026-12-18
+
+* Packaging: the RPM spec listed the Brave units in its install script, which stopped the 4.1.0
+  release before publishing; 4.1.1 is 4.1.0 with that fixed.
+
 ## 4.1.0 — 2026-12-18
 
 * **Brave follows the eDEX theme.** `edex-de brave-setup` (once, as your user; idempotent,
