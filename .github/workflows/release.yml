@@ -64,7 +64,8 @@ jobs:
           V=${TAG#v}
           mkdir -p ~/rpmbuild/{SOURCES,SPECS}
           git archive --format=tar.gz --prefix=eDEX-DE-$V/ HEAD > ~/rpmbuild/SOURCES/v$V.tar.gz
-          sed "s/^Version:.*/Version:        $V/" packaging/rpm/edex-de.spec > ~/rpmbuild/SPECS/edex-de.spec
+          # RPM versions cannot contain '-': 4.0.0-beta.1 → 4.0.0~beta.1 (sorts before 4.0.0).
+          sed -e "s/^Version:.*/Version:        ${V//-/\~}/" -e "s/%{version}/$V/g" packaging/rpm/edex-de.spec > ~/rpmbuild/SPECS/edex-de.spec
           rpmbuild -bb --nodeps --nocheck ~/rpmbuild/SPECS/edex-de.spec
           cp ~/rpmbuild/RPMS/x86_64/*.rpm dist/
       - name: Checksums
