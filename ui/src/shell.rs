@@ -146,10 +146,10 @@ fn draw_wallpaper(ctx: &mut Ctx, screen: Rect, layout: &PanelLayout, state: &She
         screen.bottom() - layout.keyboard.h
     };
     ctx.scene.text_aligned(
-        Rect::new(0.0, area_bottom - line * 2.2, screen.w - line, line),
+        Rect::new(line, area_bottom - line * 2.2, screen.w - line, line),
         ctx.small(),
         with_alpha(t.text_dim, 0.6),
-        Align::Right,
+        Align::Left,
         format!(
             "{}@{}  //  eDEX-DE {}  //  {}",
             state.username,

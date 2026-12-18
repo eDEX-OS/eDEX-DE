@@ -7,7 +7,7 @@ use crate::{
     hit::{HitTarget, SidebarItem},
     panels::{bar::glyph, filesystem_view, sysinfo, terminal_view},
     scene::{Align, RectKind},
-    state::{AetherisStatus, ShellState},
+    state::ShellState,
     widgets::Ctx,
 };
 
@@ -121,38 +121,6 @@ pub fn draw_left(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     }
 }
 
-fn aetheris(ctx: &mut Ctx, body: Rect, state: &ShellState) {
-    let t = ctx.theme;
-    let line = ctx.line();
-    let (label, color) = match state.aetheris {
-        AetherisStatus::Unpaired => ("NOT PAIRED", t.text_dim),
-        AetherisStatus::Offline => ("OFFLINE", t.warning),
-        AetherisStatus::Idle => ("IDLE", t.accent),
-        AetherisStatus::Working => ("WORKING", t.border),
-        AetherisStatus::Waiting => ("WAITING ON YOU", t.warning),
-    };
-    ctx.scene.text_bold(
-        Rect::new(body.x, body.y, body.w, line * 1.4),
-        (ctx.font() * 1.2).round(),
-        t.border,
-        Align::Left,
-        format!("{} AETHERIS", glyph::AETHERIS),
-    );
-    ctx.label(
-        Rect::new(body.x, body.y + line * 1.6, body.w, line),
-        label,
-        color,
-    );
-    if state.aetheris == AetherisStatus::Unpaired {
-        ctx.scene.paragraph(
-            Rect::new(body.x, body.y + line * 3.0, body.w, line * 4.0),
-            ctx.small(),
-            t.text_secondary,
-            "Pair this desktop with your Aetheris instance in Settings → Aetheris to chat, answer questions and see worker status here.",
-        );
-    }
-}
-
 pub fn draw_right(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     let line = ctx.line();
     ctx.hits.push(screen, HitTarget::OverlayClose);
@@ -161,23 +129,26 @@ pub fn draw_right(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     let inner = panel(ctx, state, rect, "CONTROL  //  SUPER+N");
     let mut y = inner.y;
     let widgets = state.look.right_sidebar.clone();
-    let n = widgets.len().max(1);
-    for (i, w) in widgets.iter().enumerate() {
-        let remaining = inner.bottom() - y;
-        let h = match w.as_str() {
-            "quick-toggles" => line * 2.2 * 2.0 + line * 2.6 + 8.0,
-            "calendar" => line * 9.0,
-            "media" => {
-                if state.media.is_some() {
-                    line * 4.0
-                } else {
-                    0.0
-                }
-            }
-            _ if i + 1 == n => remaining,
-            _ => (remaining / (n - i) as f32).max(line * 6.0),
+    // Fixed-height widgets first; flexible ones (notifications, system, files, …) share the rest.
+    let fixed = |w: &str| -> Option<f32> {
+        match w {
+            "quick-toggles" => Some(line * 2.2 * 2.0 + line * 2.6 + 8.0),
+            "calendar" => Some(line * 9.0),
+            "media" => Some(if state.media.is_some() {
+                line * 4.0
+            } else {
+                0.0
+            }),
+            _ => None,
         }
-        .min(remaining);
+    };
+    let gaps = 10.0 * widgets.len().saturating_sub(1) as f32;
+    let fixed_total: f32 = widgets.iter().filter_map(|w| fixed(w)).sum();
+    let flexible = widgets.iter().filter(|w| fixed(w).is_none()).count().max(1);
+    let flex_h = ((inner.h - fixed_total - gaps) / flexible as f32).max(line * 4.0);
+    for w in &widgets {
+        let remaining = inner.bottom() - y;
+        let h = fixed(w).unwrap_or(flex_h).min(remaining);
         if h <= 0.0 {
             continue;
         }
@@ -189,7 +160,7 @@ pub fn draw_right(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
             "media" => media(ctx, r, state),
             "sysmon" => sysinfo::draw(ctx, r, state),
             "files" => filesystem_view::draw(ctx, r, state),
-            "aetheris" => aetheris(ctx, r, state),
+            "aetheris" => crate::overlays::aetheris::draw_chat(ctx, r, state),
             _ => {}
         }
         y += h + 10.0;

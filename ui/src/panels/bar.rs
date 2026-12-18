@@ -390,7 +390,7 @@ fn text_w(ctx: &Ctx, text: &str) -> f32 {
 fn part_w(ctx: &Ctx, p: &Part, h: f32) -> f32 {
     match p {
         Part::Text(s, _) => text_w(ctx, s),
-        Part::Hexes(ws) => ws.len() as f32 * (h * 0.62 + 4.0),
+        Part::Hexes(ws) => ws.len() as f32 * ((h * 0.62).max(18.0).min(h) + 4.0),
         Part::Meters(..) => h * 1.4,
         Part::Dot(_) => h * 0.42,
         Part::Icon(_) => (h * 0.62).round(),
@@ -446,7 +446,7 @@ fn place(ctx: &mut Ctx, segs: &[Seg], mut x: f32, bar: Rect, gap: f32, limit: Op
                     }
                 }
                 Part::Hexes(ws) => {
-                    let hs = h * 0.62;
+                    let hs = (h * 0.62).max(18.0).min(h);
                     let mut hx = px;
                     for (id, active, occupied) in ws {
                         let r = Rect::new(hx, bar.y + (h - hs) / 2.0, hs, hs);
@@ -469,9 +469,11 @@ fn place(ctx: &mut Ctx, segs: &[Seg], mut x: f32, bar: Rect, gap: f32, limit: Op
                         } else {
                             t.text_secondary
                         };
+                        let fs = (hs * 0.5).round().clamp(9.0, size);
+                        let lh = (fs * 1.4).round();
                         ctx.scene.text_aligned(
-                            Rect::new(r.x, bar.y + (h - line) / 2.0, r.w, line),
-                            (size * 0.85).round(),
+                            Rect::new(r.x, r.y + (r.h - lh) / 2.0, r.w, lh),
+                            fs,
                             label_c,
                             Align::Center,
                             id.to_string(),
