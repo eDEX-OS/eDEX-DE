@@ -16,3 +16,7 @@ raw-window-handle = { workspace = true }
 bytemuck = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
+
+[dev-dependencies]
+# Same version wgpu uses internally; validates the WGSL and its GLSL ES translation without a GPU.
+naga = { version = "29", features = ["wgsl-in", "glsl-out"] }

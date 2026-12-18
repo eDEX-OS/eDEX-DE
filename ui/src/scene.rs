@@ -1,4 +1,8 @@
-//! Render-agnostic description of a frame: rectangles, text runs and effects.
+//! Render-agnostic description of a frame: rectangles, images, text runs and effects.
+
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use crate::geometry::{Color, Rect};
 
@@ -62,13 +66,243 @@ pub struct Scanlines {
     pub intensity: f32,
 }
 
+/// Decoded raster image shared between the UI model and the renderer.
+///
+/// Pixels are **RGBA8, sRGB-encoded, straight (non-premultiplied) alpha**, row-major with no
+/// padding (`pixels.len() == width * height * 4`). That is what PNG/JPEG decoders produce; the
+/// renderer premultiplies on upload.
+///
+/// `id` identifies the content: the renderer keys its texture cache by it, and two `ImageData`
+/// with the same id are assumed to hold the same pixels. [`ImageData::new`] derives it from a hash
+/// of the dimensions and pixels; [`ImageData::with_id`] lets callers that already have a stable key
+/// (for example a hash of a path and its mtime) skip hashing. Content hashes are only stable within
+/// one process; do not persist them.
+#[derive(Clone)]
+pub struct ImageData {
+    id: u64,
+    width: u32,
+    height: u32,
+    pixels: Arc<[u8]>,
+}
+
+impl ImageData {
+    /// Wrap RGBA8 straight-alpha pixels; the id is a content hash.
+    ///
+    /// Panics if `pixels.len() != width * height * 4`.
+    pub fn new(width: u32, height: u32, pixels: impl Into<Arc<[u8]>>) -> Self {
+        let pixels = pixels.into();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        width.hash(&mut h);
+        height.hash(&mut h);
+        h.write(&pixels);
+        Self::with_id(h.finish(), width, height, pixels)
+    }
+
+    /// Wrap RGBA8 straight-alpha pixels with a caller-chosen id (must be unique per content).
+    ///
+    /// Panics if `pixels.len() != width * height * 4`.
+    pub fn with_id(id: u64, width: u32, height: u32, pixels: impl Into<Arc<[u8]>>) -> Self {
+        let pixels = pixels.into();
+        assert_eq!(
+            pixels.len(),
+            width as usize * height as usize * 4,
+            "ImageData: pixel buffer does not match {width}x{height} RGBA8"
+        );
+        Self {
+            id,
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// RGBA8, sRGB, straight alpha, `width * 4` bytes per row.
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    /// True when every pixel is fully opaque.
+    pub fn is_opaque(&self) -> bool {
+        self.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255)
+    }
+}
+
+impl PartialEq for ImageData {
+    /// Images compare by id (content identity), not by pixels.
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl fmt::Debug for ImageData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "ImageData {{ id: {:#018x}, {}x{} }}",
+            self.id, self.width, self.height
+        )
+    }
+}
+
+/// How an image is mapped onto its destination rectangle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageFit {
+    /// Scale uniformly to fill the rectangle, cropping the overflow (centered).
+    Cover,
+    /// Scale uniformly to fit inside the rectangle, centered (letterboxed).
+    #[default]
+    Contain,
+    /// Scale each axis independently to exactly fill the rectangle.
+    Stretch,
+}
+
+impl ImageFit {
+    /// Resolve the fit for an image of `img_w`×`img_h` pixels into `rect`.
+    ///
+    /// Returns the rectangle actually covered on screen and the texture coordinates
+    /// `[u0, v0, u1, v1]` (0..=1) sampled across it. `None` if nothing would be drawn.
+    pub fn resolve(self, rect: Rect, img_w: u32, img_h: u32) -> Option<(Rect, [f32; 4])> {
+        if rect.w <= 0.0 || rect.h <= 0.0 || img_w == 0 || img_h == 0 {
+            return None;
+        }
+        let (iw, ih) = (img_w as f32, img_h as f32);
+        let img_aspect = iw / ih;
+        let rect_aspect = rect.w / rect.h;
+        match self {
+            ImageFit::Stretch => Some((rect, [0.0, 0.0, 1.0, 1.0])),
+            ImageFit::Contain => {
+                let (w, h) = if img_aspect > rect_aspect {
+                    (rect.w, rect.w / img_aspect)
+                } else {
+                    (rect.h * img_aspect, rect.h)
+                };
+                let dest = Rect::new(
+                    rect.x + (rect.w - w) * 0.5,
+                    rect.y + (rect.h - h) * 0.5,
+                    w,
+                    h,
+                );
+                Some((dest, [0.0, 0.0, 1.0, 1.0]))
+            }
+            ImageFit::Cover => {
+                let uv = if img_aspect > rect_aspect {
+                    // Image is wider: crop left/right.
+                    let frac = rect_aspect / img_aspect;
+                    let u0 = (1.0 - frac) * 0.5;
+                    [u0, 0.0, u0 + frac, 1.0]
+                } else {
+                    // Image is taller: crop top/bottom.
+                    let frac = img_aspect / rect_aspect;
+                    let v0 = (1.0 - frac) * 0.5;
+                    [0.0, v0, 1.0, v0 + frac]
+                };
+                Some((rect, uv))
+            }
+        }
+    }
+}
+
+/// When an image is drawn relative to the rest of the scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageLayer {
+    /// Before rectangles (wallpapers, backdrops).
+    Below,
+    /// After rectangles, before text (icons, thumbnails).
+    #[default]
+    Above,
+}
+
+/// Drawing options for [`Scene::image`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImageOptions {
+    /// 0..=1 multiplier on the image's alpha.
+    pub opacity: f32,
+    /// Corner radius (logical px) of the rounded clip applied to the drawn image.
+    pub radius: f32,
+    pub fit: ImageFit,
+    pub layer: ImageLayer,
+}
+
+impl Default for ImageOptions {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            radius: 0.0,
+            fit: ImageFit::Contain,
+            layer: ImageLayer::Above,
+        }
+    }
+}
+
+impl ImageOptions {
+    /// Full-bleed background: `Cover`, drawn below everything else.
+    pub fn wallpaper() -> Self {
+        Self {
+            fit: ImageFit::Cover,
+            layer: ImageLayer::Below,
+            ..Self::default()
+        }
+    }
+
+    /// Icon or thumbnail: `Contain`, drawn above rectangles.
+    pub fn icon() -> Self {
+        Self::default()
+    }
+
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    pub fn fit(mut self, fit: ImageFit) -> Self {
+        self.fit = fit;
+        self
+    }
+
+    pub fn layer(mut self, layer: ImageLayer) -> Self {
+        self.layer = layer;
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageInstance {
+    /// Destination rectangle in logical pixels (before fitting).
+    pub rect: Rect,
+    pub image: Arc<ImageData>,
+    pub opacity: f32,
+    pub radius: f32,
+    pub fit: ImageFit,
+    pub layer: ImageLayer,
+}
+
 /// One frame's worth of drawing commands in logical pixels.
+///
+/// Draw order: `Below` images, rectangles, `Above` images, text, scanlines.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
     pub width: f32,
     pub height: f32,
     pub clear: Color,
     pub rects: Vec<RectInstance>,
+    pub images: Vec<ImageInstance>,
     pub texts: Vec<TextSpec>,
     pub scanlines: Option<Scanlines>,
 }
@@ -140,6 +374,18 @@ impl Scene {
             radius: 0.0,
             glow: 0.0,
             kind,
+        });
+    }
+
+    /// Draw `image` into `rect` (see [`ImageOptions`] for fit, layer, opacity and rounding).
+    pub fn image(&mut self, rect: Rect, image: &Arc<ImageData>, opts: ImageOptions) {
+        self.images.push(ImageInstance {
+            rect,
+            image: Arc::clone(image),
+            opacity: opts.opacity,
+            radius: opts.radius,
+            fit: opts.fit,
+            layer: opts.layer,
         });
     }
 
@@ -272,5 +518,102 @@ impl Scene {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx(a: [f32; 4], b: [f32; 4]) -> bool {
+        a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 1e-5)
+    }
+
+    fn rect_approx(a: Rect, b: Rect) -> bool {
+        approx([a.x, a.y, a.w, a.h], [b.x, b.y, b.w, b.h])
+    }
+
+    #[test]
+    fn stretch_uses_full_texture() {
+        let r = Rect::new(10.0, 20.0, 300.0, 100.0);
+        let (dest, uv) = ImageFit::Stretch.resolve(r, 50, 50).unwrap();
+        assert_eq!(dest, r);
+        assert_eq!(uv, [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn contain_letterboxes_wide_and_tall() {
+        let r = Rect::new(0.0, 0.0, 200.0, 100.0);
+        // Square image in a wide rect: pillarbox.
+        let (dest, uv) = ImageFit::Contain.resolve(r, 64, 64).unwrap();
+        assert!(rect_approx(dest, Rect::new(50.0, 0.0, 100.0, 100.0)));
+        assert_eq!(uv, [0.0, 0.0, 1.0, 1.0]);
+        // 4:1 image in a 2:1 rect: letterbox.
+        let (dest, _) = ImageFit::Contain.resolve(r, 400, 100).unwrap();
+        assert!(rect_approx(dest, Rect::new(0.0, 25.0, 200.0, 50.0)));
+        // Same aspect: exact fit.
+        let (dest, _) = ImageFit::Contain.resolve(r, 20, 10).unwrap();
+        assert!(rect_approx(dest, r));
+    }
+
+    #[test]
+    fn cover_crops_centered() {
+        let r = Rect::new(5.0, 5.0, 100.0, 100.0);
+        // 2:1 image into a square: keep the middle half horizontally.
+        let (dest, uv) = ImageFit::Cover.resolve(r, 200, 100).unwrap();
+        assert_eq!(dest, r);
+        assert!(approx(uv, [0.25, 0.0, 0.75, 1.0]));
+        // 1:4 image into a square: keep the middle quarter vertically.
+        let (_, uv) = ImageFit::Cover.resolve(r, 100, 400).unwrap();
+        assert!(approx(uv, [0.0, 0.375, 1.0, 0.625]));
+        // 16:9 wallpaper on a 16:10 output.
+        let (_, uv) = ImageFit::Cover
+            .resolve(Rect::new(0.0, 0.0, 1920.0, 1200.0), 1920, 1080)
+            .unwrap();
+        let frac = (1920.0 / 1200.0) / (1920.0 / 1080.0);
+        assert!(approx(
+            uv,
+            [(1.0 - frac) / 2.0, 0.0, (1.0 + frac) / 2.0, 1.0]
+        ));
+    }
+
+    #[test]
+    fn degenerate_inputs_draw_nothing() {
+        assert!(ImageFit::Cover
+            .resolve(Rect::new(0.0, 0.0, 0.0, 10.0), 4, 4)
+            .is_none());
+        assert!(ImageFit::Contain
+            .resolve(Rect::new(0.0, 0.0, 10.0, 10.0), 0, 4)
+            .is_none());
+    }
+
+    #[test]
+    fn images_compare_by_id() {
+        let a = Arc::new(ImageData::new(1, 1, vec![1, 2, 3, 4]));
+        let b = Arc::new(ImageData::new(1, 1, vec![1, 2, 3, 4]));
+        let c = Arc::new(ImageData::new(1, 1, vec![1, 2, 3, 5]));
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert_ne!(a.id(), c.id());
+        let d = ImageData::with_id(7, 1, 1, vec![0, 0, 0, 0]);
+        assert_eq!(d.id(), 7);
+        assert!(!d.is_opaque());
+        assert!(!a.is_opaque());
+        assert!(ImageData::new(1, 1, vec![0, 0, 0, 255]).is_opaque());
+
+        let mut s1 = Scene::new(10.0, 10.0, [0.0; 4]);
+        let mut s2 = s1.clone();
+        s1.image(Rect::new(0.0, 0.0, 5.0, 5.0), &a, ImageOptions::icon());
+        s2.image(Rect::new(0.0, 0.0, 5.0, 5.0), &b, ImageOptions::icon());
+        assert_eq!(s1, s2);
+        assert_eq!(s1.images[0].layer, ImageLayer::Above);
+        let dbg = format!("{s1:?}");
+        assert!(dbg.contains("1x1"), "{dbg}");
+    }
+
+    #[test]
+    #[should_panic]
+    fn rejects_wrong_buffer_size() {
+        let _ = ImageData::new(2, 2, vec![0u8; 4]);
     }
 }

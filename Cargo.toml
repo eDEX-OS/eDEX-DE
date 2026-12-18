@@ -5,6 +5,7 @@ members = [
     "platform",
     "renderer",
     "ui",
+    "raster",
     "terminal",
     "launcher",
     "settings",
@@ -42,6 +43,8 @@ glyphon = "0.11.0"
 pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+# SVG rasteriser (pure Rust); no text/system fonts/embedded raster images needed for icons.
+resvg = { version = "0.49", default-features = false }
 
 # Terminal
 alacritty_terminal = "0.26"
