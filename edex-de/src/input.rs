@@ -689,7 +689,7 @@ fn canvas_click(
         HitTarget::Panel(item) => crate::panels::click(app, platform, item, btn),
         // Sidebar widgets and the notification list inside classic panel tabs.
         HitTarget::Sidebar(_) if btn == button::LEFT => {
-            crate::panels::sidebar_click(app, platform, surface, target, x)
+            crate::panels::sidebar_click(app, platform, surface, target, x, y)
         }
         HitTarget::OverlayItem(HIT_CLEAR_ALL) => {
             crate::overlays::clear_notifications(app, platform)

@@ -62,6 +62,75 @@ pub struct AeState {
     allow: Vec<String>,
     recorder: Option<(std::process::Child, PathBuf)>,
     pub token: Option<String>,
+    /// Last time the owner typed or clicked in the chat.
+    last_use: Option<std::time::Instant>,
+    /// Last presence heartbeat, and whether the server was last told "active".
+    presence_sent: Option<std::time::Instant>,
+    presence_active: bool,
+}
+
+/// The chat counts as in use for this long after the last keystroke or click in it.
+const PRESENCE_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
+/// Heartbeat interval while in use (the server holds pushes for 3 minutes after one).
+const PRESENCE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether the Aetheris chat is on screen (a classic panel tab or the desktop sidebar).
+fn chat_visible(app: &App) -> bool {
+    let look = &app.state.look;
+    if look.is_desktop() {
+        app.state.overlay == Some(OverlayKind::LeftSidebar)
+            && look
+                .left_sidebar
+                .get(app.state.left_tab)
+                .is_some_and(|w| w == "aetheris")
+    } else {
+        look.active_panel(true) == "aetheris" || look.active_panel(false) == "aetheris"
+    }
+}
+
+/// The owner used the chat (typed, clicked, sent): start or keep the presence heartbeat.
+pub fn touch(app: &mut App) {
+    app.ae.last_use = Some(std::time::Instant::now());
+    presence_tick(app);
+}
+
+/// Once a second: send `active:true` every minute while the chat is in use, and `active:false`
+/// once when it stops being in use (hidden or idle).
+pub fn presence_tick(app: &mut App) {
+    if app.ae.client.is_none() || !app.state.ae.paired {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let in_use = chat_visible(app)
+        && app
+            .ae
+            .last_use
+            .is_some_and(|t| now.duration_since(t) < PRESENCE_IDLE);
+    let due = app
+        .ae
+        .presence_sent
+        .is_none_or(|t| now.duration_since(t) >= PRESENCE_EVERY);
+    if in_use && (!app.ae.presence_active || due) {
+        app.ae.presence_active = true;
+        app.ae.presence_sent = Some(now);
+        send_presence(app, true);
+    } else if !in_use && app.ae.presence_active {
+        app.ae.presence_active = false;
+        app.ae.presence_sent = Some(now);
+        send_presence(app, false);
+    }
+}
+
+fn send_presence(app: &App, active: bool) {
+    job(app, move |c| {
+        match c.presence(active) {
+            Ok(held) => tracing::debug!(active, ?held, "aetheris presence"),
+            // Older servers have no presence endpoint: nothing to do.
+            Err(aetheris_client::Error::NotFound) => {}
+            Err(e) => tracing::warn!("aetheris presence: {e}"),
+        }
+        None
+    });
 }
 
 fn events_sender(app: &App) -> Arc<Mutex<channel::Sender<AppEvent>>> {
@@ -437,6 +506,7 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
                 app.state.ae.turn_open = true;
                 app.state.ae.stream_text.clear();
                 app.state.ae.stream_thinking.clear();
+                app.state.ae.stream_steps.clear();
             }
             app.ae.turn_details.insert(e.thread.clone(), Vec::new());
         }
@@ -454,6 +524,9 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
             } else {
                 format!("{} · {summary}", str_of(d, "name"))
             };
+            if current {
+                app.state.ae.stream_steps.push(line.clone());
+            }
             app.ae
                 .turn_details
                 .entry(e.thread.clone())
@@ -477,6 +550,7 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
                 app.state.ae.turn_open = false;
                 app.state.ae.stream_text.clear();
                 app.state.ae.stream_thinking.clear();
+                app.state.ae.stream_steps.clear();
                 app.state.ae.items.push(AeItem::Turn {
                     summary: aetheris_client::turn_summary(d),
                     details,

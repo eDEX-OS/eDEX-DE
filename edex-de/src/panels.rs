@@ -229,22 +229,43 @@ pub fn sidebar_click(
     surface: SurfaceId,
     target: HitTarget,
     x: f64,
+    y: f64,
 ) {
     let HitTarget::Sidebar(item) = target else {
         return;
     };
     let rect = app.hits.get(&surface).and_then(|h| h.rect_of(target));
+    if matches!(
+        item,
+        SidebarItem::AeInput
+            | SidebarItem::AeThread(_)
+            | SidebarItem::AeSend
+            | SidebarItem::AeStop
+            | SidebarItem::AeShare(_)
+            | SidebarItem::AeMic
+            | SidebarItem::AeItem(_)
+            | SidebarItem::AeOption(..)
+    ) {
+        crate::aetheris::touch(app);
+    }
     match item {
         SidebarItem::AeInput => {
             let metrics = app.state.metrics;
             let ae = &mut app.state.ae;
             ae.caret = match rect {
-                // 8 px text inset, as `text_input_at` draws it.
-                Some(r) => crate::textedit::index_at(
-                    &ae.input,
-                    x as f32 - r.x - 8.0,
-                    ui::widgets::char_w(&metrics),
-                ),
+                // Same wrapping as the composer draws.
+                Some(r) => {
+                    let cw = ui::widgets::char_w(&metrics);
+                    let comp =
+                        ui::overlays::aetheris::composer_layout(&ae.input, ae.caret, r.w, cw);
+                    ui::overlays::aetheris::composer_index_at(
+                        &comp,
+                        x as f32 - r.x,
+                        y as f32 - r.y,
+                        metrics.line,
+                        cw,
+                    )
+                }
                 None => ae.input.chars().count(),
             };
             ae.anchor = None;

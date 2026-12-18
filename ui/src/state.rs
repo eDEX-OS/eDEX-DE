@@ -207,6 +207,8 @@ pub struct AetherisView {
     /// Text streaming in for the open turn (thinking is only kept when shown).
     pub stream_thinking: String,
     pub stream_text: String,
+    /// Tool steps of the open turn (`$ cargo test`, `read · src/main.rs`), newest last.
+    pub stream_steps: Vec<String>,
     pub turn_open: bool,
     pub show_thinking: bool,
     pub input: String,

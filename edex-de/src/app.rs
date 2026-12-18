@@ -1359,6 +1359,7 @@ impl App {
                     crate::desktop::sync_media(self);
                 }
                 self.tick_clock();
+                crate::aetheris::presence_tick(self);
                 if self.watcher.as_ref().is_some_and(|w| w.changed()) {
                     self.reload_config(platform);
                 }

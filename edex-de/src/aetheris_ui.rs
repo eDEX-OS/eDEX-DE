@@ -7,6 +7,7 @@ use xkbcommon::xkb::keysyms as ks;
 use crate::{app::App, events::AppEvent};
 
 pub fn sidebar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: SidebarItem) {
+    crate::aetheris::touch(app);
     let ae = &mut app.state.ae;
     match item {
         SidebarItem::AeThread(i) => crate::aetheris::select_thread(app, i),
@@ -51,6 +52,7 @@ pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyI
     if !app.state.ae.paired {
         return false;
     }
+    crate::aetheris::touch(app);
     match key.keysym {
         ks::KEY_Return | ks::KEY_KP_Enter if !key.modifiers.shift => {
             crate::aetheris::send_input(app);
@@ -75,7 +77,8 @@ pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyI
         anchor: ae.anchor,
     };
     let outcome = if matches!(key.keysym, ks::KEY_Return | ks::KEY_KP_Enter) {
-        crate::textedit::insert(&mut ae.input, &mut cur, " ");
+        // Shift+Enter: a new line in the message.
+        crate::textedit::insert(&mut ae.input, &mut cur, "\n");
         crate::textedit::Outcome::Changed
     } else {
         crate::textedit::key(&mut ae.input, &mut cur, key)

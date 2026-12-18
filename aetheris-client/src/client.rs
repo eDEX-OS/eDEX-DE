@@ -380,6 +380,14 @@ impl Client {
         Ok(r.text.unwrap_or_default())
     }
 
+    /// `POST /api/device/presence`: tells the server this desktop's chat is (or is no longer)
+    /// in use, so it holds phone pushes meanwhile. Returns `pushes_held_until` (unix seconds).
+    pub fn presence(&self, active: bool) -> Result<Option<f64>> {
+        let body = json!({"client": "edex", "active": active});
+        let r: Value = read_json(self.post_json("/api/device/presence", &body)?)?;
+        Ok(r.get("pushes_held_until").and_then(Value::as_f64))
+    }
+
     /// `POST /api/a/questions/{qid}/answer`. A bare option number picks that option;
     /// [`Error::Conflict`] when it was already answered.
     pub fn answer(&self, qid: &str, answer: &str) -> Result<()> {

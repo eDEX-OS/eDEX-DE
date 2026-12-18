@@ -150,11 +150,15 @@ fn aetheris() -> AetherisView {
             msg(
                 "assistant",
                 "worker",
-                "eDEX-DE: panels render; running the test suite now.",
+                "Two fixes coming:\n\n1. **Phone notifications:** skipped while you chat on the laptop.\n2. **Text box not wrapping:** the input now grows to *four* lines.\n\n- details in `CHANGELOG.md`",
+            ),
+            msg(
+                "user",
+                "desktop",
+                "if i'm chatting on the laptop it doesn't need to send a notification to my phone and things",
             ),
         ],
         status_line: "connected · 0 working".into(),
-        usage_line: Some("week 78% (pace 78%)".into()),
         ..Default::default()
     }
 }
