@@ -109,6 +109,8 @@ pub struct MediaView {
     /// Position and length in seconds, when known.
     pub position: Option<f64>,
     pub length: Option<f64>,
+    /// Key into `ShellState::icons` of the album art, when there is one.
+    pub art: Option<String>,
 }
 
 /// A status notifier (tray) item.

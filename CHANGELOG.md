@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.4.0 — 2026-12-18
+
+* **Hover feedback everywhere.** Buttons, chips, list rows, tabs, bar items and tray icons get a
+  soft accent tint under the pointer that fades in and out (motion system), so it is always
+  clear what a click will hit.
+* **Album art.** The media widget (desktop sidebar and the classic Media panel tab) shows the
+  player's cover art (local files from browsers, http(s) covers from Spotify and others, cached
+  under `~/.cache/edex-de/art`) and the elapsed / total time.
+* **Live readout in the classic status bar**: CPU load and temperature, RAM, and the busiest GPU
+  with its temperature, in the free middle of the bar (turns amber when the CPU runs hot).
+* Fix: the BT item in the classic status bar opened the network page instead of Bluetooth.
+
 ## 4.3.0 — 2026-12-18
 
 **Bar popovers.** Clicking a bar item now drops down a compact panel under it instead of opening

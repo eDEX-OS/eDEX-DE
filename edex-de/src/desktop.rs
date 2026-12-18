@@ -411,6 +411,19 @@ fn tray_icon_px(app: &App) -> u32 {
 
 /// Copy the active player into the UI state (also on the animation tick while playing).
 pub fn sync_media(app: &mut App) {
+    // Album art loads once per URL on the icon worker.
+    let art_url = app
+        .desktop
+        .mpris
+        .as_ref()
+        .and_then(|m| m.active_player())
+        .and_then(|p| p.art_url.clone());
+    let art = art_url.and_then(|url| {
+        let src = crate::icons::art_source(&url)?;
+        let key = format!("art:{url}");
+        app.icons.request(&key, src, 256);
+        Some(key)
+    });
     let view = app.desktop.mpris.as_ref().and_then(|m| {
         let p = m.active_player()?;
         if p.title.is_empty() && p.status == desktop_bus::PlaybackStatus::Stopped {
@@ -423,6 +436,7 @@ pub fn sync_media(app: &mut App) {
             playing: p.status == desktop_bus::PlaybackStatus::Playing,
             position: Some(p.position_now().as_secs_f64()),
             length: p.length.map(|l| l.as_secs_f64()),
+            art: art.clone(),
         })
     });
     app.state.media = view;

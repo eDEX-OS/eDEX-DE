@@ -363,6 +363,44 @@ fn terminal_cell(app: &App, surface: SurfaceId, x: f64, y: f64) -> Option<(usize
     Some((col, row))
 }
 
+/// Track the interactive element under the pointer so it can be highlighted (with a short
+/// fade in and out, see `App::hover`).
+pub fn update_hover(app: &mut App, surface: SurfaceId, x: f64, y: f64) {
+    let found = app
+        .hits
+        .get(&surface)
+        .and_then(|h| h.resolve_rect(x as f32, y as f32))
+        .filter(|(r, t)| hoverable(*t) && r.w * r.h < 400.0 * 300.0);
+    let now = std::time::Instant::now();
+    let current = app.hover.map(|(s, r, _)| (s, r));
+    let next = found.map(|(r, _)| (surface, r));
+    if current == next {
+        return;
+    }
+    if let Some((s, r, _)) = app.hover.take() {
+        app.hover_out = Some((s, r, now));
+        app.mark_surface_dirty(s);
+    }
+    if let Some((s, r)) = next {
+        app.hover = Some((s, r, now));
+        app.mark_surface_dirty(s);
+    }
+}
+
+fn hoverable(t: HitTarget) -> bool {
+    !matches!(
+        t,
+        HitTarget::None
+            | HitTarget::OverlayClose
+            | HitTarget::OverlayPanel
+            | HitTarget::TerminalArea
+            | HitTarget::FilesystemArea
+            | HitTarget::ResizeHandle(_)
+            | HitTarget::KeyboardKey(..)
+            | HitTarget::Toast(_)
+    )
+}
+
 pub fn pointer_motion(
     app: &mut App,
     platform: &mut Platform<AppEvent>,
@@ -371,6 +409,7 @@ pub fn pointer_motion(
     y: f64,
 ) {
     let role = platform.surface_role(surface);
+    update_hover(app, surface, x, y);
     if role != Some(SurfaceRole::Canvas) {
         let t = hit(app, surface, x, y);
         platform.set_cursor(if matches!(t, HitTarget::None | HitTarget::OverlayPanel) {

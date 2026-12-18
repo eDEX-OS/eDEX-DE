@@ -57,6 +57,7 @@ pub fn state(look: Look, theme: Theme, metrics: Metrics) -> ShellState {
         playing: true,
         position: Some(64.0),
         length: Some(104.0),
+        art: None,
     });
     s.tray = vec![
         TrayView {

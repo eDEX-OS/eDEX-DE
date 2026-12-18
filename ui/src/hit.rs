@@ -172,6 +172,15 @@ impl HitMap {
             .unwrap_or(HitTarget::None)
     }
 
+    /// The topmost entry under (`x`, `y`) with its rectangle.
+    pub fn resolve_rect(&self, x: f32, y: f32) -> Option<(Rect, HitTarget)> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|(r, _)| r.contains(x, y))
+            .copied()
+    }
+
     pub fn rect_of(&self, target: HitTarget) -> Option<Rect> {
         self.entries
             .iter()
