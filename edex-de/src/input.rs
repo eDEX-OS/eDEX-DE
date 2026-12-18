@@ -734,7 +734,10 @@ fn canvas_click(
             status_click(app, platform, item, btn, anchor)
         }
         HitTarget::Bar(item) => crate::desktop::bar_click(app, platform, item, btn),
-        HitTarget::Tray(i) => crate::desktop::tray_click(app, platform, i, btn, x as i32, y as i32),
+        HitTarget::Tray(i) => {
+            let anchor = popover_anchor(app, surface, target, x);
+            crate::desktop::tray_click(app, platform, i, btn, x as i32, y as i32, Some(anchor))
+        }
         HitTarget::Panel(item) => crate::panels::click(app, platform, item, btn),
         // Sidebar widgets and the notification list inside classic panel tabs.
         HitTarget::Sidebar(_) if btn == button::LEFT => {
@@ -858,7 +861,8 @@ pub fn pointer_axis(
             crate::overlays::scroll(app, lines);
             app.mark_overlay_dirty();
         }
-        Some(SurfaceRole::Canvas) => {
+        // The classic canvas and the desktop bar strip (volume, brightness, workspaces, tray).
+        Some(SurfaceRole::Canvas) | Some(SurfaceRole::Strip) => {
             // Chat, agents and notification tabs of the classic side panels scroll.
             let side = app
                 .outputs
@@ -906,6 +910,17 @@ pub fn pointer_axis(
                         } else {
                             5
                         }));
+                }
+                HitTarget::Tray(i) => {
+                    if let (Some(item), Some(bus)) = (app.desktop.tray.get(i), &app.bus) {
+                        bus.tray(
+                            &item.service,
+                            desktop_bus::TrayCommand::Scroll {
+                                delta: -lines * 120,
+                                orientation: desktop_bus::ScrollOrientation::Vertical,
+                            },
+                        );
+                    }
                 }
                 HitTarget::Workspace(_) => {
                     if let Some(h) = &app.hypr {

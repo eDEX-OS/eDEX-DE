@@ -117,6 +117,8 @@ pub struct TrayView {
     pub id: String,
     pub title: String,
     pub needs_attention: bool,
+    /// Idle item: not on the bar, only in the overflow list.
+    pub passive: bool,
     /// Key into `ShellState::icons`, when an icon is loaded.
     pub icon: Option<String>,
 }
@@ -181,6 +183,10 @@ pub struct TrayMenuView {
     pub rows: Vec<TrayMenuRow>,
     /// A parent level exists (a "‹ back" row is shown).
     pub nested: bool,
+    /// Drop down under this bar point (centre x, top y) instead of the bar's right end.
+    pub anchor: Option<(f32, f32)>,
+    /// The rows are tray items (the bar's overflow list), not a dbusmenu.
+    pub overflow: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
