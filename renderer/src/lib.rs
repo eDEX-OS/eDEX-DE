@@ -1,5 +1,6 @@
 //! wgpu renderer for eDEX-DE scenes.
 
+mod images;
 mod rects;
 mod text;
 
@@ -7,8 +8,12 @@ use anyhow::{anyhow, Context, Result};
 use glyphon::{Cache, FontSystem, SwashCache, TextAtlas, TextRenderer, Viewport};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use tracing::{info, warn};
-use ui::{layout::Metrics, scene::Scene};
+use ui::{
+    layout::Metrics,
+    scene::{ImageLayer, Scene},
+};
 
+use images::ImagePipeline;
 use rects::{RectPipeline, ScanParams, ScanlinePipeline};
 pub use text::measure_mono;
 use text::TextCache;
@@ -145,6 +150,7 @@ pub struct SurfaceRenderer {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     rects: RectPipeline,
+    images: ImagePipeline,
     scanlines: ScanlinePipeline,
     atlas: TextAtlas,
     text_renderer: TextRenderer,
@@ -237,6 +243,7 @@ impl SurfaceRenderer {
             TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
         Ok(Self {
             rects: RectPipeline::new(device, format),
+            images: ImagePipeline::new(device, format),
             scanlines: ScanlinePipeline::new(device, format),
             surface,
             config,
@@ -303,6 +310,7 @@ impl SurfaceRenderer {
             .create_view(&wgpu::TextureViewDescriptor::default());
 
         self.rects.upload(device, queue, scene, self.scale, srgb);
+        self.images.upload(device, queue, scene, self.scale, srgb);
 
         self.text_cache.begin_frame();
         let keys: Vec<u64> = scene
@@ -375,7 +383,10 @@ impl SurfaceRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            // Order: wallpapers, rectangles, icons/thumbnails, text, scanlines.
+            self.images.draw(&mut pass, ImageLayer::Below);
             self.rects.draw(&mut pass);
+            self.images.draw(&mut pass, ImageLayer::Above);
             if let Err(e) = self
                 .text_renderer
                 .render(&self.atlas, &self.viewport, &mut pass)
@@ -399,6 +410,11 @@ impl SurfaceRenderer {
 
     pub fn rect_capacity(&self) -> usize {
         self.rects.instance_capacity()
+    }
+
+    /// Number of image textures currently resident for this surface.
+    pub fn image_texture_count(&self) -> usize {
+        self.images.cached_textures()
     }
 }
 

@@ -1902,6 +1902,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "glyphon",
+ "naga",
  "pollster",
  "raw-window-handle",
  "tracing",
