@@ -1510,6 +1510,7 @@ impl App {
                 }
                 self.tick_clock();
                 crate::aetheris::presence_tick(self);
+                crate::aetheris::retry_tick(self);
                 crate::notes::autosave(self, false);
                 crate::overlays::dnd_tick(self, platform);
                 if self.watcher.as_ref().is_some_and(|w| w.changed()) {

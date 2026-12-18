@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.7.1 — 2026-12-19
+
+* **Aetheris chat recovers from a network that wasn't ready at login.** The thread list and
+  history are fetched once at start; when that ran before the new install's DNS was up
+  ("failed to look up address information") the error stayed on screen for good while the
+  live stream reconnected by itself. They now retry with a backoff (3 s doubling to 60 s) and
+  the status line says "offline: retrying in N s" until they succeed. eDEX uses the system
+  resolver (glibc `getaddrinfo`), so nothing bypasses `/etc/resolv.conf` or nsswitch.
+* **"Open" on Aetheris notifications works in the classic layout.** It selected the chat tab
+  behind a maximised window, so nothing seemed to happen; it now brings the eDEX canvas to the
+  front (minimising the windows covering it, like the terminal tabs) and puts the cursor in the
+  message box.
+
 ## 4.7.0 — 2026-12-19
 
 * **Notifications drop down from the bar** (NOTIF item) instead of opening a full window:
