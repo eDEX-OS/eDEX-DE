@@ -19,6 +19,7 @@ mod id {
     pub const DICTATION: u32 = 3013;
     pub const ALLOWED: u32 = 3014;
     pub const CLEAR_ALLOWED: u32 = 3015;
+    pub const UI: u32 = 3016;
 }
 
 pub fn form(app: &App) -> Form {
@@ -84,11 +85,16 @@ pub fn form(app: &App) -> Form {
                     "Aetheris may ask for a screenshot or the clipboard (each request shows an approval card)",
                     c.context_requests,
                 ),
+                toggle(
+                    id::UI,
+                    "Aetheris may drive the eDEX interface (open panels and settings, switch tabs and looks, read what is on screen). Also needs \"Drive the interface\" granted to this desktop in the web app's Settings → Devices",
+                    c.ui_control,
+                ),
                 info(id::ALLOWED, "\"Always allow\" rules", format!("{allowed}")),
                 button(id::CLEAR_ALLOWED, "Forget every always-allow rule", "CLEAR"),
                 note(
                     0,
-                    "Nothing leaves this desktop without a click: the share buttons under the chat attach a screenshot, region, window or clipboard to your next message only when you press them. The web app must also grant this device the exec / context scopes. Every request and result is logged to ~/.local/state/edex-de/aetheris-actions.log.",
+                    "Nothing leaves this desktop without a click: the share buttons under the chat attach a screenshot, region, window or clipboard to your next message only when you press them. Each switch here also needs its grant in the web app (Settings → Devices): commands and links need \"exec\", screenshots and the clipboard need \"context\", interface control needs \"Drive the interface\". Every request and result is logged to ~/.local/state/edex-de/aetheris-actions.log.",
                 ),
             ],
         )
@@ -129,6 +135,11 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         (id::CONTEXT, Change::Toggle(v)) => {
             app.config.aetheris.context_requests = v;
+            app.commit_config(platform, false);
+            crate::aetheris::reconnect(app);
+        }
+        (id::UI, Change::Toggle(v)) => {
+            app.config.aetheris.ui_control = v;
             app.commit_config(platform, false);
             crate::aetheris::reconnect(app);
         }

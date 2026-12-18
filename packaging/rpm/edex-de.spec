@@ -76,6 +76,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 %{_datadir}/icons/hicolor/*/apps/edex-de.*
 
 %changelog
+* Fri Dec 18 2026 eDEX-OS <edex-de@github.com> - 4.0.1-1
+- Aetheris interface control (opt-in), wrapped settings labels, live toggle state
+
 * Fri Dec 18 2026 eDEX-OS <edex-de@github.com> - 4.0.0-1
 - First stable 4.0: presets, desktop mode, Aetheris, real-hardware fixes
 

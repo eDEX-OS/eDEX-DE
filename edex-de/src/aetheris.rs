@@ -201,6 +201,9 @@ fn connect(app: &mut App) {
         if app.config.aetheris.context_requests {
             caps.extend(["screenshot", "clipboard"]);
         }
+        if app.config.aetheris.ui_control {
+            caps.push("ui");
+        }
         let c = client.clone();
         let tx = events_sender(app);
         let stop = stop.clone();
@@ -900,6 +903,10 @@ fn on_channel(app: &mut App, platform: &mut Platform<AppEvent>, ev: ChannelEvent
                 );
                 return;
             }
+            if r.action == "ui" {
+                ui_request(app, platform, r);
+                return;
+            }
             let allowed_here = match r.action.as_str() {
                 "exec" | "open_url" => app.config.aetheris.desktop_actions,
                 "screenshot" | "clipboard" => app.config.aetheris.context_requests,
@@ -954,6 +961,91 @@ fn on_channel(app: &mut App, platform: &mut Platform<AppEvent>, ev: ChannelEvent
             app.ae.requests.push(r);
             app.open_overlay(platform, OverlayKind::Approval);
         }
+    }
+}
+
+/// `ui` requests: Aetheris drives the eDEX interface with the same commands as `edex-de ipc`
+/// (`toggle settings`, `show sidebar-left`, `preset modern`, `state`, `screenshot-scene`, …).
+/// Only with the "may control the eDEX interface" opt-in; nothing that runs programs, quits the
+/// shell or touches power is accepted. Each one shows an OSD and is audit-logged.
+pub fn ui_request(
+    app: &mut App,
+    platform: &mut Platform<AppEvent>,
+    r: aetheris_client::DeviceRequest,
+) {
+    let deny = |app: &App, rid: String, why: &str| {
+        post(
+            app,
+            DeviceResult {
+                rid,
+                status: "denied".into(),
+                error: Some(why.into()),
+                ..Default::default()
+            },
+        )
+    };
+    if !app.config.aetheris.ui_control {
+        deny(app, r.rid, "interface control is off on this desktop");
+        return;
+    }
+    let command = str_of(&r.args, "command");
+    let words: Vec<String> = command.split_whitespace().map(String::from).collect();
+    let req = match ipc::proto::parse_args(&words) {
+        Ok(req) => req,
+        Err(e) => {
+            post(
+                app,
+                DeviceResult {
+                    rid: r.rid,
+                    status: "error".into(),
+                    error: Some(format!("not an eDEX command: {e}")),
+                    ..Default::default()
+                },
+            );
+            return;
+        }
+    };
+    if !ui_command_allowed(&req) {
+        deny(app, r.rid, "that command is not available to Aetheris");
+        return;
+    }
+    audit(&format!("ui {} `{command}`", r.rid));
+    let resp = crate::ipc_handler::handle(app, platform, req);
+    let label = format!("AETHERIS: {command}");
+    crate::ipc_handler::show_osd(app, platform, &label, -1.0, false);
+    post(
+        app,
+        DeviceResult {
+            rid: r.rid,
+            status: if resp.ok { "approved" } else { "error" }.into(),
+            output: Some(serde_json::to_string(&resp).unwrap_or_default()),
+            error: resp.error.clone(),
+            ..Default::default()
+        },
+    );
+}
+
+/// Interface commands only: overlays, focus, looks, themes, reading state. No programs, power,
+/// quitting or installer actions.
+pub fn ui_command_allowed(req: &ipc::proto::Request) -> bool {
+    use ipc::proto::Request as R;
+    match req {
+        R::Ping | R::Toggle { .. } | R::Show { .. } | R::Hide { .. } | R::Focus { .. } => true,
+        R::Theme { .. } | R::Preset { .. } | R::State | R::ScreenshotScene | R::Notify { .. } => {
+            true
+        }
+        R::Audio { .. } | R::Brightness { .. } | R::Reload => true,
+        R::Action { name } => matches!(
+            name.as_str(),
+            "side-panels"
+                | "keyboard"
+                | "new-tab"
+                | "next-preset"
+                | "aetheris"
+                | "clipboard"
+                | "emoji"
+        ),
+        R::Files { .. } | R::Quit => false,
     }
 }
 
@@ -1242,6 +1334,16 @@ pub fn handle_link(app: &mut App, link: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_commands_are_limited_to_the_interface() {
+        let ok = |s: &str| {
+            let w: Vec<String> = s.split_whitespace().map(String::from).collect();
+            ui_command_allowed(&ipc::proto::parse_args(&w).unwrap())
+        };
+        assert!(ok("toggle settings") && ok("preset modern") && ok("state"));
+        assert!(!ok("quit") && !ok("action install") && !ok("action lid-close") && !ok("files /"));
+    }
 
     #[test]
     fn exec_timeout_and_output() {

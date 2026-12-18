@@ -142,11 +142,11 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                         );
                     }
                     ControlKind::Info(value) => {
-                        ctx.label(label_rect, &control.label, t.text_secondary);
+                        draw_label(ctx, label_rect, &control.label, t.text_secondary);
                         ctx.label(Rect::new(value_x, label_rect.y, value_w, line), value, fg);
                     }
                     ControlKind::Toggle(on) => {
-                        ctx.label(label_rect, &control.label, fg);
+                        draw_label(ctx, label_rect, &control.label, fg);
                         let tr = Rect::new(value_x, r.y + (row_h - 22.0) / 2.0, 46.0, 22.0);
                         ctx.toggle(
                             tr,
@@ -170,7 +170,7 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                         unit,
                         ..
                     } => {
-                        ctx.label(label_rect, &control.label, fg);
+                        draw_label(ctx, label_rect, &control.label, fg);
                         let frac = if max > min {
                             (value - min) / (max - min)
                         } else {
@@ -199,7 +199,7 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                         );
                     }
                     ControlKind::Choice { options, selected } => {
-                        ctx.label(label_rect, &control.label, fg);
+                        draw_label(ctx, label_rect, &control.label, fg);
                         let mut cx = value_x;
                         let cy = r.y + (row_h - line * 1.3) / 2.0;
                         let mut wrapped = 0.0;
@@ -229,7 +229,7 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                         }
                     }
                     ControlKind::Button(text) => {
-                        ctx.label(label_rect, &control.label, fg);
+                        draw_label(ctx, label_rect, &control.label, fg);
                         let w =
                             (text.chars().count() as f32 * ctx.metrics.cell_w * 0.9).round() + 28.0;
                         ctx.button(
@@ -250,7 +250,7 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                         secret,
                         placeholder,
                     } => {
-                        ctx.label(label_rect, &control.label, fg);
+                        draw_label(ctx, label_rect, &control.label, fg);
                         let editing = fs.editing == Some(control.id);
                         let sel = fs
                             .anchor
@@ -277,7 +277,7 @@ fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                         );
                     }
                     ControlKind::Progress { frac, label } => {
-                        ctx.label(label_rect, &control.label, t.text_secondary);
+                        draw_label(ctx, label_rect, &control.label, t.text_secondary);
                         let br = Rect::new(value_x, r.y + row_h / 2.0 - 5.0, value_w - 90.0, 10.0);
                         ctx.meter(br, *frac, t.border);
                         ctx.label_right(
@@ -409,6 +409,43 @@ fn choice_rows(options: &[String], value_w: f32, cell_w: f32) -> usize {
     rows
 }
 
+/// Long labels wrap instead of being cut off at the value column.
+fn draw_label(ctx: &mut Ctx, rect: Rect, text: &str, color: crate::geometry::Color) {
+    let cw = ctx.char_w();
+    if text.chars().count() as f32 * cw <= rect.w {
+        ctx.label(rect, text, color);
+        return;
+    }
+    let lines = label_lines(text, rect.w, cw);
+    let size = ctx.font();
+    let lh = (size * 1.4).round();
+    // Centre the block on the row's first line position, growing downwards.
+    let r = Rect::new(
+        rect.x,
+        rect.y - (lh - rect.h).max(0.0) / 2.0,
+        rect.w,
+        lh * lines as f32,
+    );
+    ctx.scene.paragraph(r, size, color, text.to_string());
+}
+
+/// Lines a label needs in `width` with `cw` per character.
+fn label_lines(text: &str, width: f32, cw: f32) -> usize {
+    let cols = (width / cw.max(1.0)).floor().max(8.0) as usize;
+    let mut lines = 1;
+    let mut col = 0;
+    for word in text.split_whitespace() {
+        let n = word.chars().count();
+        if col > 0 && col + 1 + n > cols {
+            lines += 1;
+            col = n;
+        } else {
+            col += if col > 0 { 1 + n } else { n };
+        }
+    }
+    lines
+}
+
 pub fn control_height(
     control: &crate::form::Control,
     line: f32,
@@ -416,7 +453,18 @@ pub fn control_height(
     value_w: f32,
     cell_w: f32,
 ) -> f32 {
-    match &control.kind {
+    // The label column is 42% of the form width (see `draw_form`).
+    let label_w = (value_w + 16.0) * 0.42 / 0.58 - 6.0;
+    let lines = match &control.kind {
+        ControlKind::Separator | ControlKind::Note(_) | ControlKind::List { .. } => 1,
+        _ => label_lines(&control.label, label_w, cell_w * 1.08),
+    };
+    let label_h = if lines > 1 {
+        lines as f32 * line * 1.05 + (row_h - line) * 0.6
+    } else {
+        0.0
+    };
+    let h = match &control.kind {
         ControlKind::Separator => line * 0.8,
         ControlKind::Note(text) => {
             (text.chars().count() as f32 / 80.0).ceil().max(1.0) * line * 1.4 + 8.0
@@ -428,7 +476,8 @@ pub fn control_height(
             row_h + (choice_rows(options, value_w, cell_w) - 1) as f32 * line * 1.5
         }
         _ => row_h,
-    }
+    };
+    h.max(label_h)
 }
 
 /// Total form height, used for scroll clamping.

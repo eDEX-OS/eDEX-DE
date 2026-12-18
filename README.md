@@ -193,6 +193,11 @@ config file.
   card with the full command; approve once, deny, or always allow that exact command (rules stay on this
   desktop, `~/.config/edex-de/aetheris-allow.txt`). Everything is logged to
   `~/.local/state/edex-de/aetheris-actions.log`.
+* **Interface control** (off by default): with "may drive the eDEX interface" on, Aetheris can use
+  the `edex-de ipc` interface commands (open panels or settings, switch looks and tabs, read the
+  shell's state and on-screen text) through the device channel's `ui` action. It takes two switches:
+  this one in eDEX and "Drive the interface" for this desktop in the web app's Settings → Devices. It cannot run
+  programs, quit the shell or touch power this way; every command shows an OSD and is logged.
 * **Dictation** (off by default): push-to-talk with `SUPER+SHIFT+D` or the MIC button records with
   PipeWire and transcribes on your instance; the text lands in the message box for you to send.
 * Unpairing here forgets the token; remove the device in the web app to revoke it.

@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.0.1 — 2026-12-18
+
+* Settings: long labels wrap instead of being cut off at the value column (found while testing
+  every page in a KWin test session).
+* Quick toggles and the bar follow backend state changes right away (Wi-Fi showed OFF while
+  connected until something else refreshed the view).
+* **Aetheris can drive the eDEX interface** (opt-in: Settings → Aetheris → "may drive the eDEX
+  interface"). A new device-channel action `ui` takes an `edex-de ipc` command — open or close
+  panels and settings, focus the terminal, switch looks, read `state` and the on-screen text with
+  `screenshot-scene` — so Aetheris can, for example, read an error the shell shows and open the
+  right settings page. Programs, power, quitting and installer actions are refused; every command
+  shows an OSD and is logged. It takes two switches: this one and
+  "Drive the interface" (the `ui` scope) for the desktop in the web app's Settings → Devices.
+
 ## 4.0.0 — 2026-12-18
 
 The first stable 4.0: everything in 4.0.0-beta.1 below, plus fixes from the first real-hardware run.
