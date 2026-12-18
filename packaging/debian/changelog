@@ -1,3 +1,9 @@
+edex-de (4.0.3-1) unstable; urgency=medium
+
+  * Safe upgrades (no Hyprland autoreload, emergency keys), settings fixes.
+
+ -- eDEX-OS <edex-de@github.com>  Fri, 18 Dec 2026 09:00:00 +0000
+
 edex-de (4.0.2-1) unstable; urgency=medium
 
   * Classic layout: tabbed side panels (Aetheris chat, agents, …), configurable System panel.

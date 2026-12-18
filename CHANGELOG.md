@@ -2,7 +2,19 @@
 
 ## 4.0.3 — 2026-12-18
 
-Fixes from a pass through the settings in a KWin test session.
+* **Upgrades can no longer leave the session without keys.** Hyprland reloaded its config by
+  itself while pacman was replacing `/usr/share/edex-de/hypr`, found `edex` missing and went into
+  its emergency mode with no binds. Now:
+  - the eDEX config turns Hyprland's automatic reload off (eDEX reloads after saving settings;
+    `SUPER+CTRL+R` reloads by hand), so half-installed files are never read;
+  - the entry point `~/.config/edex-de/hypr/hyprland.lua` loads the system config inside `pcall`
+    and, if that fails, registers emergency keys (SUPER+Return terminal, SUPER+CTRL+R reload,
+    SUPER+Q close, SUPER+1..9 workspaces, SUPER+SHIFT+E log out) and shows a notification;
+  - eDEX keeps that entry point up to date: older stock copies are replaced on the next shell
+    start (the old one is kept as `hyprland.lua.bak`); a copy without the "-- eDEX-DE" header is
+    yours and left alone. Personal settings belong in `user.lua`.
+
+Fixes from a pass through the settings in a KWin test session:
 
 * The "← → adjust" hint on a focused slider or choice no longer covers the value.
 * Notes in settings are sized to their text (no more blank gaps under them).

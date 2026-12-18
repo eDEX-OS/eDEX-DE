@@ -76,6 +76,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 %{_datadir}/icons/hicolor/*/apps/edex-de.*
 
 %changelog
+* Fri Dec 18 2026 eDEX-OS <edex-de@github.com> - 4.0.3-1
+- Safe upgrades (no Hyprland autoreload, emergency keys), settings fixes
+
 * Fri Dec 18 2026 eDEX-OS <edex-de@github.com> - 4.0.2-1
 - Classic tabbed side panels, configurable System panel
 
