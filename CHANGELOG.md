@@ -1,5 +1,26 @@
 # Changelog
 
+## 4.0.1 — unreleased
+
+* **Tabbed side panels in the classic layout.** The left panel keeps its permanent FILESYSTEM
+  tab and the right one its SYSTEM tab; the small "+" at the end of each tab row adds the Aetheris
+  chat, an agents list (Aetheris threads and workers with their state and waiting questions;
+  click one to open it in the chat tab, which is added if needed), notifications, the calendar,
+  the media player or the quick toggles. Added tabs close with their "×" (or a middle click), the
+  menu closes with Escape or a click elsewhere. The tabs and the active tab of each side are part
+  of the preset (`layout.left_panels`, `layout.right_panels`, `layout.left_active`,
+  `layout.right_active`), so edits become "<preset> (custom)" like every Look edit; the defaults
+  look exactly like before.
+* **The Aetheris chat types in a panel tab**: clicking its message box gives the shell the
+  keyboard and sends typing there (Enter sends, Escape goes back to the terminal). The mouse wheel
+  scrolls the chat, agents and notification tabs.
+* **Configurable System panel.** Its sections (host, CPU, memory, GPU, temperatures, network,
+  storage, processes) are an ordered list in the preset (`layout.system_widgets`): reorder,
+  remove and add them back in Settings → Look → System panel, or right click a section header in
+  the panel for ▲ ▼ ✕.
+* `edex-de render-preview` takes `--left-panels`, `--right-panels`, `--system-widgets` and
+  `--panel-menu` to render classic panel layouts; previews show demo Aetheris threads.
+
 ## 4.0.0 — 2026-12-18
 
 The first stable 4.0: everything in 4.0.0-beta.1 below, plus fixes from the first real-hardware run.

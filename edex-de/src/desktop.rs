@@ -99,6 +99,11 @@ pub fn look_from_preset(p: &Preset) -> Look {
         animations: p.animations.enabled,
         anim_speed: p.animations.speed,
         preset_name: p.name.clone(),
+        left_panels: l.left_panels.clone(),
+        right_panels: l.right_panels.clone(),
+        left_active: l.left_active,
+        right_active: l.right_active,
+        system_widgets: l.system_widgets.clone(),
     }
 }
 
@@ -651,13 +656,29 @@ pub fn bar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: BarItem
     }
 }
 
-/// Clicks inside the sidebars.
+/// The x range of the right sidebar's volume / brightness slider on an overlay `surface_w`
+/// wide (for `sidebar_click`).
+pub fn sidebar_slider_track(app: &App, surface_w: f32) -> ui::Rect {
+    let screen = ui::Rect::new(0.0, 0.0, surface_w, 1.0);
+    let panel = ui::overlays::sidebar::panel_rect(&app.state, screen, false);
+    let pad = app.state.look.radius.max(10.0);
+    let line = app.state.metrics.line;
+    ui::Rect::new(
+        panel.x + pad + line * 1.6,
+        0.0,
+        (panel.w - 2.0 * pad - line * 1.6).max(1.0),
+        1.0,
+    )
+}
+
+/// Clicks inside the sidebars (and on the same widgets in classic panel tabs). `track` is the
+/// clicked slider's rect (its x range), when the click hit a slider.
 pub fn sidebar_click(
     app: &mut App,
     platform: &mut Platform<AppEvent>,
     item: SidebarItem,
     x: f64,
-    surface_w: f32,
+    track: Option<ui::Rect>,
 ) {
     match item {
         SidebarItem::Tab(i) => app.state.left_tab = i,
@@ -667,13 +688,11 @@ pub fn sidebar_click(
             QUICK_TOGGLES[i.min(QUICK_TOGGLES.len() - 1)].0,
         ),
         SidebarItem::VolumeSlider | SidebarItem::BrightnessSlider => {
-            let screen = ui::Rect::new(0.0, 0.0, surface_w, 1.0);
-            let panel = ui::overlays::sidebar::panel_rect(&app.state, screen, false);
-            let pad = app.state.look.radius.max(10.0);
-            let line = app.state.metrics.line;
-            let x0 = panel.x + pad + line * 1.6;
-            let w = (panel.w - 2.0 * pad - line * 1.6).max(1.0);
-            let pct = (((x as f32 - x0) / w).clamp(0.0, 1.0) * 100.0).round() as u32;
+            let Some(track) = track else {
+                return;
+            };
+            let w = track.w.max(1.0);
+            let pct = (((x as f32 - track.x) / w).clamp(0.0, 1.0) * 100.0).round() as u32;
             if item == SidebarItem::VolumeSlider {
                 crate::status::audio_request(app, SysRequest::AudioSetVolume(pct));
                 app.state.status.volume = Some(pct as u8);

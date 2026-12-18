@@ -170,7 +170,8 @@ pub fn draw_right(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     }
 }
 
-fn toggles(ctx: &mut Ctx, r: Rect, state: &ShellState) {
+/// Quick toggles and the volume / brightness sliders.
+pub fn toggles(ctx: &mut Ctx, r: Rect, state: &ShellState) {
     let t = ctx.theme;
     let line = ctx.line();
     let s = &state.status;
@@ -257,7 +258,8 @@ fn toggles(ctx: &mut Ctx, r: Rect, state: &ShellState) {
     }
 }
 
-fn media(ctx: &mut Ctx, r: Rect, state: &ShellState) {
+/// The active media player with its controls (nothing without a player).
+pub fn media(ctx: &mut Ctx, r: Rect, state: &ShellState) {
     let t = ctx.theme;
     let line = ctx.line();
     let Some(m) = &state.media else {
@@ -329,7 +331,8 @@ pub fn month_grid(today: NaiveDate, offset: i32) -> (String, Vec<Option<u32>>) {
     )
 }
 
-fn calendar(ctx: &mut Ctx, r: Rect, state: &ShellState) {
+/// Month calendar with previous / next buttons.
+pub fn calendar(ctx: &mut Ctx, r: Rect, state: &ShellState) {
     let t = ctx.theme;
     let line = ctx.line();
     let today = Local::now().date_naive();

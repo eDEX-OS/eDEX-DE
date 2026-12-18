@@ -624,6 +624,15 @@ pub fn notification_action(app: &mut App, platform: &mut Platform<AppEvent>, key
 
 /// Show the chat on `thread`.
 pub fn open_thread(app: &mut App, platform: &mut Platform<AppEvent>, thread: &str) {
+    // Classic layout with an Aetheris panel tab: show it there instead of the sidebar.
+    if !app.state.look.is_desktop() && crate::panels::show_chat(app, platform) {
+        if app.state.ae.thread != thread {
+            app.state.ae.thread = thread.to_string();
+            app.state.ae.scroll = 0;
+            load_history(app);
+        }
+        return;
+    }
     if let Some(i) = app
         .state
         .look

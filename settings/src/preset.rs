@@ -202,6 +202,41 @@ pub const SIDEBAR_WIDGETS: [&str; 9] = [
     "network",
 ];
 
+/// Panels the classic layout's side panels can hold as tabs. `filesystem` is the left panel's
+/// permanent tab and `system` the right one's; the others can be added with "+" (each at most
+/// once, on either side).
+pub const CLASSIC_PANELS: [&str; 8] = [
+    "filesystem",
+    "system",
+    "aetheris",
+    "agents",
+    "notifications",
+    "calendar",
+    "media",
+    "quick-toggles",
+];
+
+/// The permanent tab of the left (`true`) or right classic side panel.
+pub fn permanent_panel(left: bool) -> &'static str {
+    if left {
+        "filesystem"
+    } else {
+        "system"
+    }
+}
+
+/// Sections of the classic System panel, in their default order.
+pub const SYSTEM_WIDGETS: [&str; 8] = [
+    "host",
+    "cpu",
+    "memory",
+    "gpu",
+    "temperatures",
+    "network",
+    "storage",
+    "processes",
+];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PresetLayout {
@@ -215,6 +250,15 @@ pub struct PresetLayout {
     pub overview: String,
     /// The eDEX terminal drops down from the bar (SUPER+`) in desktop mode.
     pub dropdown_terminal: bool,
+    /// Classic mode: tabs of the left side panel (`filesystem` first, always).
+    pub left_panels: Vec<String>,
+    /// Classic mode: tabs of the right side panel (`system` first, always).
+    pub right_panels: Vec<String>,
+    /// Classic mode: the active tab of each side panel (index into its list).
+    pub left_active: usize,
+    pub right_active: usize,
+    /// Classic mode: the System panel's sections, top to bottom.
+    pub system_widgets: Vec<String>,
 }
 
 impl Default for PresetLayout {
@@ -228,7 +272,170 @@ impl Default for PresetLayout {
             right_sidebar: v(&["quick-toggles", "notifications", "calendar", "media"]),
             overview: "grid".into(),
             dropdown_terminal: true,
+            left_panels: v(&["filesystem"]),
+            right_panels: v(&["system"]),
+            left_active: 0,
+            right_active: 0,
+            system_widgets: v(&SYSTEM_WIDGETS),
         }
+    }
+}
+
+impl PresetLayout {
+    /// The tab list of the left (`true`) or right side panel.
+    pub fn panels(&self, left: bool) -> &Vec<String> {
+        if left {
+            &self.left_panels
+        } else {
+            &self.right_panels
+        }
+    }
+
+    fn panels_mut(&mut self, left: bool) -> (&mut Vec<String>, &mut usize) {
+        if left {
+            (&mut self.left_panels, &mut self.left_active)
+        } else {
+            (&mut self.right_panels, &mut self.right_active)
+        }
+    }
+
+    /// Panels that can still be added (shown on neither side), in menu order.
+    pub fn addable_panels(&self) -> Vec<&'static str> {
+        CLASSIC_PANELS
+            .iter()
+            .skip(2)
+            .filter(|p| {
+                !self
+                    .left_panels
+                    .iter()
+                    .chain(&self.right_panels)
+                    .any(|x| x == *p)
+            })
+            .copied()
+            .collect()
+    }
+
+    /// Add panel `id` as the last tab of a side and make it active. False when it is unknown,
+    /// permanent or already shown on either side.
+    pub fn add_panel(&mut self, left: bool, id: &str) -> bool {
+        if !self.addable_panels().contains(&id) {
+            return false;
+        }
+        let (list, active) = self.panels_mut(left);
+        list.push(id.to_string());
+        *active = list.len() - 1;
+        true
+    }
+
+    /// Remove tab `index` of a side. The permanent first tab cannot be removed.
+    pub fn remove_panel(&mut self, left: bool, index: usize) -> bool {
+        let (list, active) = self.panels_mut(left);
+        if index == 0 || index >= list.len() {
+            return false;
+        }
+        list.remove(index);
+        if *active >= index && *active > 0 {
+            *active -= 1;
+        }
+        true
+    }
+
+    /// Switch a side to tab `index`. False when out of range or already active.
+    pub fn select_panel(&mut self, left: bool, index: usize) -> bool {
+        let (list, active) = self.panels_mut(left);
+        if index >= list.len() || *active == index {
+            return false;
+        }
+        *active = index;
+        true
+    }
+
+    /// Show panel `id` on whichever side has it, adding it to the left (`prefer_left`) or right
+    /// side when it is not shown yet. Returns the side it ended up on.
+    pub fn show_panel(&mut self, id: &str, prefer_left: bool) -> Option<bool> {
+        for left in [true, false] {
+            if let Some(i) = self.panels(left).iter().position(|p| p == id) {
+                self.select_panel(left, i);
+                return Some(left);
+            }
+        }
+        self.add_panel(prefer_left, id).then_some(prefer_left)
+    }
+
+    /// System widgets that are not shown, in their default order.
+    pub fn hidden_system_widgets(&self) -> Vec<&'static str> {
+        SYSTEM_WIDGETS
+            .iter()
+            .filter(|w| !self.system_widgets.iter().any(|x| x == *w))
+            .copied()
+            .collect()
+    }
+
+    /// Move System widget `index` by `delta` places (clamped). False when nothing moved.
+    pub fn move_system_widget(&mut self, index: usize, delta: i32) -> bool {
+        let n = self.system_widgets.len();
+        if index >= n {
+            return false;
+        }
+        let to = (index as i64 + delta as i64).clamp(0, n as i64 - 1) as usize;
+        if to == index {
+            return false;
+        }
+        let w = self.system_widgets.remove(index);
+        self.system_widgets.insert(to, w);
+        true
+    }
+
+    pub fn remove_system_widget(&mut self, index: usize) -> bool {
+        if index >= self.system_widgets.len() {
+            return false;
+        }
+        self.system_widgets.remove(index);
+        true
+    }
+
+    /// Add a hidden System widget at the end.
+    pub fn add_system_widget(&mut self, id: &str) -> bool {
+        if !self.hidden_system_widgets().contains(&id) {
+            return false;
+        }
+        self.system_widgets.push(id.to_string());
+        true
+    }
+
+    /// Enforce the tab rules: known panels only, no duplicates (across both sides), the
+    /// permanent tab first on its side and never on the other, active indices in range.
+    fn sanitize_panels(&mut self) {
+        let mut seen: Vec<String> = Vec::new();
+        for left in [true, false] {
+            let own = permanent_panel(left);
+            let other = permanent_panel(!left);
+            let (list, active) = self.panels_mut(left);
+            let active_id = list.get(*active).cloned();
+            let mut out = vec![own.to_string()];
+            for p in list.iter() {
+                if CLASSIC_PANELS.contains(&p.as_str())
+                    && p != own
+                    && p != other
+                    && !seen.contains(p)
+                    && !out.contains(p)
+                {
+                    out.push(p.clone());
+                }
+            }
+            seen.extend(out.iter().cloned());
+            *active = active_id
+                .and_then(|a| out.iter().position(|p| *p == a))
+                .unwrap_or(0);
+            *list = out;
+        }
+        let mut widgets: Vec<String> = Vec::new();
+        for w in &self.system_widgets {
+            if SYSTEM_WIDGETS.contains(&w.as_str()) && !widgets.contains(w) {
+                widgets.push(w.clone());
+            }
+        }
+        self.system_widgets = widgets;
     }
 }
 
@@ -393,6 +600,7 @@ impl Preset {
         if !["grid", "strip"].contains(&l.overview.as_str()) {
             l.overview = "grid".into();
         }
+        l.sanitize_panels();
         let a = &mut self.animations;
         a.speed = a.speed.clamp(0.25, 4.0);
         if !["edex", "spring", "linear"].contains(&a.curve.as_str()) {
@@ -834,6 +1042,122 @@ mod tests {
         assert!(s.resolve("a").is_err());
         assert!(s.resolve("../etc").is_err());
         assert_eq!(s.resolve_or_default("a").layout.mode, "desktop");
+    }
+
+    #[test]
+    fn classic_panels_default_to_todays_look() {
+        let (_d, s) = store();
+        let l = s.resolve("classic").unwrap().layout;
+        assert_eq!(l.left_panels, ["filesystem"]);
+        assert_eq!(l.right_panels, ["system"]);
+        assert_eq!((l.left_active, l.right_active), (0, 0));
+        assert_eq!(l.system_widgets, SYSTEM_WIDGETS);
+    }
+
+    #[test]
+    fn classic_panels_round_trip_through_a_custom_preset() {
+        let (_d, s) = store();
+        let mut p = s.resolve("classic").unwrap();
+        assert!(p.layout.add_panel(true, "aetheris"));
+        assert!(p.layout.add_panel(false, "agents"));
+        assert!(p.layout.select_panel(false, 0));
+        assert!(p.layout.move_system_widget(7, -7));
+        assert!(p.layout.remove_system_widget(1));
+        let id = s.customise("classic", &p).unwrap();
+        assert_eq!(id, "classic-custom");
+        let text = fs::read_to_string(s.user_dir.join("classic-custom.toml")).unwrap();
+        assert!(text.contains("left_panels"), "{text}");
+        assert!(!text.contains("dropdown_terminal"), "{text}");
+        let back = s.resolve("classic-custom").unwrap().layout;
+        assert_eq!(back.left_panels, ["filesystem", "aetheris"]);
+        assert_eq!(back.left_active, 1);
+        assert_eq!(back.right_panels, ["system", "agents"]);
+        assert_eq!(back.right_active, 0);
+        assert_eq!(
+            back.system_widgets,
+            [
+                "processes",
+                "cpu",
+                "memory",
+                "gpu",
+                "temperatures",
+                "network",
+                "storage"
+            ]
+        );
+        assert_eq!(back.hidden_system_widgets(), ["host"]);
+    }
+
+    #[test]
+    fn permanent_tabs_cannot_be_removed_or_duplicated() {
+        let mut l = PresetLayout::default();
+        assert!(!l.remove_panel(true, 0));
+        assert!(!l.remove_panel(false, 0));
+        assert!(
+            !l.add_panel(true, "system"),
+            "permanent panels are not addable"
+        );
+        assert!(!l.add_panel(false, "filesystem"));
+        assert!(!l.add_panel(true, "bogus"));
+        assert!(l.add_panel(true, "aetheris"));
+        assert!(!l.add_panel(false, "aetheris"), "a panel is shown once");
+        assert!(!l.addable_panels().contains(&"aetheris"));
+        assert!(l.add_panel(true, "calendar"));
+        assert_eq!(l.left_active, 2);
+        assert!(!l.select_panel(true, 2), "already active");
+        assert!(!l.select_panel(true, 3), "out of range");
+        // Removing a tab before the active one keeps the same tab active.
+        assert!(l.remove_panel(true, 1));
+        assert_eq!(l.left_panels, ["filesystem", "calendar"]);
+        assert_eq!(l.left_active, 1);
+        assert!(l.remove_panel(true, 1));
+        assert_eq!(l.left_active, 0);
+        assert!(!l.remove_panel(true, 1));
+        // `show_panel` selects where it is, or adds on the preferred side.
+        assert_eq!(l.show_panel("aetheris", true), Some(true));
+        assert_eq!(l.left_panels, ["filesystem", "aetheris"]);
+        l.select_panel(true, 0);
+        assert_eq!(l.show_panel("aetheris", false), Some(true));
+        assert_eq!(l.left_active, 1);
+    }
+
+    #[test]
+    fn sanitize_repairs_hand_edited_panel_lists() {
+        let mut p = Preset::default();
+        p.layout.left_panels = vec![
+            "aetheris".into(),
+            "system".into(),
+            "bogus".into(),
+            "aetheris".into(),
+            "media".into(),
+        ];
+        p.layout.left_active = 2;
+        p.layout.right_panels = vec!["media".into(), "agents".into()];
+        p.layout.right_active = 9;
+        p.layout.system_widgets = vec!["cpu".into(), "cpu".into(), "nope".into()];
+        p.sanitize();
+        assert_eq!(p.layout.left_panels, ["filesystem", "aetheris", "media"]);
+        assert_eq!(p.layout.left_active, 0);
+        assert_eq!(p.layout.right_panels, ["system", "agents"]);
+        assert_eq!(p.layout.right_active, 0);
+        assert_eq!(p.layout.system_widgets, ["cpu"]);
+    }
+
+    #[test]
+    fn system_widget_ordering() {
+        let mut l = PresetLayout::default();
+        assert!(!l.move_system_widget(0, -1));
+        assert!(!l.move_system_widget(7, 1));
+        assert!(!l.move_system_widget(42, 1));
+        assert!(l.move_system_widget(0, 1));
+        assert_eq!(l.system_widgets[..3], ["cpu", "host", "memory"]);
+        assert!(l.remove_system_widget(0));
+        assert!(!l.remove_system_widget(42));
+        assert_eq!(l.hidden_system_widgets(), ["cpu"]);
+        assert!(!l.add_system_widget("host"), "already shown");
+        assert!(l.add_system_widget("cpu"));
+        assert_eq!(l.system_widgets.last().map(String::as_str), Some("cpu"));
+        assert!(l.hidden_system_widgets().is_empty());
     }
 
     #[test]

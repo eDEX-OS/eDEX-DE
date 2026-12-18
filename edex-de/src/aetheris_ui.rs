@@ -40,7 +40,15 @@ pub fn chat_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput
         .left_sidebar
         .get(app.state.left_tab)
         .is_some_and(|w| w == "aetheris");
-    if !on_chat || !app.state.ae.paired {
+    if !on_chat {
+        return false;
+    }
+    composer_key(app, platform, key)
+}
+
+/// Keys for the Aetheris composer (sidebar or classic panel tab). True when handled.
+pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) -> bool {
+    if !app.state.ae.paired {
         return false;
     }
     match key.keysym {

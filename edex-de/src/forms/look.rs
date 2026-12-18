@@ -2,7 +2,7 @@
 //! is saved as a custom preset (`<preset>-custom`, "<Name> (custom)") and applied live.
 
 use platform::Platform;
-use settings::preset::{Preset, BAR_SEGMENTS, SIDEBAR_WIDGETS};
+use settings::preset::{Preset, BAR_SEGMENTS, CLASSIC_PANELS, SIDEBAR_WIDGETS};
 use ui::form::Form;
 
 use super::{build::*, Change};
@@ -44,6 +44,8 @@ mod id {
     pub const DOCK_AUTOHIDE: u32 = 2049;
     pub const DOCK_PINNED: u32 = 2050;
     pub const DROPDOWN: u32 = 2051;
+    pub const LEFT_PANELS: u32 = 2052;
+    pub const RIGHT_PANELS: u32 = 2053;
     pub const ANIM: u32 = 2060;
     pub const ANIM_SPEED: u32 = 2061;
     pub const ANIM_CURVE: u32 = 2062;
@@ -55,6 +57,25 @@ mod id {
     pub const WIN_SHADOW: u32 = 2075;
     pub const DIM: u32 = 2076;
     pub const SAVER: u32 = 2080;
+    pub const SYS_SHOWN: u32 = 2090;
+    pub const SYS_UP: u32 = 2091;
+    pub const SYS_DOWN: u32 = 2092;
+    pub const SYS_HIDDEN: u32 = 2093;
+}
+
+/// Title and description of a System panel section.
+fn system_widget_info(id: &str) -> (&'static str, &'static str) {
+    match id {
+        "host" => ("HOST", "host name, uptime, kernel, load"),
+        "cpu" => ("CPU", "model, frequency, per-core load"),
+        "memory" => ("MEMORY", "the eDEX point grid and swap"),
+        "gpu" => ("GPU", "load, VRAM, clock, power per card"),
+        "temperatures" => ("TEMPERATURES", "hottest sensors"),
+        "network" => ("NETWORK", "interface, address, traffic graphs"),
+        "storage" => ("STORAGE", "mounted disks"),
+        "processes" => ("PROCESSES", "top processes; fills the space left"),
+        _ => ("?", ""),
+    }
 }
 
 const MODES: [&str; 2] = ["desktop", "classic"];
@@ -310,9 +331,22 @@ pub fn sections(app: &App, form: Form) -> Form {
                     "Drop-down terminal (SUPER+`)",
                     l.dropdown_terminal,
                 ),
+                text(
+                    id::LEFT_PANELS,
+                    "Classic left panel tabs (filesystem stays first; or use + in the panel)",
+                    &join(&l.left_panels),
+                    &CLASSIC_PANELS.join(", "),
+                ),
+                text(
+                    id::RIGHT_PANELS,
+                    "Classic right panel tabs (system stays first)",
+                    &join(&l.right_panels),
+                    "system, agents",
+                ),
                 note(0, &format!("Bar segments: {}.", BAR_SEGMENTS.join(", "))),
             ],
         )
+        .section("System panel", system_panel(app))
         .section(
             "Animations",
             vec![
@@ -378,6 +412,63 @@ pub fn sections(app: &App, form: Form) -> Form {
                 ),
             ],
         )
+}
+
+/// Settings → Look → System panel: the classic System panel's sections in order, with move
+/// and remove, and the hidden ones to add back.
+fn system_panel(app: &App) -> Vec<ui::form::Control> {
+    let l = &app.desktop.preset.layout;
+    let sel = app
+        .scratch
+        .sys_widget
+        .min(l.system_widgets.len().saturating_sub(1));
+    let shown = l
+        .system_widgets
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let (title, detail) = system_widget_info(w);
+            item(format!("{}. {title}", i + 1), detail, i == sel, None)
+        })
+        .collect();
+    let hidden = l
+        .hidden_system_widgets()
+        .into_iter()
+        .map(|w| {
+            let (title, detail) = system_widget_info(w);
+            item(title, detail, false, None)
+        })
+        .collect();
+    let mut up = button(id::SYS_UP, "Move the selected section", "MOVE UP");
+    let mut down = button(id::SYS_DOWN, "", "MOVE DOWN");
+    if sel == 0 || l.system_widgets.is_empty() {
+        up = up.disabled();
+    }
+    if sel + 1 >= l.system_widgets.len() {
+        down = down.disabled();
+    }
+    vec![
+        list(
+            id::SYS_SHOWN,
+            "Sections, top to bottom (click to select)",
+            shown,
+            Some("REMOVE"),
+            "no sections: the panel is empty",
+        ),
+        up,
+        down,
+        list(
+            id::SYS_HIDDEN,
+            "Hidden sections",
+            hidden,
+            Some("ADD"),
+            "every section is shown",
+        ),
+        note(
+            0,
+            "Classic layout. Right click a section header in the panel to move or remove it there.",
+        ),
+    ]
 }
 
 /// Apply a change from the Look controls.
@@ -502,6 +593,35 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
                 .collect()
         }),
         id::DROPDOWN => flag(&ch).map(|v| p.layout.dropdown_terminal = v),
+        id::LEFT_PANELS => txt(&ch).map(|t| p.layout.left_panels = parse_list(&t, &CLASSIC_PANELS)),
+        id::RIGHT_PANELS => {
+            txt(&ch).map(|t| p.layout.right_panels = parse_list(&t, &CLASSIC_PANELS))
+        }
+        id::SYS_SHOWN => match ch {
+            Change::ListSelect(i) => {
+                app.scratch.sys_widget = i;
+                None
+            }
+            Change::ListAction(i) => p.layout.remove_system_widget(i).then_some(()),
+            _ => None,
+        },
+        id::SYS_UP | id::SYS_DOWN => {
+            let sel = app.scratch.sys_widget;
+            let delta = if id == id::SYS_UP { -1 } else { 1 };
+            p.layout.move_system_widget(sel, delta).then(|| {
+                app.scratch.sys_widget = (sel as i32 + delta).max(0) as usize;
+            })
+        }
+        id::SYS_HIDDEN => match ch {
+            Change::ListAction(i) | Change::ListSelect(i) => {
+                let hidden = p.layout.hidden_system_widgets();
+                hidden
+                    .get(i)
+                    .is_some_and(|w| p.layout.add_system_widget(w))
+                    .then_some(())
+            }
+            _ => None,
+        },
         id::ANIM => flag(&ch).map(|v| p.animations.enabled = v),
         id::ANIM_SPEED => num(&ch).map(|v| p.animations.speed = v),
         id::ANIM_CURVE => pick(&ch).map(|i| p.animations.curve = CURVES[i.min(2)].into()),

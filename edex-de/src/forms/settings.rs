@@ -176,6 +176,8 @@ pub struct SettingsScratch {
     pub mon_transform: usize,
     pub mon_disabled: bool,
     pub preset_import: String,
+    /// Selected section in Settings → Look → System panel.
+    pub sys_widget: usize,
     pub ae_url: String,
     pub ae_code: String,
 }

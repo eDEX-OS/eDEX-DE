@@ -8,21 +8,30 @@ use crate::{
     widgets::Ctx,
 };
 
+/// The panel title (with a dot while the panel has keyboard focus).
+pub fn title(state: &ShellState) -> &'static str {
+    if state.focus == PanelFocus::Filesystem && state.shell_focused {
+        "FILESYSTEM ●"
+    } else {
+        "FILESYSTEM"
+    }
+}
+
 pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
+    let inner = ctx.frame(rect, Some(title(state)));
+    draw_in(ctx, rect, inner, state);
+}
+
+/// The panel contents inside a frame drawn by the caller (`rect` is the whole frame, `inner`
+/// its content area); the "FILES" button sits at the right end of the frame header.
+pub fn draw_in(ctx: &mut Ctx, rect: Rect, inner: Rect, state: &ShellState) {
     let t = ctx.theme;
     let focused = state.focus == PanelFocus::Filesystem && state.shell_focused;
-    let inner = ctx.frame(
-        rect,
-        Some(if focused {
-            "FILESYSTEM ●"
-        } else {
-            "FILESYSTEM"
-        }),
-    );
     ctx.hits.push(rect, HitTarget::FilesystemArea);
     let line = ctx.line();
     // "FILES" in the frame header opens the Files tab (ranger) in a terminal tab here.
-    let head_h = (inner.y - rect.y - 2.0).max(line * 0.8);
+    // The frame header bar is one line high (plus the rule under it).
+    let head_h = line + 3.0;
     let ranger = Rect::new(rect.right() - 74.0, rect.y + 1.0, 70.0, head_h);
     ctx.scene.fill(ranger, with_alpha(t.border, 0.14));
     ctx.scene.text_aligned(
