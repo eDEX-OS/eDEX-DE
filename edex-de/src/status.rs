@@ -26,6 +26,12 @@ pub fn refresh_sysinfo(app: &mut App) {
     si.ram_total_kb = s.ram_total_kb;
     si.ram_cached_kb = s.ram_cached_kb;
     si.temps = s.temps.clone();
+    let shell_driver: Option<&[&str]> = match app.gpu.adapter_vendor() {
+        Some(0x1002) => Some(&["amdgpu", "radeon"]),
+        Some(0x10de) => Some(&["nvidia", "nouveau", "nova"]),
+        Some(0x8086) => Some(&["i915", "xe"]),
+        _ => None,
+    };
     si.gpus = s
         .gpus
         .iter()
@@ -37,6 +43,7 @@ pub fn refresh_sysinfo(app: &mut App) {
             temp_c: g.temp_c,
             power_w: g.power_w,
             clock_mhz: g.clock_mhz,
+            shell: shell_driver.is_some_and(|d| d.contains(&g.driver.as_str())),
         })
         .collect();
     si.swap_used_kb = s.swap_used_kb;

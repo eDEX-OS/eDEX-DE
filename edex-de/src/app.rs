@@ -118,7 +118,7 @@ pub struct App {
     last_cursor_visible: bool,
     last_pulse: f32,
     /// (theme, font, size) last exported to Qt/GTK, so unrelated config changes do not rewrite it.
-    toolkit_key: Option<(String, String, u32)>,
+    pub toolkit_key: Option<(String, String, u32)>,
     pub started: Instant,
     pub quit: bool,
     pub frames: u64,
@@ -130,6 +130,8 @@ pub struct App {
     pub smoke_toasts_seen: usize,
     pub scratch: crate::forms::settings::SettingsScratch,
     pub pscratch: crate::forms::privacy::PrivacyScratch,
+    /// logind `handle-lid-switch` inhibitor, held while the lid action is not "suspend".
+    pub lid_inhibitor: Option<std::os::fd::OwnedFd>,
 }
 
 impl App {
@@ -298,8 +300,14 @@ impl App {
             smoke_toasts_seen: 0,
             scratch: Default::default(),
             pscratch: Default::default(),
+            lid_inhibitor: None,
         };
         app.apply_config_to_state();
+        if app.hypr.is_some() {
+            // Write generated.lua, hypridle.conf and session.env for this version (reloads
+            // Hyprland and restarts hypridle only when something changed).
+            app.export_hypr();
+        }
         app.update_hypr_view();
         crate::status::refresh_sysinfo(&mut app);
         crate::status::refresh_privacy(&mut app);
@@ -936,7 +944,9 @@ impl App {
                     xdg("XDG_CONFIG_HOME", ".config"),
                     xdg("XDG_DATA_HOME", ".local/share"),
                 ) {
-                    crate::toolkits::apply(&config, &data, &self.state.theme, &font, pt);
+                    let others = crate::toolkits::other_desktops();
+                    let scope = crate::toolkits::scope_for(&c.appearance.theme_gsettings, &others);
+                    crate::toolkits::apply(&config, &data, &self.state.theme, &font, pt, scope);
                 }
                 self.toolkit_key = Some(key);
             }
@@ -964,6 +974,43 @@ impl App {
         apply_notification_config(&mut self.store, c);
         self.state.notifications.dnd = self.store.dnd;
         self.state.status.dnd = self.store.dnd;
+        self.update_lid_inhibitor();
+    }
+
+    /// Hold logind's lid inhibitor while the lid action is not logind's default (suspend); the
+    /// Hyprland lid bind then calls `edex-de ipc action lid-close`.
+    fn update_lid_inhibitor(&mut self) {
+        let want = self.hypr.is_some() && self.config.power.lid_close != "suspend";
+        if want && self.lid_inhibitor.is_none() {
+            match system::power::inhibit_lid() {
+                Ok(fd) => {
+                    info!(action = %self.config.power.lid_close, "holding the logind lid inhibitor");
+                    self.lid_inhibitor = Some(fd);
+                }
+                Err(e) => warn!("cannot take the lid inhibitor: {e:#}"),
+            }
+        } else if !want && self.lid_inhibitor.take().is_some() {
+            info!("released the logind lid inhibitor (logind suspends on lid close)");
+        }
+    }
+
+    /// The lid was closed (Hyprland switch bind). Only acts while the inhibitor is held.
+    pub fn lid_closed(&mut self) {
+        if self.lid_inhibitor.is_none() {
+            return;
+        }
+        let via = self.hypr.is_some();
+        let action = self.config.power.lid_close.clone();
+        info!(%action, "lid closed");
+        let res = match action.as_str() {
+            "lock" => launcher::runner::spawn_detached(&settings::paths::lock_command(), via),
+            "poweroff" => system::power::logind(system::LogindAction::PowerOff),
+            "hibernate" => system::power::logind(system::LogindAction::Hibernate),
+            _ => Ok(()),
+        };
+        if let Err(e) = res {
+            warn!("lid action {action} failed: {e:#}");
+        }
     }
 
     /// Persist the config, apply it to the shell and export the Hyprland side.
@@ -982,13 +1029,33 @@ impl App {
     }
 
     pub fn export_hypr(&mut self) {
-        let dir = settings::paths::hypr_config_dir();
-        match settings::hypr_export::export(&self.config, &dir, "hyprlock") {
-            Ok(()) => {
-                if let Some(h) = &self.hypr {
-                    if let Err(e) = h.reload() {
-                        warn!("hyprctl reload failed: {e:#}");
+        let dir = settings::paths::config_dir();
+        let lock = format!(
+            "hyprlock --config {}",
+            settings::paths::hyprlock_config().display()
+        );
+        match settings::hypr_export::export(&self.config, &dir, &lock) {
+            Ok(changed) => {
+                if changed.lua {
+                    if let Some(h) = &self.hypr {
+                        if let Err(e) = h.reload() {
+                            warn!("hyprctl reload failed: {e:#}");
+                        }
                     }
+                }
+                if changed.hypridle && self.hypr.is_some() {
+                    // hypridle does not watch its config: restart it on the new one.
+                    let conf = dir.join("hypr/hypridle.conf");
+                    let cmd = format!(
+                        "pkill -x hypridle; sleep 0.2; exec hypridle -c {}",
+                        launcher::desktop::shell_quote(&conf.display().to_string())
+                    );
+                    if let Err(e) = launcher::runner::spawn_detached(&cmd, true) {
+                        warn!("cannot restart hypridle: {e:#}");
+                    }
+                }
+                if changed.session_env {
+                    info!(gpu = %self.config.display.gpu, "GPU choice saved; applies at the next login");
                 }
             }
             Err(e) => warn!("cannot export Hyprland config: {e:#}"),

@@ -158,6 +158,35 @@ pub fn logind(action: LogindAction) -> Result<()> {
     Ok(())
 }
 
+/// Hold a logind `handle-lid-switch` inhibitor for this session: logind stops acting on the lid
+/// while the returned descriptor is open, and the shell runs the configured action itself
+/// (Hyprland's lid switch bind). Closing the descriptor (or the shell exiting) hands the lid
+/// back to logind, so nothing persists outside the eDEX session and no root helper is needed.
+pub fn inhibit_lid() -> Result<std::os::fd::OwnedFd> {
+    let conn = Connection::system().context("system bus")?;
+    let manager = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+    )?;
+    let fd: zbus::zvariant::OwnedFd = manager.call(
+        "Inhibit",
+        &(
+            "handle-lid-switch",
+            "eDEX-DE",
+            "Lid action from the eDEX settings",
+            "block",
+        ),
+    )?;
+    Ok(fd.into())
+}
+
+/// True when the eDEX-OS privileged lid helper is installed.
+pub fn lid_helper_available() -> bool {
+    std::path::Path::new("/usr/bin/edex-logind-conf").exists()
+}
+
 /// Set the lid-close action through the eDEX-OS privileged helper.
 pub fn set_lid_action(r: &dyn CommandRunner, action: &str) -> Result<()> {
     if !["suspend", "ignore", "lock", "poweroff", "hibernate"].contains(&action) {

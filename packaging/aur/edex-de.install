@@ -2,13 +2,17 @@ post_install() {
     cat <<'MSG'
 ==> eDEX-DE installed.
 
-    Log in from any display manager by choosing "eDEX-DE", or use the eDEX greeter:
+    Log out and choose "eDEX-DE" in your display manager (SDDM, Plasma Login, GDM, …).
+    Your existing desktop is not changed: eDEX keeps its Hyprland config, theming and
+    services to its own session.
+
+    Everything lives in ~/.config/edex-de: config.toml (shell settings) and
+    hypr/ (Hyprland entry point; put your own overrides in hypr/user.lua).
+
+    Optional eDEX login screen (replaces your display manager; needs greetd and cage):
 
       sudo cp /usr/share/edex-de/greetd/config.toml /etc/greetd/config.toml
       sudo systemctl enable greetd.service
-
-    The shell config lives in ~/.config/edex-de/config.toml (created on first start);
-    Hyprland reads /usr/share/edex-de/hypr/*.lua plus ~/.config/hypr/user.lua.
 MSG
 }
 

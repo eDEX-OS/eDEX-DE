@@ -41,7 +41,10 @@ yay -S edex-de            # AUR
 scripts/build-pkg.sh && sudo pacman -U packaging/aur/edex-de-*.pkg.tar.zst
 ```
 
-Then either pick **eDEX-DE** in your display manager, or use the eDEX greeter:
+Then log out and pick **eDEX-DE** in your display manager (SDDM, Plasma Login Manager, GDM, …). eDEX
+installs as an extra session next to your desktop: it keeps its Hyprland config in
+`~/.config/edex-de/hypr`, never touches `~/.config/hypr`, and themes Qt/GTK apps only inside its own
+session. Optionally, the eDEX greeter replaces your display manager (needs `greetd` and `cage`):
 
 ```bash
 sudo cp /usr/share/edex-de/greetd/config.toml /etc/greetd/config.toml
@@ -75,12 +78,14 @@ cargo run -p edex-greeter -- --demo                              # greeter witho
 ## How a session starts
 
 ```
-greetd (tty1) → edex-greeter-session (cage -s -- edex-greeter, text-login fallback) → edex-session → start-hyprland
-   Hyprland reads ~/.config/hypr/hyprland.lua
+display manager or greetd → edex-session → start-hyprland -- --config ~/.config/edex-de/hypr/hyprland.lua
+   edex-session: GPU order (AQ_DRM_DEVICES), session-only theming env, gsettings snapshot (restored at logout)
+   Hyprland reads ~/.config/edex-de/hypr/hyprland.lua    (seeded from /usr/share/edex-de/skel)
       → require("edex") → /usr/share/edex-de/hypr/edex/*.lua (env, monitors, look, input, rules, binds, autostart)
       → dofile ~/.config/edex-de/hypr/generated.lua   (written by the settings panel)
-      → dofile ~/.config/hypr/user.lua                (yours)
-   hyprland.start → portals, hyprpolkitagent, hypridle, cliphist, systemctl --user start edex-de.service
+      → dofile ~/.config/edex-de/hypr/user.lua        (yours)
+   hyprland.start → portals, hyprpolkitagent, hypridle -c ~/.config/edex-de/hypr/hypridle.conf, cliphist,
+                    systemctl --user start edex-de.service (only starts in the eDEX session)
 ```
 
 `edex-de.service` is a user unit with `Restart=on-failure`, so a shell crash never ends the session.
@@ -101,7 +106,7 @@ the terminal. Middle-click a window tab to close it.
 
 ## Keyboard shortcuts
 
-Hyprland binds (from `share/hypr/edex/binds.lua`, editable in `~/.config/hypr/user.lua`):
+Hyprland binds (from `share/hypr/edex/binds.lua`, override them in `~/.config/edex-de/hypr/user.lua`):
 
 | Keys | Action |
 |---|---|
@@ -114,15 +119,17 @@ Hyprland binds (from `share/hypr/edex/binds.lua`, editable in `~/.config/hypr/us
 | `SUPER+Shift+Return` | kitty |
 | `SUPER+Q`, `SUPER+V` | Close, float the focused window |
 | `SUPER+M` | Minimize the focused window into a tab in the centre panel |
-| `SUPER+E` | Files: ranger in a new terminal tab, in the file panel's directory |
+| `SUPER+E` | Files: Dolphin (ranger in a terminal tab when Dolphin is not installed) |
+| `SUPER+ALT+E` | ranger in a new terminal tab, in the file panel's directory |
 | `SUPER+F` | Maximize: full width, side panels hidden, top bar and window controls stay |
 | `SUPER+SHIFT+F` | True fullscreen over everything |
 | `SUPER+CTRL+F` | Hide / show the side panels for all apps |
 | `SUPER+H/J/K/L`, `SUPER+Shift+…`, `SUPER+Ctrl+…` | Focus, move, resize |
 | `SUPER+1..0`, `SUPER+Shift+1..0` | Switch / move to workspace |
-| `SUPER+S` | Scratchpad |
-| `SUPER+L` | Lock (hyprlock) |
-| `Print`, `SUPER+Shift+S` | Screenshot (grim + slurp) |
+| `SUPER+S`, `SUPER+ALT+S` | Show the scratchpad, move the window to it |
+| `SUPER+SHIFT+L` | Lock (hyprlock, eDEX theme) |
+| `Print` | Screenshot of everything to `~/Pictures/Screenshots` |
+| `SUPER+SHIFT+S`, `SUPER+SHIFT+Print` | Region screenshot to the clipboard / to a file |
 | Media keys | Volume, brightness and playback through `edex-de ipc` / playerctl |
 
 Inside the shell:
@@ -270,8 +277,14 @@ See [docs/testing.md](docs/testing.md).
   `~/.local/state/edex-de/session.log`.
 * **GPU errors** — eDEX-DE uses Vulkan and falls back to GL. `edex-de ipc state` shows the adapter; on VMs
   install `vulkan-swrast` (llvmpipe).
-* **Hyprland config errors** — `~/.config/hypr/hyprland.lua` must `require` the system file; run
-  `Hyprland --verify-config` after editing `user.lua`.
+* **Hyprland config errors** — `~/.config/edex-de/hypr/hyprland.lua` must `require` the system file; run
+  `Hyprland --verify-config --config ~/.config/edex-de/hypr/hyprland.lua` after editing `user.lua`.
+* **Hybrid graphics (AMD/Intel + NVIDIA)** — the compositor and shell run on the integrated GPU by
+  default; Settings → Display → GPU switches that (next login) and lists apps to run on the NVIDIA GPU
+  (Steam by default). The session log shows the chosen `AQ_DRM_DEVICES`, the shell log the adapter.
+* **Upgrading from 3.3 or older** — eDEX no longer uses `~/.config/hypr`. An old eDEX
+  `~/.config/hypr/hyprland.lua` is left in place (with a notice in the session log) and your
+  `~/.config/hypr/user.lua` is copied once to `~/.config/edex-de/hypr/user.lua`.
 * **Another notification daemon** — if dunst or mako own `org.freedesktop.Notifications`, toasts are
   disabled; remove the other daemon.
 * **Greeter** — `journalctl -u greetd`; run `edex-greeter --demo` inside a session to test the UI.

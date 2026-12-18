@@ -70,6 +70,18 @@ mod id {
     pub const NATURAL: u32 = 206;
     pub const TAP: u32 = 207;
     pub const SENS: u32 = 208;
+    pub const CLICK_METHOD: u32 = 209;
+    pub const TAP_DRAG: u32 = 210;
+    pub const DRAG_LOCK: u32 = 211;
+    pub const DWT: u32 = 212;
+    pub const SCROLL_FACTOR: u32 = 213;
+    pub const ACCEL: u32 = 214;
+    pub const MIDDLE_EMU: u32 = 215;
+    pub const GESTURE_3: u32 = 216;
+    pub const GESTURE_4: u32 = 217;
+    pub const GPU: u32 = 110;
+    pub const DGPU_APPS: u32 = 111;
+    pub const THEME_GSETTINGS: u32 = 1302;
     pub const VOLUME: u32 = 301;
     pub const MUTE: u32 = 302;
     pub const MIC_MUTE: u32 = 303;
@@ -296,6 +308,12 @@ fn appearance(app: &App) -> Form {
                     "Apply theme to Qt and GTK apps",
                     c.appearance.theme_apps,
                 ),
+                choice(
+                    id::THEME_GSETTINGS,
+                    "Global GNOME settings (auto: off when another desktop is installed)",
+                    &GSETTINGS,
+                    index_of(&GSETTINGS, &c.appearance.theme_gsettings),
+                ),
             ],
         )
         .section(
@@ -398,6 +416,28 @@ fn display(app: &App) -> Form {
             ],
         );
     }
+    let gpu_note = format!(
+        "Applies at the next login. Shell renderer now: {}. Apps listed below run on the discrete GPU through PRIME offload when launched from eDEX.",
+        app.gpu.adapter_info().unwrap_or_else(|| "unknown".into())
+    );
+    let form = form.section(
+        "GPU",
+        vec![
+            choice_owned(
+                id::GPU,
+                "Shell/compositor GPU",
+                GPU_LABELS.iter().map(|s| s.to_string()).collect(),
+                index_of(&GPUS, &c.display.gpu),
+            ),
+            text(
+                id::DGPU_APPS,
+                "Run on discrete GPU (comma-separated app ids)",
+                &c.display.dgpu_apps.join(", "),
+                "steam, blender",
+            ),
+            note(0, &gpu_note),
+        ],
+    );
     form.section(
         "Night light",
         vec![
@@ -483,6 +523,60 @@ fn input(app: &App) -> Form {
                     1.0,
                     0.1,
                     "",
+                ),
+                choice_owned(
+                    id::ACCEL,
+                    "Acceleration",
+                    ACCEL_LABELS.iter().map(|s| s.to_string()).collect(),
+                    index_of(&ACCEL_PROFILES, &c.input.accel_profile),
+                ),
+            ],
+        )
+        .section(
+            "Touchpad",
+            vec![
+                choice(
+                    id::CLICK_METHOD,
+                    "Click method (clickfinger: 2 fingers = right click; areas: corner)",
+                    &CLICK_METHODS,
+                    index_of(&CLICK_METHODS, &c.input.click_method),
+                ),
+                toggle(id::TAP_DRAG, "Tap and drag", c.input.tap_and_drag),
+                toggle(id::DRAG_LOCK, "Drag lock", c.input.drag_lock),
+                toggle(
+                    id::DWT,
+                    "Disable while typing",
+                    c.input.disable_while_typing,
+                ),
+                toggle(
+                    id::MIDDLE_EMU,
+                    "Middle click (left + right together)",
+                    c.input.middle_button_emulation,
+                ),
+                slider(
+                    id::SCROLL_FACTOR,
+                    "Scroll speed",
+                    c.input.scroll_factor,
+                    0.1,
+                    3.0,
+                    0.1,
+                    "x",
+                ),
+                choice(
+                    id::GESTURE_3,
+                    "3-finger swipe (workspaces)",
+                    &GESTURES_3,
+                    index_of(&GESTURES_3, &c.input.gesture_3),
+                ),
+                choice(
+                    id::GESTURE_4,
+                    "4-finger swipe (special: scratchpad up/down)",
+                    &GESTURES_4,
+                    index_of(&GESTURES_4, &c.input.gesture_4),
+                ),
+                note(
+                    0,
+                    "Touchpad settings apply immediately (the eDEX Hyprland config is reloaded).",
                 ),
             ],
         )
@@ -718,6 +812,19 @@ fn bluetooth(app: &App) -> Form {
             ],
         )
 }
+
+const CLICK_METHODS: [&str; 2] = ["clickfinger", "areas"];
+const ACCEL_PROFILES: [&str; 3] = ["", "adaptive", "flat"];
+const ACCEL_LABELS: [&str; 3] = ["default", "adaptive", "flat"];
+const GESTURES_3: [&str; 2] = ["workspace", "off"];
+const GESTURES_4: [&str; 3] = ["special", "workspace", "off"];
+const GPUS: [&str; 3] = ["auto", "igpu", "dgpu"];
+const GPU_LABELS: [&str; 3] = [
+    "auto (integrated first)",
+    "integrated (AMD/Intel)",
+    "discrete (NVIDIA)",
+];
+const GSETTINGS: [&str; 3] = ["auto", "on", "off"];
 
 const LID: [&str; 5] = ["suspend", "ignore", "lock", "poweroff", "hibernate"];
 
@@ -1409,6 +1516,63 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
                     hypr = true;
                 }
             }
+            id::SCROLL_FACTOR => {
+                if let Change::Slider(v) = ch {
+                    c.input.scroll_factor = (v * 10.0).round() / 10.0;
+                    save = true;
+                    hypr = true;
+                }
+            }
+            id::TAP_DRAG | id::DRAG_LOCK | id::DWT | id::MIDDLE_EMU => {
+                if let Some(v) = f_bool(&ch) {
+                    match id {
+                        id::TAP_DRAG => c.input.tap_and_drag = v,
+                        id::DRAG_LOCK => c.input.drag_lock = v,
+                        id::DWT => c.input.disable_while_typing = v,
+                        _ => c.input.middle_button_emulation = v,
+                    }
+                    save = true;
+                    hypr = true;
+                }
+            }
+            id::CLICK_METHOD | id::ACCEL | id::GESTURE_3 | id::GESTURE_4 => {
+                if let Some(i) = f_idx(&ch) {
+                    match id {
+                        id::CLICK_METHOD => c.input.click_method = CLICK_METHODS[i.min(1)].into(),
+                        id::ACCEL => c.input.accel_profile = ACCEL_PROFILES[i.min(2)].into(),
+                        id::GESTURE_3 => c.input.gesture_3 = GESTURES_3[i.min(1)].into(),
+                        _ => c.input.gesture_4 = GESTURES_4[i.min(2)].into(),
+                    }
+                    save = true;
+                    hypr = true;
+                }
+            }
+            id::GPU => {
+                if let Some(i) = f_idx(&ch) {
+                    c.display.gpu = GPUS[i.min(2)].into();
+                    save = true;
+                    hypr = true;
+                    app.state.settings.status =
+                        Some("GPU choice saved: it applies at the next login".into());
+                }
+            }
+            id::DGPU_APPS => {
+                if let Some(v) = f_text(&ch) {
+                    c.display.dgpu_apps = v
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    save = true;
+                }
+            }
+            id::THEME_GSETTINGS => {
+                if let Some(i) = f_idx(&ch) {
+                    c.appearance.theme_gsettings = GSETTINGS[i.min(2)].into();
+                    app.toolkit_key = None;
+                    save = true;
+                }
+            }
             id::DIM => {
                 if let Some(v) = f_u32(&ch) {
                     c.power.dim_after = v;
@@ -1833,15 +1997,18 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         id::LID => {
             if let Some(i) = f_idx(&ch) {
+                // Session-scoped: the shell holds logind's lid inhibitor for non-default
+                // actions (no root helper, nothing persists outside the eDEX session).
                 app.config.power.lid_close = LID[i.min(4)].into();
                 app.commit_config(platform, false);
-                app.system
-                    .send(SysRequest::SetLidAction(LID[i.min(4)].into()));
             }
         }
         // Security
         id::LOCK_NOW => {
-            let _ = launcher::runner::spawn_detached("hyprlock", app.hypr.is_some());
+            let _ = launcher::runner::spawn_detached(
+                &settings::paths::lock_command(),
+                app.hypr.is_some(),
+            );
         }
         id::FP_FINGER => {
             if let Some(i) = f_idx(&ch) {

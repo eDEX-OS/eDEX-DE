@@ -16,6 +16,9 @@ pub struct Appearance {
     pub boot_animation: bool,
     /// Apply the theme to Qt and GTK applications (qt6ct, GTK settings and colours).
     pub theme_apps: bool,
+    /// Also write the global GNOME interface keys (gsettings): `auto` (only when no other
+    /// desktop such as Plasma is installed), `on` or `off`. The session restores them at logout.
+    pub theme_gsettings: String,
 }
 
 impl Default for Appearance {
@@ -31,6 +34,7 @@ impl Default for Appearance {
             keyboard_visible: false,
             boot_animation: true,
             theme_apps: true,
+            theme_gsettings: "auto".into(),
         }
     }
 }
@@ -161,6 +165,21 @@ pub struct Input {
     pub natural_scroll: bool,
     pub tap_to_click: bool,
     pub sensitivity: f32,
+    /// Touchpad click method: `clickfinger` (1/2/3 fingers = left/right/middle) or `areas`
+    /// (bottom-right corner = right click).
+    pub click_method: String,
+    pub tap_and_drag: bool,
+    pub drag_lock: bool,
+    pub disable_while_typing: bool,
+    /// Touchpad scroll speed multiplier.
+    pub scroll_factor: f32,
+    /// Pointer acceleration: empty (libinput default), `adaptive` or `flat`.
+    pub accel_profile: String,
+    pub middle_button_emulation: bool,
+    /// 3-finger swipe: `workspace` (horizontal) or `off`.
+    pub gesture_3: String,
+    /// 4-finger swipe: `special` (vertical, scratchpad), `workspace` (horizontal) or `off`.
+    pub gesture_4: String,
 }
 
 impl Default for Input {
@@ -174,6 +193,15 @@ impl Default for Input {
             natural_scroll: true,
             tap_to_click: true,
             sensitivity: 0.0,
+            click_method: "clickfinger".into(),
+            tap_and_drag: true,
+            drag_lock: false,
+            disable_while_typing: true,
+            scroll_factor: 1.0,
+            accel_profile: String::new(),
+            middle_button_emulation: false,
+            gesture_3: "workspace".into(),
+            gesture_4: "special".into(),
         }
     }
 }
@@ -209,6 +237,11 @@ pub struct Display {
     pub monitors: Vec<Monitor>,
     pub night_light: bool,
     pub night_temp: u32,
+    /// GPU for the compositor and the shell: `auto` (integrated first), `igpu` or `dgpu`.
+    /// Applies at the next login.
+    pub gpu: String,
+    /// Desktop entry ids (or executable names) launched on the discrete GPU (PRIME offload).
+    pub dgpu_apps: Vec<String>,
 }
 
 impl Default for Display {
@@ -217,6 +250,8 @@ impl Default for Display {
             monitors: vec![Monitor::default()],
             night_light: false,
             night_temp: 4000,
+            gpu: "auto".into(),
+            dgpu_apps: vec!["steam".into()],
         }
     }
 }
@@ -305,6 +340,29 @@ impl Config {
         self.input.repeat_rate = self.input.repeat_rate.clamp(1, 200);
         self.input.repeat_delay = self.input.repeat_delay.clamp(100, 2000);
         self.input.sensitivity = self.input.sensitivity.clamp(-1.0, 1.0);
+        self.input.scroll_factor = if self.input.scroll_factor.is_finite() {
+            self.input.scroll_factor.clamp(0.1, 5.0)
+        } else {
+            1.0
+        };
+        if !["clickfinger", "areas"].contains(&self.input.click_method.as_str()) {
+            self.input.click_method = "clickfinger".into();
+        }
+        if !["", "adaptive", "flat"].contains(&self.input.accel_profile.as_str()) {
+            self.input.accel_profile = String::new();
+        }
+        if !["workspace", "off"].contains(&self.input.gesture_3.as_str()) {
+            self.input.gesture_3 = "workspace".into();
+        }
+        if !["special", "workspace", "off"].contains(&self.input.gesture_4.as_str()) {
+            self.input.gesture_4 = "special".into();
+        }
+        if !["auto", "igpu", "dgpu"].contains(&self.display.gpu.as_str()) {
+            self.display.gpu = "auto".into();
+        }
+        if !["auto", "on", "off"].contains(&self.appearance.theme_gsettings.as_str()) {
+            self.appearance.theme_gsettings = "auto".into();
+        }
         self.display.night_temp = self.display.night_temp.clamp(1000, 6500);
         if self.display.monitors.is_empty() {
             self.display.monitors.push(Monitor::default());

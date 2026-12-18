@@ -24,7 +24,6 @@ override_dh_auto_install:
 	install -Dm644 packaging/polkit/50-edex-greeter-power.rules debian/edex-de/usr/share/polkit-1/rules.d/50-edex-greeter-power.rules
 	install -Dm644 packaging/greeter/greeter.toml debian/edex-de/etc/edex-greeter/greeter.toml
 	install -Dm644 packaging/greetd/config.toml debian/edex-de/usr/share/edex-de/greetd/config.toml
-	install -Dm644 share/skel/hyprland.lua debian/edex-de/etc/skel/.config/hypr/hyprland.lua
 	install -dm755 debian/edex-de/usr/share/edex-de/themes debian/edex-de/usr/share/edex-de/hypr debian/edex-de/usr/share/edex-de/backgrounds
 	install -m644 themes/*.toml debian/edex-de/usr/share/edex-de/themes/
 	cp -r share/hypr/. debian/edex-de/usr/share/edex-de/hypr/

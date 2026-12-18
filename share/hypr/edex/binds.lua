@@ -18,8 +18,10 @@ hl.bind(mod .. " + F1", ipc("focus filesystem"))
 
 -- Applications
 hl.bind(mod .. " + SHIFT + Return", hl.dsp.exec_cmd("kitty"))
--- Files: ranger in a new eDEX terminal tab, in the file panel's directory.
-hl.bind(mod .. " + E", ipc("files"))
+-- Files: Dolphin (falls back to ranger in an eDEX terminal tab when Dolphin is missing);
+-- SUPER+ALT+E always opens ranger in the file panel's directory.
+hl.bind(mod .. " + E", hl.dsp.exec_cmd("command -v dolphin >/dev/null && exec dolphin || exec edex-de ipc files"))
+hl.bind(mod .. " + ALT + E", ipc("files"))
 hl.bind(mod .. " + B", hl.dsp.exec_cmd("xdg-open https://"))
 
 -- Window management
@@ -62,7 +64,8 @@ for i = 1, 10 do
     hl.bind(mod .. " + CTRL + " .. key, hl.dsp.window.move({ workspace = i, follow = true }))
 end
 hl.bind(mod .. " + S", hl.dsp.workspace.toggle_special("scratch"))
-hl.bind(mod .. " + SHIFT + S", hl.dsp.window.move({ workspace = "special:scratch" }))
+-- (SUPER+SHIFT+S is the region screenshot.)
+hl.bind(mod .. " + ALT + S", hl.dsp.window.move({ workspace = "special:scratch" }))
 hl.bind(mod .. " + mouse_down", hl.dsp.focus({ workspace = "e+1" }))
 hl.bind(mod .. " + mouse_up", hl.dsp.focus({ workspace = "e-1" }))
 hl.bind(mod .. " + bracketright", hl.dsp.focus({ workspace = "e+1" }))
@@ -73,7 +76,13 @@ hl.bind(mod .. " + mouse:272", hl.dsp.window.drag(), { mouse = true })
 hl.bind(mod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
 
 -- Session
-hl.bind(mod .. " + SHIFT + L", hl.dsp.exec_cmd("loginctl lock-session"))
+local share = os.getenv("EDEX_SHARE_DIR")
+local hypr_share = (share ~= nil and share ~= "") and (share .. "/hypr") or "/usr/share/edex-de/hypr"
+-- Locks directly (works even when hypridle is not running).
+hl.bind(mod .. " + SHIFT + L", hl.dsp.exec_cmd("pidof hyprlock || hyprlock --config " .. hypr_share .. "/hyprlock.conf"))
+-- Lid: logind suspends by default. For other lid actions (Settings → Power) the shell holds a
+-- logind lid inhibitor and acts on this event itself.
+hl.bind("switch:on:Lid Switch", ipc("action lid-close"), { locked = true })
 hl.bind(mod .. " + SHIFT + R", hl.dsp.exec_cmd("hyprctl reload && edex-de ipc reload"))
 
 -- Screenshots (grim + slurp → clipboard and ~/Pictures/Screenshots)

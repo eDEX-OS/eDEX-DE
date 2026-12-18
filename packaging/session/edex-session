@@ -1,5 +1,13 @@
 #!/bin/sh
-# eDEX-DE session launcher: runs Hyprland with the eDEX configuration.
+# eDEX-DE session launcher: runs Hyprland with the eDEX-only configuration.
+#
+# Isolation (works next to Plasma, GNOME or a plain Hyprland session):
+#   * Hyprland is started with --config ~/.config/edex-de/hypr/hyprland.lua; ~/.config/hypr is
+#     never created or read, so other Hyprland setups stay independent.
+#   * Toolkit theming is selected through session-only environment variables, and the GNOME
+#     interface keys are snapshotted at login and restored at logout.
+#   * The GPU order (AQ_DRM_DEVICES) comes from Settings → Display → GPU (session.env).
+#
 # Logs go to $XDG_STATE_HOME/edex-de/session.log; the shell itself logs to the user journal.
 STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/edex-de"
 mkdir -p "$STATE_HOME"
@@ -10,36 +18,133 @@ export XDG_CURRENT_DESKTOP="eDEX-DE:Hyprland"
 export XDG_SESSION_DESKTOP="edex-de"
 export XDG_SESSION_TYPE="wayland"
 
-# First login: give the user the eDEX Hyprland entry point if they have none.
+SHARE="${EDEX_SHARE_DIR:-/usr/share/edex-de}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
-if [ ! -e "$CONFIG_HOME/hypr/hyprland.lua" ] && [ ! -e "$CONFIG_HOME/hypr/hyprland.conf" ]; then
-    mkdir -p "$CONFIG_HOME/hypr"
-    cp /usr/share/edex-de/skel/hyprland.lua "$CONFIG_HOME/hypr/hyprland.lua"
-    echo "installed default ~/.config/hypr/hyprland.lua"
-fi
+EDEX_CONF="$CONFIG_HOME/edex-de"
+HYPR_DIR="$EDEX_CONF/hypr"
+mkdir -p "$HYPR_DIR"
 
-HYPRLAND="Hyprland"
-if command -v start-hyprland >/dev/null 2>&1; then
-    HYPRLAND="start-hyprland"
+# The eDEX Hyprland entry point lives in the eDEX config directory.
+if [ ! -e "$HYPR_DIR/hyprland.lua" ]; then
+    cp "$SHARE/skel/hyprland.lua" "$HYPR_DIR/hyprland.lua"
+    echo "installed default $HYPR_DIR/hyprland.lua"
 fi
-
-start=$(date +%s)
-"$HYPRLAND" "$@"
-rc=$?
-# Hyprland needs a working renderer on every GPU it opens. If it dies right away on a
-# multi-GPU machine, try again on only the GPUs that have a monitor attached.
-if [ "$rc" -ne 0 ] && [ $(($(date +%s) - start)) -lt 20 ] && [ -z "$AQ_DRM_DEVICES" ]; then
-    cards=$(for status in /sys/class/drm/card*-*/status; do
-        [ "$(cat "$status" 2>/dev/null)" = connected ] || continue
-        conn=${status%/status}
-        card=${conn##*/}
-        echo "/dev/dri/${card%%-*}"
-    done | sort -u | paste -sd: -)
-    all=$(for c in /dev/dri/card*; do [ -e "$c" ] && echo "$c"; done | sort -u | paste -sd: -)
-    if [ -n "$cards" ] && [ "$cards" != "$all" ]; then
-        echo "Hyprland exited with $rc during start-up; retrying with AQ_DRM_DEVICES=$cards"
-        export AQ_DRM_DEVICES="$cards"
-        exec "$HYPRLAND" "$@"
+# Earlier versions (< 3.4) copied the entry point into ~/.config/hypr. Leave it (another
+# Hyprland session may use that directory now) but carry the user's overrides across once.
+if grep -qs "eDEX-DE user Hyprland configuration" "$CONFIG_HOME/hypr/hyprland.lua"; then
+    echo "notice: $CONFIG_HOME/hypr/hyprland.lua is from an older eDEX-DE; it is no longer used (eDEX reads $HYPR_DIR)"
+    if [ -e "$CONFIG_HOME/hypr/user.lua" ] && [ ! -e "$HYPR_DIR/user.lua" ]; then
+        cp "$CONFIG_HOME/hypr/user.lua" "$HYPR_DIR/user.lua"
+        echo "copied $CONFIG_HOME/hypr/user.lua to $HYPR_DIR/user.lua"
     fi
 fi
+
+# Generated Hyprland/hypridle files for this version, before Hyprland reads them.
+edex-de export-hypr || echo "edex-de export-hypr failed"
+
+# ---- GPU -------------------------------------------------------------------------------------
+# auto/igpu: compositor and shell on the integrated GPU (cooler, longer battery); dgpu: NVIDIA
+# first. Apps can still be offloaded per app (Settings → Display → GPU).
+EDEX_GPU=$(sed -n 's/^EDEX_GPU=\([a-z]*\)$/\1/p' "$EDEX_CONF/session.env" 2>/dev/null | tail -n1)
+case "$EDEX_GPU" in igpu | dgpu) ;; *) EDEX_GPU=auto ;; esac
+export EDEX_GPU
+if [ -z "$AQ_DRM_DEVICES" ]; then
+    integrated=""
+    discrete=""
+    for dev in /sys/class/drm/card[0-9]*; do
+        case "${dev##*/}" in *-*) continue ;; esac
+        [ -e "/dev/dri/${dev##*/}" ] || continue
+        vendor=$(cat "$dev/device/vendor" 2>/dev/null)
+        if [ "$vendor" = "0x10de" ]; then
+            discrete="$discrete${discrete:+:}/dev/dri/${dev##*/}"
+        else
+            integrated="$integrated${integrated:+:}/dev/dri/${dev##*/}"
+        fi
+    done
+    if [ -n "$integrated" ] && [ -n "$discrete" ]; then
+        if [ "$EDEX_GPU" = dgpu ]; then
+            export AQ_DRM_DEVICES="$discrete:$integrated"
+        else
+            export AQ_DRM_DEVICES="$integrated:$discrete"
+        fi
+        echo "hybrid GPU ($EDEX_GPU): AQ_DRM_DEVICES=$AQ_DRM_DEVICES"
+    fi
+fi
+
+# ---- Toolkit theming, session only ------------------------------------------------------------
+# GTK_THEME selects the eDEX GTK theme the shell writes to ~/.local/share/themes/eDEX.
+export GTK_THEME="eDEX"
+export QT_QPA_PLATFORMTHEME="qt6ct"
+SESSION_VARS="GTK_THEME QT_QPA_PLATFORMTHEME QT_QPA_PLATFORM QT_WAYLAND_DISABLE_WINDOWDECORATION XCURSOR_SIZE XCURSOR_THEME HYPRCURSOR_SIZE EDEX_GPU AQ_DRM_DEVICES GDK_BACKEND SDL_VIDEODRIVER CLUTTER_BACKEND MOZ_ENABLE_WAYLAND ELECTRON_OZONE_PLATFORM_HINT TERMINAL"
+GS_KEYS="color-scheme gtk-theme icon-theme cursor-theme font-name monospace-font-name"
+GS_SNAPSHOT="$STATE_HOME/gsettings.snapshot"
+if command -v gsettings >/dev/null 2>&1; then
+    : >"$GS_SNAPSHOT.tmp"
+    for k in $GS_KEYS; do
+        v=$(gsettings get org.gnome.desktop.interface "$k" 2>/dev/null) && printf '%s\t%s\n' "$k" "$v" >>"$GS_SNAPSHOT.tmp"
+    done
+    # Keep an older snapshot when the last session did not end cleanly (it holds the real values).
+    if [ -s "$GS_SNAPSHOT" ]; then
+        rm -f "$GS_SNAPSHOT.tmp"
+        echo "kept the gsettings snapshot from an unfinished session"
+    else
+        mv "$GS_SNAPSHOT.tmp" "$GS_SNAPSHOT"
+    fi
+fi
+
+cleanup() {
+    systemctl --user stop edex-de.service >/dev/null 2>&1
+    pkill -u "$(id -u)" -x hypridle >/dev/null 2>&1
+    # shellcheck disable=SC2086
+    systemctl --user unset-environment $SESSION_VARS >/dev/null 2>&1
+    # Only when the shell actually wrote the keys (it never does when another desktop is
+    # installed, unless Settings → Appearance says so).
+    if [ -e "$STATE_HOME/gsettings.written" ] && [ -s "$GS_SNAPSHOT" ] && command -v gsettings >/dev/null 2>&1; then
+        while IFS="$(printf '\t')" read -r k v; do
+            [ -n "$k" ] || continue
+            # The values are GVariant text (e.g. 'Adwaita'); gsettings parses them as such.
+            gsettings set org.gnome.desktop.interface "$k" "$v" 2>/dev/null
+        done <"$GS_SNAPSHOT"
+        echo "restored the GNOME interface settings"
+    fi
+    rm -f "$GS_SNAPSHOT" "$STATE_HOME/gsettings.written"
+}
+
+run_hyprland() {
+    if command -v start-hyprland >/dev/null 2>&1; then
+        start-hyprland -- --config "$HYPR_DIR/hyprland.lua" "$@"
+    else
+        Hyprland --config "$HYPR_DIR/hyprland.lua" "$@"
+    fi
+}
+
+start=$(date +%s)
+run_hyprland "$@"
+rc=$?
+# Hyprland needs a working renderer on every GPU it opens. If it dies right away on a
+# multi-GPU machine, try again on the preferred GPU only, then on GPUs with a monitor attached.
+if [ "$rc" -ne 0 ] && [ $(($(date +%s) - start)) -lt 20 ]; then
+    retry=""
+    case "$AQ_DRM_DEVICES" in
+        *:*) retry="${AQ_DRM_DEVICES%%:*}" ;;
+        "")
+            cards=$(for status in /sys/class/drm/card*-*/status; do
+                [ "$(cat "$status" 2>/dev/null)" = connected ] || continue
+                conn=${status%/status}
+                card=${conn##*/}
+                echo "/dev/dri/${card%%-*}"
+            done | sort -u | paste -sd: -)
+            all=$(for c in /dev/dri/card*; do [ -e "$c" ] && echo "$c"; done | sort -u | paste -sd: -)
+            [ -n "$cards" ] && [ "$cards" != "$all" ] && retry="$cards"
+            ;;
+    esac
+    if [ -n "$retry" ]; then
+        echo "Hyprland exited with $rc during start-up; retrying with AQ_DRM_DEVICES=$retry"
+        export AQ_DRM_DEVICES="$retry"
+        run_hyprland "$@"
+        rc=$?
+    fi
+fi
+cleanup
+echo "== session ended rc=$rc $(date -Is)"
 exit "$rc"

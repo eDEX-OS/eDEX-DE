@@ -3,7 +3,7 @@
 %{!?_tmpfilesdir:%global _tmpfilesdir %{_prefix}/lib/tmpfiles.d}
 
 Name:           edex-de
-Version:        3.3.1
+Version:        3.4.0
 Release:        1%{?dist}
 Summary:        eDEX-DE - sci-fi desktop shell for Hyprland
 License:        GPL-3.0-only
@@ -12,7 +12,7 @@ Source0:        https://github.com/eDEX-OS/eDEX-DE/archive/refs/tags/v%{version}
 
 BuildRequires:  rust >= 1.95 cargo pkgconfig librsvg2-tools
 BuildRequires:  libxkbcommon-devel wayland-devel vulkan-headers dbus-devel
-Requires:       hyprland >= 0.55 cage greetd libxkbcommon wayland-libs vulkan-loader dbus polkit
+Requires:       hyprland >= 0.55 libxkbcommon wayland-libs vulkan-loader dbus polkit
 Requires:       xdg-desktop-portal-gtk pipewire wireplumber NetworkManager bluez upower brightnessctl
 Requires:       jetbrains-mono-fonts kitty ranger wl-clipboard grim slurp playerctl libnotify
 Recommends:     hyprlock hypridle cliphist
@@ -46,7 +46,6 @@ install -Dm644 packaging/tmpfiles/edex-greeter.conf %{buildroot}%{_tmpfilesdir}/
 install -Dm644 packaging/polkit/50-edex-greeter-power.rules %{buildroot}%{_datadir}/polkit-1/rules.d/50-edex-greeter-power.rules
 install -Dm644 packaging/greeter/greeter.toml %{buildroot}%{_sysconfdir}/edex-greeter/greeter.toml
 install -Dm644 packaging/greetd/config.toml %{buildroot}%{_datadir}/edex-de/greetd/config.toml
-install -Dm644 share/skel/hyprland.lua %{buildroot}%{_sysconfdir}/skel/.config/hypr/hyprland.lua
 install -dm755 %{buildroot}%{_datadir}/edex-de/themes %{buildroot}%{_datadir}/edex-de/hypr %{buildroot}%{_datadir}/edex-de/backgrounds
 install -m644 themes/*.toml %{buildroot}%{_datadir}/edex-de/themes/
 cp -r share/hypr/. %{buildroot}%{_datadir}/edex-de/hypr/
@@ -72,11 +71,13 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 %{_tmpfilesdir}/edex-greeter.conf
 %{_datadir}/polkit-1/rules.d/50-edex-greeter-power.rules
 %config(noreplace) %{_sysconfdir}/edex-greeter/greeter.toml
-%{_sysconfdir}/skel/.config/hypr/hyprland.lua
 %{_datadir}/edex-de/
 %{_datadir}/icons/hicolor/*/apps/edex-de.*
 
 %changelog
+* Thu Dec 17 2026 eDEX-OS <edex-de@github.com> - 3.4.0-1
+- Session isolation (own Hyprland config, session-only theming), idle/lock fixes, GPU choice, touchpad settings
+
 * Fri Oct 02 2026 eDEX-OS <edex-de@github.com> - 3.3.1-1
 - Greeter launcher with GPU retry and text-login fallback; edex-session GPU retry
 

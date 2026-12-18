@@ -118,6 +118,7 @@ fn launch_selected(app: &mut App, platform: &mut Platform<AppEvent>, force_termi
         terminal_command: app.config.launcher.terminal_command.clone(),
         via_hyprland: app.hypr.is_some(),
         force_terminal,
+        dgpu: launcher::runner::wants_dgpu(&entry, &app.config.display.dgpu_apps),
     };
     match launcher::launch(&entry, &opts) {
         Ok(()) => app.launch_history.record(&entry.id),
@@ -132,7 +133,7 @@ fn run_power(app: &mut App, platform: &mut Platform<AppEvent>, action: PowerActi
     match action {
         PowerAction::Lock => {
             let _ = launcher::runner::spawn_detached(
-                "hyprlock || loginctl lock-session",
+                &settings::paths::lock_command(),
                 app.hypr.is_some(),
             );
         }
