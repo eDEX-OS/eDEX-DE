@@ -13,6 +13,16 @@ Hyprland ──(layer shell)── edex-de ──(D-Bus)── org.freedesktop.N
 backends) send `AppEvent`s through a calloop channel; the Hyprland event socket and the IPC listener are
 level-triggered fd sources; timers drive the clock, sysmon, privacy probes, animation and toast expiry.
 
+## Presets and modes
+
+`settings::preset` resolves the active look preset (`extends` chains deep-merged over the defaults)
+and the app mirrors it into the config (theme, fonts, WM look) and into `ui::look::Look`. In **classic**
+mode the canvas draws the eDEX panels and the reservers keep apps in the terminal slot; in **desktop**
+mode the canvas draws the wallpaper and the bar, the reservers claim only the bar, and the panels
+live in on-demand overlays (sidebars, drop-down terminal, overview, cheatsheet, tray menus, the
+Aetheris approval card). Secondary outputs always get the desktop bar only. A dock (Top layer,
+bottom edge) holds pinned apps and running windows.
+
 ## Surfaces per output
 
 | Surface | Layer | Purpose |
@@ -59,6 +69,12 @@ sized from the primary output's terminal rect using measured cell metrics.
   `DesktopBus::start(sink)` runs one worker thread with an async zbus connection; signals are moved
   into an unbounded channel by forwarder tasks and handled in order; changes are coalesced into
   `BusEvent::{MediaChanged, TrayChanged, MenuChanged}` snapshots.
+* `raster` — CPU-side image loading for the renderer: PNG/JPEG decode (EXIF-aware), SVG
+  rasterisation (resvg), wallpaper/icon sizing, and the wallpaper accent colour (hue histogram,
+  WCAG contrast clamp).
+* `aetheris-client` — the Aetheris app protocol client (written from `aetheris-app/docs/protocol.md`
+  only; no code from the AGPL clients): REST over ureq/rustls, the SSE event stream and device
+  channel, and token storage in the Secret Service over zbus.
 * `edex-de` — the application: event routing, rendering, input, overlays, forms, IPC handler.
 * `edex-greeter` — greetd client, users/sessions, fullscreen login UI.
 
