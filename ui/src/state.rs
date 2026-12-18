@@ -89,6 +89,47 @@ pub struct StatusInfo {
     pub bluetooth_connected: usize,
     pub unread_notifications: usize,
     pub dnd: bool,
+    pub brightness: Option<u8>,
+    pub wifi_on: bool,
+    pub airplane: bool,
+    pub night_light: bool,
+    pub idle_inhibit: bool,
+    /// power-saver | balanced | performance (empty when power-profiles-daemon is missing).
+    pub power_profile: String,
+    pub recording: bool,
+}
+
+/// The active media player (MPRIS).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MediaView {
+    pub player: String,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    /// Position and length in seconds, when known.
+    pub position: Option<f64>,
+    pub length: Option<f64>,
+}
+
+/// A status notifier (tray) item.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrayView {
+    pub id: String,
+    pub title: String,
+    pub needs_attention: bool,
+}
+
+/// Aetheris connection state for the bar dot and the left sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AetherisStatus {
+    /// Not paired.
+    #[default]
+    Unpaired,
+    Offline,
+    Idle,
+    Working,
+    /// A question is waiting for an answer.
+    Waiting,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +163,14 @@ pub enum PanelFocus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
+    /// Desktop mode: left sidebar (Aetheris, system, files).
+    LeftSidebar,
+    /// Desktop mode: right sidebar (toggles, notifications, calendar, media).
+    RightSidebar,
+    /// Desktop mode: the drop-down eDEX terminal.
+    Terminal,
+    /// Keybind cheatsheet.
+    Cheatsheet,
     Launcher,
     Settings,
     Privacy,
@@ -313,6 +362,17 @@ pub struct ShellState {
     pub osd: Option<Osd>,
     pub toasts: Vec<ToastView>,
     pub version: String,
+    /// Look and layout from the active preset.
+    pub look: crate::look::Look,
+    pub media: Option<MediaView>,
+    pub tray: Vec<TrayView>,
+    pub aetheris: AetherisStatus,
+    /// Active tab of the left sidebar (index into `look.left_sidebar`).
+    pub left_tab: usize,
+    /// Calendar month offset from the current month (right sidebar).
+    pub calendar_offset: i32,
+    /// The drop-down terminal's rect on the overlay surface (for mouse mapping).
+    pub dropdown_rect: Option<crate::geometry::Rect>,
 }
 
 impl ShellState {
@@ -358,6 +418,13 @@ impl ShellState {
             osd: None,
             toasts: Vec::new(),
             version: env!("CARGO_PKG_VERSION").to_string(),
+            look: crate::look::Look::default(),
+            media: None,
+            tray: Vec::new(),
+            aetheris: AetherisStatus::Unpaired,
+            left_tab: 0,
+            calendar_offset: 0,
+            dropdown_rect: None,
         }
     }
 

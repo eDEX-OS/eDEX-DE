@@ -1,0 +1,39 @@
+# eDEX-DE look preset: Classic eDEX — today's full canvas with the file, system and terminal panels.
+name = "Classic eDEX"
+description = "The full eDEX-UI canvas: file and system panels around the terminal, scanlines and glow, square corners."
+
+[palette]
+theme = "tron"
+
+[typography]
+ui_font = "JetBrainsMono Nerd Font"
+mono_font = "JetBrainsMono Nerd Font"
+heading_font = "JetBrainsMono Nerd Font"
+ui_size = 14.0
+
+[surfaces]
+panel_opacity = 1.0
+blur = false
+radius = 0.0
+border_width = 1.0
+glow = 0.8
+scanlines = 0.18
+shadows = false
+
+[layout]
+mode = "classic"
+dropdown_terminal = false
+
+[layout.dock]
+mode = "off"
+
+[animations]
+curve = "edex"
+
+[hyprland]
+gaps_in = 4
+gaps_out = 8
+border_size = 2
+rounding = 0
+blur = false
+shadow = false

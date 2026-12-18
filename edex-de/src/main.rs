@@ -2,6 +2,7 @@
 //! `edex-de ipc …` talks to a running shell.
 
 mod app;
+mod desktop;
 mod events;
 mod forms;
 mod input;
@@ -66,7 +67,15 @@ fn main() {
                 "hyprlock --config {}",
                 settings::paths::hyprlock_config().display()
             );
-            match settings::hypr_export::export(&config, &dir, &lock) {
+            let preset = settings::preset::PresetStore::default()
+                .resolve_or_default(&config.appearance.preset);
+            config.apply_preset(&preset);
+            let look = settings::hypr_export::LookExport::from_preset(
+                &preset,
+                "rgba(00d4ffee)",
+                "rgba(00d4ff33)",
+            );
+            match settings::hypr_export::export(&config, &look, &dir, &lock) {
                 Ok(changed) => {
                     println!("{changed:?}");
                     0

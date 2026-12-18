@@ -12,14 +12,19 @@ pub const HIT_CLEAR_ALL: u32 = 0xffff_0001;
 pub const HIT_TOGGLE_DND: u32 = 0xffff_0002;
 
 pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
-    let t = ctx.theme;
-    let line = ctx.line();
     let w = (screen.w * 0.42).clamp(380.0, 640.0);
     let h = (screen.h * 0.7).round();
     let panel = Rect::new(screen.right() - w - 16.0, (screen.h - h) / 2.0, w, h).round();
     ctx.backdrop(screen);
     let inner = ctx.frame(panel, Some("NOTIFICATIONS"));
     ctx.hits.push(panel, HitTarget::OverlayPanel);
+    draw_list(ctx, inner, state);
+}
+
+/// DND / clear buttons and the notification list inside `inner` (also used by the sidebar).
+pub fn draw_list(ctx: &mut Ctx, inner: Rect, state: &ShellState) {
+    let t = ctx.theme;
+    let line = ctx.line();
     let n = &state.notifications;
 
     let btn_h = line * 1.5;

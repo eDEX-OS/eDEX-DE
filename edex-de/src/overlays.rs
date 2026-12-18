@@ -44,6 +44,23 @@ pub fn prepare(app: &mut App, kind: OverlayKind) {
         }
         OverlayKind::Settings => crate::forms::settings::open(app),
         OverlayKind::Privacy => crate::forms::privacy::open(app),
+        OverlayKind::RightSidebar => {
+            app.store.mark_read();
+            refresh_notifications(app);
+            app.state.status.unread_notifications = 0;
+            app.system.send(system::SysRequest::AudioQuery);
+            app.system.send(system::SysRequest::BrightnessQuery);
+            app.system
+                .send(system::SysRequest::NetworkQuery { rescan: false });
+            app.system.send(system::SysRequest::PowerQuery);
+        }
+        OverlayKind::Terminal => {
+            app.state.focus = ui::state::PanelFocus::Terminal;
+            if app.terminal.is_empty() {
+                let _ = app.terminal.new_tab();
+            }
+        }
+        OverlayKind::LeftSidebar | OverlayKind::Cheatsheet => {}
     }
 }
 
@@ -173,6 +190,15 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
     let Some(kind) = app.state.overlay else {
         return;
     };
+    // The drop-down terminal gets every key (Escape included: vim needs it); SUPER+` closes it.
+    if kind == OverlayKind::Terminal {
+        crate::input::shell_key(app, platform, key);
+        return;
+    }
+    if kind == OverlayKind::Cheatsheet {
+        app.close_overlay(platform);
+        return;
+    }
     if key.keysym == ks::KEY_Escape {
         match kind {
             OverlayKind::Settings if app.state.settings.form_state.editing.is_some() => {
@@ -191,6 +217,15 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
         return;
     }
     match kind {
+        OverlayKind::LeftSidebar => {
+            let n = app.state.look.left_sidebar.len().max(1);
+            match key.keysym {
+                ks::KEY_Left => app.state.left_tab = (app.state.left_tab + n - 1) % n,
+                ks::KEY_Right | ks::KEY_Tab => app.state.left_tab = (app.state.left_tab + 1) % n,
+                _ => {}
+            }
+        }
+        OverlayKind::RightSidebar | OverlayKind::Terminal | OverlayKind::Cheatsheet => {}
         OverlayKind::Launcher => {
             let l = &mut app.state.launcher;
             match key.keysym {
@@ -367,6 +402,55 @@ pub fn click(
         OverlayKind::Privacy => {
             crate::forms::click(app, platform, crate::forms::Which::Privacy, target, x, y)
         }
+        OverlayKind::LeftSidebar | OverlayKind::RightSidebar | OverlayKind::Terminal => {
+            match target {
+                HitTarget::Sidebar(item) => {
+                    let w = app
+                        .active_output_index()
+                        .map(|i| app.outputs[i].size.0 as f32)
+                        .unwrap_or(1920.0);
+                    crate::desktop::sidebar_click(app, platform, item, x, w)
+                }
+                HitTarget::OverlayItem(HIT_CLEAR_ALL) => clear_notifications(app, platform),
+                HitTarget::OverlayItem(HIT_TOGGLE_DND) => toggle_dnd(app, platform),
+                HitTarget::OverlayItem(id) => {
+                    if let Some(i) = app.state.notifications.rows.iter().position(|r| r.id == id) {
+                        app.state.notifications.selected = i;
+                    }
+                }
+                HitTarget::FsParent => app.state.filesystem.go_parent(),
+                HitTarget::FsBreadcrumb(i) => app.state.filesystem.go_breadcrumb(i),
+                HitTarget::FsEntry(i) => {
+                    let fs = &mut app.state.filesystem;
+                    if fs.selected == fs.scroll_offset + i {
+                        if let Some(e) = fs.entries.get(fs.selected).cloned() {
+                            if e.is_dir {
+                                fs.enter_selected();
+                            } else {
+                                ui::filesystem::open_external(&e.path);
+                            }
+                        }
+                    } else {
+                        fs.select_visible(i);
+                    }
+                }
+                HitTarget::TerminalTab(i) => {
+                    app.terminal.switch(i);
+                }
+                HitTarget::TerminalNewTab => {
+                    let _ = app.terminal.new_tab();
+                }
+                HitTarget::TerminalArea => {
+                    app.state.focus = ui::state::PanelFocus::Terminal;
+                    if app.state.overlay != Some(OverlayKind::Terminal) {
+                        app.open_overlay(platform, OverlayKind::Terminal);
+                    }
+                }
+                _ => {}
+            }
+            app.mark_overlay_dirty();
+        }
+        OverlayKind::Cheatsheet => {}
     }
 }
 
@@ -394,6 +478,15 @@ pub fn scroll(app: &mut App, lines: i32) {
         Some(OverlayKind::Privacy) => {
             let fs = &mut app.state.privacy.form_state;
             fs.scroll = (fs.scroll + lines as f32 * app.state.metrics.line * 2.0).max(0.0);
+        }
+        Some(OverlayKind::Terminal) => {
+            app.terminal.scroll(-lines * 3);
+        }
+        Some(OverlayKind::LeftSidebar) => app.state.filesystem.scroll_by(lines),
+        Some(OverlayKind::RightSidebar) => {
+            let v = &mut app.state.notifications;
+            v.selected = (v.selected as i32 + lines).clamp(0, v.rows.len().saturating_sub(1) as i32)
+                as usize;
         }
         _ => {}
     }

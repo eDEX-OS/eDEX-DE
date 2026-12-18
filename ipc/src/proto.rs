@@ -10,6 +10,15 @@ pub enum Target {
     Privacy,
     Notifications,
     Power,
+    /// Desktop mode: left sidebar.
+    #[serde(rename = "sidebar-left")]
+    SidebarLeft,
+    /// Desktop mode: right sidebar.
+    #[serde(rename = "sidebar-right")]
+    SidebarRight,
+    /// Desktop mode: drop-down terminal.
+    Terminal,
+    Cheatsheet,
 }
 
 impl std::str::FromStr for Target {
@@ -21,8 +30,12 @@ impl std::str::FromStr for Target {
             "privacy" => Ok(Target::Privacy),
             "notifications" => Ok(Target::Notifications),
             "power" => Ok(Target::Power),
+            "sidebar-left" | "left" => Ok(Target::SidebarLeft),
+            "sidebar-right" | "right" => Ok(Target::SidebarRight),
+            "terminal" => Ok(Target::Terminal),
+            "cheatsheet" | "keys" => Ok(Target::Cheatsheet),
             other => Err(format!(
-                "unknown target `{other}` (launcher|settings|privacy|notifications|power)"
+                "unknown target `{other}` (launcher|settings|privacy|notifications|power|sidebar-left|sidebar-right|terminal|cheatsheet)"
             )),
         }
     }
@@ -76,6 +89,11 @@ pub enum Request {
     /// Run the eDEX-OS installer or another shell-integrated action.
     Action {
         name: String,
+    },
+    /// List the look presets (no name) or switch to one live.
+    Preset {
+        #[serde(default)]
+        name: Option<String>,
     },
     Quit,
 }
@@ -197,6 +215,9 @@ pub fn parse_args(args: &[String]) -> Result<Request, String> {
         },
         "action" => Request::Action {
             name: arg(&mut it, "name")?,
+        },
+        "preset" => Request::Preset {
+            name: it.next().map(|s| s.to_string()),
         },
         "quit" => Request::Quit,
         other => return Err(format!("unknown command `{other}`")),

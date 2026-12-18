@@ -9,7 +9,8 @@ hl.config({
             inactive_border = "rgba(00d4ff33)",
         },
         resize_on_border = true,
-        allow_tearing = false,
+        -- Games marked `immediate` (see rules.lua) may tear for lower latency.
+        allow_tearing = true,
         layout = "dwindle",
     },
     decoration = {

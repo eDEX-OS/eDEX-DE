@@ -132,6 +132,8 @@ pub struct App {
     pub pscratch: crate::forms::privacy::PrivacyScratch,
     /// logind `handle-lid-switch` inhibitor, held while the lid action is not "suspend".
     pub lid_inhibitor: Option<std::os::fd::OwnedFd>,
+    /// Look presets, battery saver and desktop-mode extras.
+    pub desktop: crate::desktop::DesktopState,
 }
 
 impl App {
@@ -301,7 +303,10 @@ impl App {
             scratch: Default::default(),
             pscratch: Default::default(),
             lid_inhibitor: None,
+            desktop: Default::default(),
         };
+        crate::desktop::poll_power_source(&mut app);
+        crate::desktop::load_preset(&mut app);
         app.apply_config_to_state();
         if app.hypr.is_some() {
             // Write generated.lua, hypridle.conf and session.env for this version (reloads
@@ -527,10 +532,19 @@ impl App {
     }
 
     pub fn mark_canvas_dirty(&mut self) {
+        let live_overlay = self
+            .state
+            .overlay
+            .is_some_and(crate::desktop::is_desktop_overlay);
         for shell in &self.outputs {
             self.dirty.insert(shell.canvas);
             if let Some((id, _)) = shell.strip {
                 self.dirty.insert(id);
+            }
+            if live_overlay {
+                if let Some(o) = shell.overlay {
+                    self.dirty.insert(o);
+                }
             }
         }
     }
@@ -538,6 +552,19 @@ impl App {
     /// Create or move each output's tab strip surface to cover its strip (full width on the
     /// primary output while apps have the side panels' space).
     pub fn sync_strip_surfaces(&mut self, platform: &mut Platform<AppEvent>) {
+        if self.state.look.is_desktop() {
+            // Desktop mode has no centre panel: no tab strip surfaces.
+            for shell in &mut self.outputs {
+                if let Some((id, _)) = shell.strip.take() {
+                    platform.destroy_surface(id);
+                    self.renderers.remove(&id);
+                    self.dirty.remove(&id);
+                    self.hits.remove(&id);
+                    self.pointer.remove(&id);
+                }
+            }
+            return;
+        }
         let wide = self.state.wide_tab_strip;
         for (i, shell) in self.outputs.iter_mut().enumerate() {
             let Some(layout) = shell.layout.as_ref() else {
@@ -784,7 +811,23 @@ impl App {
                 }
                 Some(r)
             }
-            SurfaceRole::Overlay => render_overlay(&self.state, wf, hf),
+            SurfaceRole::Overlay => {
+                if self
+                    .state
+                    .overlay
+                    .is_some_and(crate::desktop::is_desktop_overlay)
+                {
+                    let palette = terminal::Palette::from_theme(&self.state.theme);
+                    let focused = self.state.overlay == Some(OverlayKind::Terminal);
+                    let cursor_visible = self.cursor_visible();
+                    self.state.terminal.frame =
+                        self.terminal
+                            .frame(&palette, cursor_visible, focused, self.state.now);
+                    self.state.terminal.tabs = self.terminal.tab_infos();
+                    self.state.terminal.active = self.terminal.active_index();
+                }
+                render_overlay(&self.state, wf, hf)
+            }
             SurfaceRole::Toast => render_toasts(&self.state, wf, hf),
             SurfaceRole::Strip => {
                 self.state.terminal.tabs = self.terminal.tab_infos();
@@ -966,6 +1009,7 @@ impl App {
             fs_split: c.layout.fs_split,
             sysinfo_split: c.layout.sysinfo_split,
             keyboard_visible: c.appearance.keyboard_visible,
+            ..Default::default()
         };
         self.state.scanlines = c.appearance.scanlines;
         // A software renderer redraws the whole canvas on the CPU: no continuous border pulse there.
@@ -974,6 +1018,8 @@ impl App {
         apply_notification_config(&mut self.store, c);
         self.state.notifications.dnd = self.store.dnd;
         self.state.status.dnd = self.store.dnd;
+        crate::desktop::apply_look(self);
+        crate::desktop::sync_status(self);
         self.update_lid_inhibitor();
     }
 
@@ -1016,6 +1062,12 @@ impl App {
     /// Persist the config, apply it to the shell and export the Hyprland side.
     pub fn commit_config(&mut self, platform: &mut Platform<AppEvent>, export_hypr: bool) {
         self.config.sanitize();
+        // Look fields edited through the classic settings become a "(custom)" preset.
+        let before = self.config.appearance.preset.clone();
+        if !self.desktop.saving {
+            crate::desktop::customise_from_config(self);
+        }
+        let export_hypr = export_hypr || before != self.config.appearance.preset;
         if let Err(e) = settings::save(&self.opts.config_path, &self.config) {
             warn!("cannot save config: {e:#}");
             self.state.settings.status = Some(format!("save failed: {e}"));
@@ -1034,7 +1086,8 @@ impl App {
             "hyprlock --config {}",
             settings::paths::hyprlock_config().display()
         );
-        match settings::hypr_export::export(&self.config, &dir, &lock) {
+        let look = crate::desktop::look_export(self);
+        match settings::hypr_export::export(&self.config, &look, &dir, &lock) {
             Ok(changed) => {
                 if changed.lua {
                     if let Some(h) = &self.hypr {
@@ -1068,6 +1121,7 @@ impl App {
         if c != self.config {
             info!("configuration reloaded");
             self.config = c;
+            crate::desktop::load_preset(self);
             self.apply_config_to_state();
             self.relayout(platform);
             self.mark_all_dirty();
@@ -1184,6 +1238,13 @@ impl App {
                 self.mark_canvas_dirty();
             }
             Tick::Privacy => {
+                if crate::desktop::poll_power_source(self) {
+                    crate::desktop::load_preset(self);
+                    self.apply_config_to_state();
+                    self.relayout(platform);
+                    self.export_hypr();
+                    self.mark_all_dirty();
+                }
                 crate::status::refresh_privacy(self);
                 if self.state.overlay == Some(OverlayKind::Privacy) {
                     self.system.send(SysRequest::PrivacyQuery);

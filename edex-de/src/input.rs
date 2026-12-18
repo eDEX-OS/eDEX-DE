@@ -46,6 +46,11 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, surface: SurfaceId,
         app.mark_overlay_dirty();
         return;
     }
+    shell_key(app, platform, &key);
+}
+
+/// Keys for the shell itself: terminal and file panel (classic canvas or drop-down terminal).
+pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
     if !app.state.boot.done {
         app.state.boot.skip();
         app.mark_canvas_dirty();
@@ -128,7 +133,7 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, surface: SurfaceId,
         }
     }
     match app.state.focus {
-        PanelFocus::Filesystem => filesystem_key(app, &key),
+        PanelFocus::Filesystem => filesystem_key(app, key),
         PanelFocus::Terminal => {
             if app.terminal.active_exited()
                 && matches!(key.keysym, ks::KEY_Return | ks::KEY_KP_Enter)
@@ -629,8 +634,14 @@ fn canvas_click(
             let _ = launcher::runner::spawn_detached("edex-install", true);
         }
         HitTarget::Launcher => app.open_overlay(platform, OverlayKind::Launcher),
+        HitTarget::Clock if app.state.look.is_desktop() => {
+            app.state.calendar_offset = 0;
+            app.open_overlay(platform, OverlayKind::RightSidebar)
+        }
         HitTarget::Clock => app.open_overlay(platform, OverlayKind::Power),
         HitTarget::Status(item) => status_click(app, platform, item, btn),
+        HitTarget::Bar(item) => crate::desktop::bar_click(app, platform, item, btn),
+        HitTarget::Tray(_) | HitTarget::Sidebar(_) => {}
         HitTarget::None
         | HitTarget::OverlayItem(_)
         | HitTarget::OverlayClose
@@ -643,6 +654,9 @@ fn canvas_click(
 
 fn status_click(app: &mut App, platform: &mut Platform<AppEvent>, item: StatusItem, btn: u32) {
     match item {
+        StatusItem::Volume if app.state.look.is_desktop() && btn == button::LEFT => {
+            app.open_overlay(platform, OverlayKind::RightSidebar)
+        }
         StatusItem::Volume => {
             if btn == button::RIGHT || btn == button::MIDDLE {
                 crate::status::audio_request(app, system::SysRequest::AudioToggleMute);
@@ -651,6 +665,15 @@ fn status_click(app: &mut App, platform: &mut Platform<AppEvent>, item: StatusIt
                 crate::forms::settings::select_tab(app, crate::forms::settings::TAB_AUDIO);
             }
         }
+        StatusItem::Bluetooth => {
+            if btn == button::RIGHT {
+                crate::desktop::toggle(app, platform, "bluetooth");
+            } else {
+                app.open_overlay(platform, OverlayKind::Settings);
+                crate::forms::settings::select_tab(app, crate::forms::settings::TAB_BLUETOOTH);
+            }
+        }
+        StatusItem::Brightness => app.open_overlay(platform, OverlayKind::RightSidebar),
         StatusItem::Battery => {
             app.open_overlay(platform, OverlayKind::Settings);
             crate::forms::settings::select_tab(app, crate::forms::settings::TAB_POWER);
@@ -734,6 +757,23 @@ pub fn pointer_axis(
                         app,
                         system::SysRequest::AudioAdjustVolume(if lines > 0 { -5 } else { 5 }),
                     );
+                }
+                HitTarget::Status(StatusItem::Brightness) => {
+                    app.system
+                        .send(system::SysRequest::BrightnessAdjust(if lines > 0 {
+                            -5
+                        } else {
+                            5
+                        }));
+                }
+                HitTarget::Workspace(_) => {
+                    if let Some(h) = &app.hypr {
+                        let _ = h.dispatch(if lines > 0 {
+                            "hl.dsp.focus({ workspace = \"e+1\" })"
+                        } else {
+                            "hl.dsp.focus({ workspace = \"e-1\" })"
+                        });
+                    }
                 }
                 _ => return,
             }

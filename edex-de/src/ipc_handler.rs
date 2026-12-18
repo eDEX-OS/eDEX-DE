@@ -14,6 +14,20 @@ fn target_kind(t: &Target) -> OverlayKind {
         Target::Privacy => OverlayKind::Privacy,
         Target::Notifications => OverlayKind::Notifications,
         Target::Power => OverlayKind::Power,
+        Target::SidebarLeft => OverlayKind::LeftSidebar,
+        Target::SidebarRight => OverlayKind::RightSidebar,
+        Target::Terminal => OverlayKind::Terminal,
+        Target::Cheatsheet => OverlayKind::Cheatsheet,
+    }
+}
+
+/// In desktop mode the notification history lives in the right sidebar, and the classic
+/// panels' overlays map onto the sidebars/drop-down.
+fn desktop_kind(app: &App, kind: OverlayKind) -> OverlayKind {
+    if app.state.look.is_desktop() && kind == OverlayKind::Notifications {
+        OverlayKind::RightSidebar
+    } else {
+        kind
     }
 }
 
@@ -51,16 +65,51 @@ fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Request) -> Res
             serde_json::json!({"version": app.state.version, "uptime_secs": app.started.elapsed().as_secs()}),
         ),
         Request::Toggle { target } => {
-            app.toggle_overlay(platform, target_kind(&target));
+            let kind = desktop_kind(app, target_kind(&target));
+            app.toggle_overlay(platform, kind);
             Response::ok()
         }
         Request::Show { target } => {
-            app.open_overlay(platform, target_kind(&target));
+            let kind = desktop_kind(app, target_kind(&target));
+            app.open_overlay(platform, kind);
             Response::ok()
+        }
+        Request::Preset { name: None } => {
+            let list = app.desktop.store().list();
+            Response::with_data(serde_json::json!({
+                "active": app.config.appearance.preset,
+                "battery_saver": app.desktop.saving,
+                "presets": list.iter().map(|i| serde_json::json!({"id": i.id, "name": i.name, "builtin": i.builtin, "extends": i.extends})).collect::<Vec<_>>(),
+            }))
+        }
+        Request::Preset { name: Some(name) } => {
+            match crate::desktop::set_preset(app, platform, &name) {
+                Ok(()) => Response::ok(),
+                Err(e) => Response::err(e),
+            }
         }
         Request::Hide { target } => {
             if app.state.overlay == Some(target_kind(&target)) {
                 app.close_overlay(platform);
+            }
+            Response::ok()
+        }
+        Request::Focus { target } if app.state.look.is_desktop() => {
+            match target.as_str() {
+                "terminal" => app.toggle_overlay(platform, OverlayKind::Terminal),
+                "filesystem" | "files" => {
+                    if let Some(i) = app
+                        .state
+                        .look
+                        .left_sidebar
+                        .iter()
+                        .position(|w| w == "files")
+                    {
+                        app.state.left_tab = i;
+                    }
+                    app.toggle_overlay(platform, OverlayKind::LeftSidebar)
+                }
+                other => return Response::err(format!("unknown focus target {other}")),
             }
             Response::ok()
         }
@@ -174,6 +223,21 @@ fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Request) -> Res
         Request::Action { name } => match name.as_str() {
             "install" => {
                 let _ = launcher::runner::spawn_detached("edex-install", app.hypr.is_some());
+                Response::ok()
+            }
+            "clipboard" | "emoji" => {
+                app.open_overlay(platform, OverlayKind::Launcher);
+                app.state.launcher.query = if name == "emoji" { ":" } else { ";" }.into();
+                crate::overlays::refresh_launcher(app);
+                app.mark_overlay_dirty();
+                Response::ok()
+            }
+            "next-preset" => {
+                crate::desktop::next_preset(app, platform);
+                Response::ok()
+            }
+            "record" => {
+                crate::desktop::toggle_recording(app, platform);
                 Response::ok()
             }
             "lid-close" => {

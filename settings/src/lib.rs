@@ -4,6 +4,7 @@ pub mod config;
 pub mod hypr_export;
 pub mod io;
 pub mod paths;
+pub mod preset;
 
 pub use config::*;
 pub use io::{load, save, watch, ConfigWatcher};

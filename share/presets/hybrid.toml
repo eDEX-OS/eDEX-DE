@@ -1,0 +1,39 @@
+# eDEX-DE look preset: Hybrid (default) — the eDEX identity on a practical desktop.
+name = "Hybrid"
+description = "A slim eDEX bar and full-width apps; Aetheris, system and files on the left, toggles and notifications on the right."
+
+[palette]
+theme = "tron"
+
+[surfaces]
+panel_opacity = 0.88
+blur = true
+blur_passes = 2
+blur_size = 6
+radius = 6.0
+border_width = 1.0
+glow = 0.5
+scanlines = 0.06
+
+[layout]
+mode = "desktop"
+left_sidebar = ["aetheris", "sysmon", "files"]
+right_sidebar = ["quick-toggles", "notifications", "calendar", "media"]
+dropdown_terminal = true
+
+[layout.bar]
+position = "top"
+style = "edex"
+left = ["launcher", "workspaces", "window"]
+center = ["clock"]
+right = ["media", "tray", "sysmon", "network", "volume", "brightness", "battery", "aetheris"]
+
+[layout.dock]
+mode = "off"
+
+[hyprland]
+gaps_in = 4
+gaps_out = 8
+border_size = 2
+rounding = 6
+blur = true

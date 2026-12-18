@@ -7,7 +7,7 @@ use crate::{
     hit::{HitMap, HitTarget, ResizeHandle},
     layout::PanelLayout,
     overlays, panels,
-    scene::{Align, Scanlines, Scene},
+    scene::{Align, RectKind, Scanlines, Scene},
     state::{OverlayKind, ShellState},
     widgets::Ctx,
 };
@@ -23,6 +23,29 @@ pub fn render_canvas(state: &ShellState, width: f32, height: f32) -> (Rendered, 
     let mut scene = Scene::new(width, height, state.theme.background);
     let mut hits = HitMap::default();
     let pulse = state.pulse();
+    if layout.is_desktop() {
+        {
+            let mut ctx = Ctx {
+                scene: &mut scene,
+                hits: &mut hits,
+                theme: &state.theme,
+                metrics: &state.metrics,
+                pulse,
+            };
+            draw_wallpaper(&mut ctx, Rect::new(0.0, 0.0, width, height), &layout, state);
+            panels::bar::draw(&mut ctx, layout.status_bar, state);
+            if !state.boot.done {
+                draw_boot(&mut ctx, Rect::new(0.0, 0.0, width, height), state);
+            }
+        }
+        if state.scanlines && state.look.scanlines > 0.0 {
+            scene.scanlines = Some(Scanlines {
+                color: state.theme.border,
+                intensity: state.look.scanlines,
+            });
+        }
+        return (Rendered { scene, hits }, layout);
+    }
     {
         let mut ctx = Ctx {
             scene: &mut scene,
@@ -58,6 +81,52 @@ pub fn render_canvas(state: &ShellState, width: f32, height: f32) -> (Rendered, 
         });
     }
     (Rendered { scene, hits }, layout)
+}
+
+/// Desktop background: the theme colour with a faint eDEX hex lattice and the host name.
+fn draw_wallpaper(ctx: &mut Ctx, screen: Rect, layout: &PanelLayout, state: &ShellState) {
+    let t = ctx.theme;
+    let hs = (ctx.metrics.line * 3.2).round();
+    let dx = hs * 0.87;
+    let rows = (screen.h / (hs * 0.75)).ceil() as i32 + 1;
+    let cols = (screen.w / dx).ceil() as i32 + 1;
+    // Only a sparse diagonal band of hexes so the lattice stays a hint, not a pattern to read.
+    for r in 0..rows {
+        for c in 0..cols {
+            let band = ((c - r).rem_euclid(9)) == 0 || ((c + r * 2).rem_euclid(23)) == 0;
+            if !band {
+                continue;
+            }
+            let x = c as f32 * dx + if r % 2 == 1 { dx / 2.0 } else { 0.0 } - dx / 2.0;
+            let y = r as f32 * hs * 0.75 - hs / 2.0;
+            ctx.scene.shape(
+                RectKind::Hexagon,
+                Rect::new(x, y, hs, hs),
+                [0.0; 4],
+                with_alpha(t.border, 0.05),
+                1.0,
+            );
+        }
+    }
+    let line = ctx.line();
+    let area_bottom = if state.look.bar_bottom {
+        layout.status_bar.y
+    } else {
+        screen.bottom() - layout.keyboard.h
+    };
+    ctx.scene.text_aligned(
+        Rect::new(0.0, area_bottom - line * 2.2, screen.w - line, line),
+        ctx.small(),
+        with_alpha(t.text_dim, 0.6),
+        Align::Right,
+        format!(
+            "{}@{}  //  eDEX-DE {}  //  {}",
+            state.username,
+            state.hostname,
+            state.version,
+            state.look.preset_name.to_ascii_uppercase()
+        ),
+    );
 }
 
 fn draw_handles(ctx: &mut Ctx, layout: &PanelLayout, state: &ShellState) {
@@ -153,6 +222,13 @@ pub fn render_overlay(state: &ShellState, width: f32, height: f32) -> Option<Ren
             pulse: state.pulse(),
         };
         match kind {
+            OverlayKind::LeftSidebar => overlays::sidebar::draw_left(&mut ctx, screen, state),
+            OverlayKind::RightSidebar => overlays::sidebar::draw_right(&mut ctx, screen, state),
+            OverlayKind::Terminal => {
+                let layout = PanelLayout::compute(width, height, &state.metrics, &state.layout_cfg);
+                overlays::sidebar::draw_terminal(&mut ctx, screen, state, layout.terminal)
+            }
+            OverlayKind::Cheatsheet => overlays::sidebar::draw_cheatsheet(&mut ctx, screen, state),
             OverlayKind::Launcher => overlays::launcher::draw(&mut ctx, screen, state),
             OverlayKind::Power => overlays::power::draw(&mut ctx, screen, state),
             OverlayKind::Notifications => overlays::notifications::draw(&mut ctx, screen, state),

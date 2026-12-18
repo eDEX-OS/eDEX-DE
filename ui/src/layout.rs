@@ -36,6 +36,11 @@ pub struct LayoutConfig {
     /// Fraction of the width where the sysinfo panel starts.
     pub sysinfo_split: f32,
     pub keyboard_visible: bool,
+    /// Desktop mode: bar height (0 = classic layout) and edge.
+    pub desktop_bar: f32,
+    pub bar_bottom: bool,
+    /// Desktop mode: dock height reserved at the bottom (0 = none or autohide).
+    pub dock_reserve: f32,
 }
 
 impl Default for LayoutConfig {
@@ -44,9 +49,15 @@ impl Default for LayoutConfig {
             fs_split: 0.20,
             sysinfo_split: 0.78,
             keyboard_visible: false,
+            desktop_bar: 0.0,
+            bar_bottom: false,
+            dock_reserve: 0.0,
         }
     }
 }
+
+/// Height fraction of the screen the drop-down terminal takes in desktop mode.
+pub const DROPDOWN_FRACTION: f32 = 0.45;
 
 pub const KEYBOARD_ROWS: usize = 5;
 pub const KEY_GAP: f32 = 6.0;
@@ -90,6 +101,9 @@ pub struct PanelLayout {
 
 impl PanelLayout {
     pub fn compute(width: f32, height: f32, metrics: &Metrics, cfg: &LayoutConfig) -> Self {
+        if cfg.desktop_bar > 0.0 {
+            return Self::desktop(width, height, metrics, cfg);
+        }
         let status_h = (metrics.line * 1.4).round();
         let top_h = (metrics.line * 2.0).round();
         let key_h = (metrics.line * 1.8).round().max(28.0);
@@ -135,9 +149,68 @@ impl PanelLayout {
         }
     }
 
+    /// Desktop mode: the bar (`status_bar`), the dock area (`keyboard`) and the drop-down
+    /// terminal (`terminal`, under the bar); there are no side panels or tab strip.
+    fn desktop(width: f32, height: f32, metrics: &Metrics, cfg: &LayoutConfig) -> Self {
+        let bar_h = cfg.desktop_bar.round();
+        let dock_h = cfg.dock_reserve.round();
+        let (bar, dock) = if cfg.bar_bottom {
+            (
+                Rect::new(0.0, height - bar_h, width, bar_h),
+                Rect::new(0.0, height - bar_h - dock_h, width, dock_h),
+            )
+        } else {
+            (
+                Rect::new(0.0, 0.0, width, bar_h),
+                Rect::new(0.0, height - dock_h, width, dock_h),
+            )
+        };
+        let margin = (metrics.line * 0.6).round();
+        let term_y = if cfg.bar_bottom {
+            margin
+        } else {
+            bar_h + margin
+        };
+        let term_h = ((height - bar_h - dock_h) * DROPDOWN_FRACTION).round();
+        let terminal = Rect::new(
+            margin * 2.0,
+            term_y,
+            (width - margin * 4.0).max(0.0),
+            term_h,
+        );
+        let empty_x = |x: f32| Rect::new(x, bar.bottom(), 0.0, 0.0);
+        Self {
+            width,
+            height,
+            status_bar: bar,
+            top_bar: Rect::new(0.0, bar.y, 0.0, 0.0),
+            filesystem: empty_x(0.0),
+            terminal,
+            tab_strip: Rect::new(terminal.x, terminal.y, 0.0, 0.0),
+            sysinfo: empty_x(width),
+            keyboard: dock,
+            fs_handle: empty_x(0.0),
+            sysinfo_handle: empty_x(width),
+            key_h: 0.0,
+        }
+    }
+
+    pub fn is_desktop(&self) -> bool {
+        self.top_bar.h == 0.0 && self.tab_strip.h == 0.0 && self.status_bar.h > 0.0
+    }
+
     /// Exclusive zones (top, bottom, left, right) the reservers should claim. The top zone
     /// includes the tab strip so application windows never cover it.
     pub fn reserved_zones(&self) -> (u32, u32, u32, u32) {
+        if self.is_desktop() {
+            let bar = self.status_bar.h.round() as u32;
+            let dock = self.keyboard.h.round() as u32;
+            return if self.status_bar.y > 0.0 {
+                (0, bar + dock, 0, 0)
+            } else {
+                (bar, dock, 0, 0)
+            };
+        }
         (
             self.tab_strip.bottom().round() as u32,
             self.keyboard.h.round() as u32,
@@ -211,6 +284,28 @@ mod tests {
         let l = PanelLayout::compute(1920.0, 1080.0, &Metrics::default(), &cfg);
         assert_eq!(l.keyboard.h, 0.0);
         assert_eq!(l.terminal.bottom(), 1080.0);
+    }
+
+    #[test]
+    fn desktop_mode_reserves_only_the_bar_and_dock() {
+        let cfg = LayoutConfig {
+            desktop_bar: 30.0,
+            dock_reserve: 56.0,
+            ..Default::default()
+        };
+        let l = PanelLayout::compute(1920.0, 1200.0, &Metrics::default(), &cfg);
+        assert!(l.is_desktop());
+        assert_eq!(l.reserved_zones(), (30, 56, 0, 0));
+        assert_eq!(l.status_bar, Rect::new(0.0, 0.0, 1920.0, 30.0));
+        assert!(l.terminal.y >= 30.0 && l.terminal.w > 1800.0);
+        let bottom = LayoutConfig {
+            bar_bottom: true,
+            dock_reserve: 0.0,
+            ..cfg
+        };
+        let l = PanelLayout::compute(1920.0, 1200.0, &Metrics::default(), &bottom);
+        assert_eq!(l.reserved_zones(), (0, 30, 0, 0));
+        assert_eq!(l.status_bar.y, 1170.0);
     }
 
     #[test]

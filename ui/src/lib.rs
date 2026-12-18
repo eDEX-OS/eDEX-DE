@@ -7,6 +7,7 @@ pub mod geometry;
 pub mod hit;
 pub mod keyboard;
 pub mod layout;
+pub mod look;
 pub mod overlays;
 pub mod panels;
 pub mod scene;
