@@ -121,14 +121,14 @@ fn pairing_flow() {
             ("POST", "/api/device/pair") => respond_json(
                 s,
                 200,
-                json!({"token": TOKEN, "device": {"id": "d1", "name": "desk", "kind": "desktop",
+                json!({"token": TOKEN, "device": {"id": 12, "name": "desk", "kind": "desktop",
                        "scopes": ["chat", "status", "notify"], "expires_at": 1797400800.0},
                        "instance": {"name": "Aetheris", "url": "https://a.example"}}),
             ),
             ("GET", "/api/device/me") if authed(req) => respond_json(
                 s,
                 200,
-                json!({"device": {"id": "d1", "name": "desk", "kind": "desktop", "scopes": ["chat"],
+                json!({"device": {"id": 12, "name": "desk", "kind": "desktop", "scopes": ["chat"],
                        "caps": ["exec"], "expires_at": null}, "instance": {}, "settings": {}}),
             ),
             ("POST", "/api/device/rotate") if authed(req) => {
@@ -148,6 +148,8 @@ fn pairing_flow() {
     assert_eq!(req.header("authorization"), None);
 
     let p = c.pair(" AB12CD34 ", "my-host").unwrap();
+    // The server sends the device id as an integer (Ari's first pairing failed on this).
+    assert_eq!(p.device.id, "12");
     let req = rx.recv().unwrap();
     assert_eq!(
         req.json(),
@@ -494,7 +496,7 @@ fn device_channel_and_results() {
                 sse_head(s);
                 let _ = s.write_all(
                     br#"event: hello
-data: {"ts": 1.0, "thread": "device", "kind": "hello", "data": {"device": {"id": "d1", "name": "desk", "kind": "desktop", "caps": ["exec", "notify"], "scopes": ["chat", "status", "notify", "exec"], "actions": ["exec", "notify"], "since": 1.0}, "ping_s": 15}}
+data: {"ts": 1.0, "thread": "device", "kind": "hello", "data": {"device": {"id": 12, "name": "desk", "kind": "desktop", "caps": ["exec", "notify"], "scopes": ["chat", "status", "notify", "exec"], "actions": ["exec", "notify"], "since": 1.0}, "ping_s": 15}}
 
 : ping
 
