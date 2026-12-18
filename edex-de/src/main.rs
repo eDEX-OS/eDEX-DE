@@ -13,6 +13,7 @@ mod input;
 mod ipc_handler;
 mod overlays;
 mod panels;
+mod popover;
 mod preview;
 mod status;
 mod textedit;

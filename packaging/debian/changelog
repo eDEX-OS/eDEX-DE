@@ -1,3 +1,10 @@
+edex-de (4.3.0-1) unstable; urgency=medium
+
+  * Bar popovers for sound, network, Bluetooth, power, privacy items and
+    the calendar.
+
+ -- eDEX-OS <edex-de@github.com>  Fri, 18 Dec 2026 23:00:00 +0000
+
 edex-de (4.2.0-1) unstable; urgency=medium
 
   * Motion system: overlays, page/tab changes and toasts animate instead

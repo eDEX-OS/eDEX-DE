@@ -467,6 +467,20 @@ pub fn pointer_button(
     let target = hit(app, surface, x, y);
     match role {
         Some(SurfaceRole::Overlay) => {
+            // With a popover open, a click on another bar item goes straight to that item
+            // (switching popovers) instead of only closing this one.
+            if app.state.overlay == Some(OverlayKind::Popover)
+                && matches!(target, HitTarget::OverlayClose | HitTarget::None)
+            {
+                if let Some((bar, bar_target)) = bar_hit_under(app, surface, x, y) {
+                    let was = app.popover;
+                    app.close_overlay_now(platform);
+                    app.popover_just_closed = was.map(|p| (p, std::time::Instant::now()));
+                    canvas_click(app, platform, bar, bar_target, btn, x, y);
+                    app.mark_canvas_dirty();
+                    return;
+                }
+            }
             crate::overlays::click(app, platform, target, btn, x, y);
             app.mark_overlay_dirty();
         }
@@ -481,6 +495,31 @@ pub fn pointer_button(
         }
         _ => {}
     }
+}
+
+/// The bar item under (`x`, `y`) of the output that shows `overlay`, if any.
+fn bar_hit_under(app: &App, overlay: SurfaceId, x: f64, y: f64) -> Option<(SurfaceId, HitTarget)> {
+    let shell = app.outputs.iter().find(|o| o.overlay == Some(overlay))?;
+    let mut surfaces = Vec::new();
+    if let Some((strip, rect)) = shell.strip {
+        if rect.y <= 0.0 {
+            surfaces.push(strip);
+        }
+    }
+    surfaces.push(shell.canvas);
+    surfaces.into_iter().find_map(|s| {
+        let t = hit(app, s, x, y);
+        matches!(
+            t,
+            HitTarget::Status(_)
+                | HitTarget::Clock
+                | HitTarget::Bar(_)
+                | HitTarget::Tray(_)
+                | HitTarget::Workspace(_)
+                | HitTarget::Launcher
+        )
+        .then_some((s, t))
+    })
 }
 
 fn toast_click(app: &mut App, platform: &mut Platform<AppEvent>, target: HitTarget) {
@@ -678,12 +717,22 @@ fn canvas_click(
             let _ = launcher::runner::spawn_detached("edex-install", true);
         }
         HitTarget::Launcher => app.open_overlay(platform, OverlayKind::Launcher),
-        HitTarget::Clock if app.state.look.is_desktop() => {
-            app.state.calendar_offset = 0;
-            app.open_overlay(platform, OverlayKind::RightSidebar)
+        // Clock: the calendar drops down; right-click for the power menu.
+        HitTarget::Clock if btn == button::RIGHT => app.open_overlay(platform, OverlayKind::Power),
+        HitTarget::Clock => {
+            let anchor = popover_anchor(app, surface, target, x);
+            crate::popover::open(
+                app,
+                platform,
+                crate::popover::Pop::Calendar,
+                anchor.0,
+                anchor.1,
+            )
         }
-        HitTarget::Clock => app.open_overlay(platform, OverlayKind::Power),
-        HitTarget::Status(item) => status_click(app, platform, item, btn),
+        HitTarget::Status(item) => {
+            let anchor = popover_anchor(app, surface, target, x);
+            status_click(app, platform, item, btn, anchor)
+        }
         HitTarget::Bar(item) => crate::desktop::bar_click(app, platform, item, btn),
         HitTarget::Tray(i) => crate::desktop::tray_click(app, platform, i, btn, x as i32, y as i32),
         HitTarget::Panel(item) => crate::panels::click(app, platform, item, btn),
@@ -710,36 +759,62 @@ fn canvas_click(
     app.mark_canvas_dirty();
 }
 
-fn status_click(app: &mut App, platform: &mut Platform<AppEvent>, item: StatusItem, btn: u32) {
+/// Where a popover for the bar item `target` on `surface` goes: the item's horizontal centre
+/// and the popover top (negative: distance from the bottom, for a bar at the bottom).
+fn popover_anchor(app: &App, surface: SurfaceId, target: HitTarget, x: f64) -> (f32, f32) {
+    let rect = app.hits.get(&surface).and_then(|h| h.rect_of(target));
+    let ax = rect.map(|r| r.x + r.w / 2.0).unwrap_or(x as f32);
+    let top = app
+        .active_output_index()
+        .and_then(|i| {
+            let o = &app.outputs[i];
+            o.layout.as_ref().map(|l| {
+                if l.is_desktop() {
+                    if l.status_bar.y > 0.0 {
+                        -(o.size.1 as f32 - l.status_bar.y)
+                    } else {
+                        l.status_bar.bottom()
+                    }
+                } else {
+                    l.top_bar.bottom()
+                }
+            })
+        })
+        .unwrap_or(40.0);
+    (ax, top)
+}
+
+fn status_click(
+    app: &mut App,
+    platform: &mut Platform<AppEvent>,
+    item: StatusItem,
+    btn: u32,
+    anchor: (f32, f32),
+) {
+    use crate::forms::{privacy as pv, settings as st};
+    use crate::popover::Pop;
+    let pop = |app: &mut App, platform: &mut Platform<AppEvent>, p: Pop| {
+        crate::popover::open(app, platform, p, anchor.0, anchor.1)
+    };
     match item {
-        StatusItem::Volume if app.state.look.is_desktop() && btn == button::LEFT => {
-            app.open_overlay(platform, OverlayKind::RightSidebar)
-        }
         StatusItem::Volume => {
             if btn == button::RIGHT || btn == button::MIDDLE {
                 crate::status::audio_request(app, system::SysRequest::AudioToggleMute);
             } else {
-                app.open_overlay(platform, OverlayKind::Settings);
-                crate::forms::settings::select_tab(app, crate::forms::settings::TAB_AUDIO);
+                pop(app, platform, Pop::Settings(st::TAB_AUDIO));
             }
         }
         StatusItem::Bluetooth => {
             if btn == button::RIGHT {
                 crate::desktop::toggle(app, platform, "bluetooth");
             } else {
-                app.open_overlay(platform, OverlayKind::Settings);
-                crate::forms::settings::select_tab(app, crate::forms::settings::TAB_BLUETOOTH);
+                pop(app, platform, Pop::Settings(st::TAB_BLUETOOTH));
             }
         }
-        StatusItem::Brightness => app.open_overlay(platform, OverlayKind::RightSidebar),
-        StatusItem::Battery => {
-            app.open_overlay(platform, OverlayKind::Settings);
-            crate::forms::settings::select_tab(app, crate::forms::settings::TAB_POWER);
+        StatusItem::Brightness | StatusItem::Battery => {
+            pop(app, platform, Pop::Settings(st::TAB_POWER))
         }
-        StatusItem::Network => {
-            app.open_overlay(platform, OverlayKind::Settings);
-            crate::forms::settings::select_tab(app, crate::forms::settings::TAB_NETWORK);
-        }
+        StatusItem::Network => pop(app, platform, Pop::Settings(st::TAB_NETWORK)),
         StatusItem::Notifications => {
             if btn == button::RIGHT {
                 app.store.dnd = !app.store.dnd;
@@ -750,24 +825,12 @@ fn status_click(app: &mut App, platform: &mut Platform<AppEvent>, item: StatusIt
                 app.open_overlay(platform, OverlayKind::Notifications);
             }
         }
-        StatusItem::Tor
-        | StatusItem::Tailscale
-        | StatusItem::Vpn
-        | StatusItem::WireGuard
-        | StatusItem::Fingerprint
-        | StatusItem::Microphone
-        | StatusItem::Camera => {
-            app.open_overlay(platform, OverlayKind::Privacy);
-            let tab = match item {
-                StatusItem::Tailscale => crate::forms::privacy::TAB_TAILSCALE,
-                StatusItem::Vpn | StatusItem::WireGuard => crate::forms::privacy::TAB_VPN,
-                StatusItem::Fingerprint | StatusItem::Microphone | StatusItem::Camera => {
-                    crate::forms::privacy::TAB_DEVICES
-                }
-                _ => crate::forms::privacy::TAB_TOR,
-            };
-            crate::forms::privacy::select_tab(app, tab);
+        StatusItem::Tailscale => pop(app, platform, Pop::Privacy(pv::TAB_TAILSCALE)),
+        StatusItem::Vpn | StatusItem::WireGuard => pop(app, platform, Pop::Privacy(pv::TAB_VPN)),
+        StatusItem::Fingerprint | StatusItem::Microphone | StatusItem::Camera => {
+            pop(app, platform, Pop::Privacy(pv::TAB_DEVICES))
         }
+        StatusItem::Tor => pop(app, platform, Pop::Privacy(pv::TAB_TOR)),
     }
 }
 

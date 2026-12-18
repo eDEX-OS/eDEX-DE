@@ -324,6 +324,8 @@ pub struct PanelMenu {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
+    /// A drop-down from the bar (see `ShellState::popover`).
+    Popover,
     /// Desktop mode: left sidebar (Aetheris, system, files).
     LeftSidebar,
     /// Desktop mode: right sidebar (toggles, notifications, calendar, media).
@@ -442,6 +444,27 @@ pub struct PowerMenuState {
     pub confirm: Option<PowerAction>,
 }
 
+/// What a bar popover shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopoverSource {
+    /// The current Settings page (`settings.active`).
+    Settings,
+    /// The current Privacy page.
+    Privacy,
+    Calendar,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PopoverView {
+    pub source: PopoverSource,
+    pub title: String,
+    /// Horizontal centre of the item it drops from, and the y where it starts (logical px).
+    pub anchor_x: f32,
+    pub top: f32,
+    /// Label of the link to the full page, if any.
+    pub more: Option<String>,
+}
+
 /// Transitions in flight. Everything here is cleared once its animation is done.
 #[derive(Clone, Debug, Default)]
 pub struct MotionState {
@@ -545,6 +568,8 @@ pub struct TabbedForms {
 pub struct ShellState {
     /// Running transitions (see `crate::motion`); only advanced when `animations` is on.
     pub motion: MotionState,
+    /// The open bar popover (with `overlay == Some(Popover)`).
+    pub popover: Option<PopoverView>,
     pub theme: Theme,
     pub metrics: Metrics,
     pub layout_cfg: LayoutConfig,
@@ -646,6 +671,7 @@ impl ShellState {
             boot: BootAnimation::default(),
             now: Instant::now(),
             motion: MotionState::default(),
+            popover: None,
             overlay: None,
             launcher: LauncherState::default(),
             power: PowerMenuState {

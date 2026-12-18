@@ -64,7 +64,10 @@ pub fn prepare(app: &mut App, kind: OverlayKind) {
         OverlayKind::Overview => crate::desktop::prepare_overview(app),
         OverlayKind::Approval => {}
         OverlayKind::Gallery => crate::desktop::prepare_gallery(app),
-        OverlayKind::LeftSidebar | OverlayKind::Cheatsheet | OverlayKind::TrayMenu => {}
+        OverlayKind::LeftSidebar
+        | OverlayKind::Cheatsheet
+        | OverlayKind::TrayMenu
+        | OverlayKind::Popover => {}
     }
 }
 
@@ -284,6 +287,15 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
                 app.state.privacy.form_state.editing = None;
                 crate::forms::privacy::rebuild(app);
             }
+            OverlayKind::Popover
+                if crate::popover::which(app)
+                    .is_some_and(|w| crate::forms::forms(app, w).form_state.editing.is_some()) =>
+            {
+                app.state.settings.form_state.editing = None;
+                app.state.privacy.form_state.editing = None;
+                crate::forms::settings::rebuild(app);
+                crate::forms::privacy::rebuild(app);
+            }
             OverlayKind::Power if app.state.power.confirm.is_some() => {
                 app.state.power.confirm = None
             }
@@ -405,6 +417,7 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
             crate::forms::key(app, platform, crate::forms::Which::Settings, key)
         }
         OverlayKind::Privacy => crate::forms::key(app, platform, crate::forms::Which::Privacy, key),
+        OverlayKind::Popover => crate::popover::key(app, platform, key),
     }
 }
 
@@ -486,6 +499,7 @@ pub fn click(
         OverlayKind::Privacy => {
             crate::forms::click(app, platform, crate::forms::Which::Privacy, target, x, y)
         }
+        OverlayKind::Popover => crate::popover::click(app, platform, target, x, y),
         OverlayKind::LeftSidebar | OverlayKind::RightSidebar | OverlayKind::Terminal => {
             match target {
                 HitTarget::Bar(item) => {
@@ -590,6 +604,14 @@ pub fn scroll(app: &mut App, lines: i32) {
             let fs = &mut app.state.privacy.form_state;
             fs.scroll = (fs.scroll + lines as f32 * app.state.metrics.line * 3.0).max(0.0);
         }
+        Some(OverlayKind::Popover) => match crate::popover::which(app) {
+            Some(w) => {
+                let line = app.state.metrics.line;
+                let fs = &mut crate::forms::forms_mut(app, w).form_state;
+                fs.scroll = (fs.scroll + lines as f32 * line * 3.0).max(0.0);
+            }
+            None => app.state.calendar_offset += lines.signum(),
+        },
         Some(OverlayKind::Terminal) => {
             app.terminal.scroll(-lines * 3);
         }
@@ -633,6 +655,11 @@ pub fn paste(app: &mut App, text: &str) {
         }
         Some(OverlayKind::Privacy) => {
             crate::forms::insert_text(app, crate::forms::Which::Privacy, &text)
+        }
+        Some(OverlayKind::Popover) => {
+            if let Some(w) = crate::popover::which(app) {
+                crate::forms::insert_text(app, w, &text)
+            }
         }
         _ => {}
     }
