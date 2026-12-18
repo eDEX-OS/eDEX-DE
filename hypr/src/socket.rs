@@ -86,6 +86,12 @@ struct RawClient {
     title: String,
     #[serde(default)]
     fullscreen: i32,
+    #[serde(default)]
+    at: [i32; 2],
+    #[serde(default)]
+    size: [i32; 2],
+    #[serde(default)]
+    monitor: i32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -193,6 +199,9 @@ impl HyprSocket {
                 workspace: c.workspace.name,
                 floating: c.floating,
                 fullscreen: c.fullscreen,
+                at: c.at,
+                size: c.size,
+                monitor: c.monitor,
             })
             .collect())
     }

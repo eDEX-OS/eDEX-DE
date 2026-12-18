@@ -61,6 +61,7 @@ pub fn prepare(app: &mut App, kind: OverlayKind) {
                 let _ = app.terminal.new_tab();
             }
         }
+        OverlayKind::Overview => crate::desktop::prepare_overview(app),
         OverlayKind::LeftSidebar | OverlayKind::Cheatsheet | OverlayKind::TrayMenu => {}
     }
 }
@@ -248,6 +249,21 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
         app.close_overlay(platform);
         return;
     }
+    // Typing in the overview searches with the launcher.
+    if kind == OverlayKind::Overview && key.keysym != ks::KEY_Escape {
+        if let Some(t) = key
+            .text
+            .as_deref()
+            .filter(|t| !t.chars().any(|c| c.is_control()))
+        {
+            let t = t.to_string();
+            app.close_overlay(platform);
+            app.open_overlay(platform, OverlayKind::Launcher);
+            app.state.launcher.query = t;
+            refresh_launcher(app);
+        }
+        return;
+    }
     if key.keysym == ks::KEY_Escape {
         match kind {
             OverlayKind::Settings if app.state.settings.form_state.editing.is_some() => {
@@ -277,7 +293,8 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
         OverlayKind::RightSidebar
         | OverlayKind::Terminal
         | OverlayKind::Cheatsheet
-        | OverlayKind::TrayMenu => {}
+        | OverlayKind::TrayMenu
+        | OverlayKind::Overview => {}
         OverlayKind::Launcher => {
             let l = &mut app.state.launcher;
             match key.keysym {
@@ -507,6 +524,11 @@ pub fn click(
             if let HitTarget::OverlayItem(i) = target {
                 crate::desktop::tray_menu_click(app, platform, i);
                 app.mark_overlay_dirty();
+            }
+        }
+        OverlayKind::Overview => {
+            if let HitTarget::OverlayItem(i) = target {
+                crate::desktop::overview_click(app, platform, i);
             }
         }
     }

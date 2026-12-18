@@ -997,6 +997,114 @@ pub fn dock_click(app: &mut App, platform: &mut Platform<AppEvent>, index: usize
     let _ = platform;
 }
 
+// ─── Overview ────────────────────────────────────────────────────────────────
+
+/// Fill the overview from a fresh client list.
+pub fn prepare_overview(app: &mut App) {
+    if let Some(sock) = &app.hypr {
+        app.hypr_state.resync(sock);
+    }
+    if app.apps.is_empty() {
+        app.apps = launcher::scan_applications();
+    }
+    let hs = &app.hypr_state;
+    let mon = hs
+        .monitors
+        .iter()
+        .find(|m| m.focused)
+        .or(hs.monitors.first());
+    let (mx, my, mw, mh) = mon
+        .map(|m| {
+            let s = if m.scale > 0.0 { m.scale } else { 1.0 };
+            let (w, h) = if m.transform % 2 == 1 {
+                (m.height, m.width)
+            } else {
+                (m.width, m.height)
+            };
+            (m.x as f32, m.y as f32, w as f32 / s, h as f32 / s)
+        })
+        .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
+    let active_ws = mon.map(|m| m.active_workspace).unwrap_or(1);
+    let highest = hs
+        .clients
+        .iter()
+        .map(|c| c.workspace_id)
+        .filter(|id| *id > 0)
+        .max()
+        .unwrap_or(1)
+        .max(active_ws);
+    let count = highest.clamp(5, 10);
+    let mut requests = Vec::new();
+    let workspaces = (1..=count)
+        .map(|id| ui::state::OverviewWorkspace {
+            id,
+            active: id == active_ws,
+            windows: hs
+                .clients
+                .iter()
+                .filter(|c| c.workspace_id == id)
+                .map(|c| {
+                    let icon = find_entry(&app.apps, &c.class)
+                        .and_then(|e| e.icon.clone())
+                        .unwrap_or_else(|| c.class.to_ascii_lowercase());
+                    requests.push(icon.clone());
+                    ui::state::OverviewWindow {
+                        address: c.address.clone(),
+                        class: c.class.clone(),
+                        title: c.title.clone(),
+                        rect: [
+                            ((c.at[0] as f32 - mx) / mw).clamp(0.0, 1.0),
+                            ((c.at[1] as f32 - my) / mh).clamp(0.0, 1.0),
+                            (c.size[0] as f32 / mw).clamp(0.02, 1.0),
+                            (c.size[1] as f32 / mh).clamp(0.02, 1.0),
+                        ],
+                        focused: hs.active_address.as_deref() == Some(c.address.as_str()),
+                        icon: Some(format!("icon:{icon}")),
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+    let px = 96;
+    for name in requests {
+        app.icons.request(
+            &format!("icon:{name}"),
+            crate::icons::IconSource::Named {
+                name: name.clone(),
+                extra_dirs: Vec::new(),
+            },
+            px,
+        );
+    }
+    app.state.overview = ui::state::OverviewView {
+        workspaces,
+        aspect: mw / mh.max(1.0),
+    };
+}
+
+pub fn overview_click(app: &mut App, platform: &mut Platform<AppEvent>, id: u32) {
+    use ui::overlays::sidebar::OVERVIEW_WS;
+    if id & OVERVIEW_WS != 0 {
+        let ws = (id & !OVERVIEW_WS) as i32;
+        if let Some(h) = &app.hypr {
+            let _ = h.focus_workspace(ws);
+        }
+    } else {
+        let addr = app
+            .state
+            .overview
+            .workspaces
+            .iter()
+            .flat_map(|w| w.windows.iter())
+            .nth(id as usize)
+            .map(|w| w.address.clone());
+        if let (Some(addr), Some(h)) = (addr, &app.hypr) {
+            let _ = h.focus_window(&addr);
+        }
+    }
+    app.close_overlay(platform);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

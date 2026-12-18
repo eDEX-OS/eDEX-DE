@@ -18,6 +18,7 @@ fn target_kind(t: &Target) -> OverlayKind {
         Target::SidebarRight => OverlayKind::RightSidebar,
         Target::Terminal => OverlayKind::Terminal,
         Target::Cheatsheet => OverlayKind::Cheatsheet,
+        Target::Overview => OverlayKind::Overview,
     }
 }
 

@@ -49,7 +49,8 @@ hl.bind(mod .. " + C", hl.dsp.window.center())
 hl.bind(mod .. " + T", hl.dsp.window.pseudo())
 hl.bind(mod .. " + J", hl.dsp.layout("togglesplit"))
 hl.bind(mod .. " + G", hl.dsp.group.toggle())
-hl.bind(mod .. " + Tab", hl.dsp.window.cycle_next())
+hl.bind(mod .. " + Tab", ipc("toggle overview"))
+hl.bind(mod .. " + ALT + Tab", hl.dsp.window.cycle_next())
 hl.bind(mod .. " + SHIFT + Tab", hl.dsp.window.cycle_next({ prev = true }))
 
 for key, dir in pairs({ H = "left", L = "right", K = "up", J = "down" }) do

@@ -445,7 +445,7 @@ pub const CHEATSHEET: [(&str, &str); 30] = [
     ("SUPER+A", "Left sidebar: Aetheris, system, files"),
     ("SUPER+N", "Right sidebar: toggles, notifications, calendar"),
     ("SUPER+`", "Drop-down terminal"),
-    ("SUPER+Tab", "Cycle windows"),
+    ("SUPER+Tab", "Overview (ALT+Tab: cycle windows)"),
     ("SUPER+/", "This cheatsheet"),
     ("SUPER+,", "Settings"),
     ("SUPER+P", "Privacy panel"),
@@ -577,6 +577,113 @@ pub fn draw_tray_menu(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
 
 fn panel_frame(ctx: &mut Ctx, state: &ShellState, rect: Rect, title: &str) -> Rect {
     panel(ctx, state, rect, title)
+}
+
+/// Overview hit ids: windows are their flat index, workspaces `OVERVIEW_WS | id`.
+pub const OVERVIEW_WS: u32 = 0x4000_0000;
+
+/// Workspace overview: a grid of workspace tiles with their windows drawn to scale.
+pub fn draw_overview(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    ctx.backdrop(screen);
+    ctx.hits.push(screen, HitTarget::OverlayClose);
+    let ov = &state.overview;
+    let n = ov.workspaces.len().max(1);
+    let cols = n.min(5);
+    let rows = n.div_ceil(cols);
+    let aspect = if ov.aspect > 0.1 {
+        ov.aspect
+    } else {
+        16.0 / 10.0
+    };
+    let margin = line * 2.0;
+    let gap = line;
+    let avail_w = screen.w - 2.0 * margin;
+    let avail_h = screen.h - 2.0 * margin - line * 2.0;
+    let mut tw = (avail_w - gap * (cols as f32 - 1.0)) / cols as f32;
+    let mut th = tw / aspect;
+    let max_th = (avail_h - gap * (rows as f32 - 1.0)) / rows as f32;
+    if th > max_th {
+        th = max_th;
+        tw = th * aspect;
+    }
+    let grid_w = tw * cols as f32 + gap * (cols as f32 - 1.0);
+    let x0 = screen.x + (screen.w - grid_w) / 2.0;
+    let y0 = screen.y + margin + line * 2.0;
+    ctx.scene.text_bold(
+        Rect::new(screen.x, screen.y + margin, screen.w, line),
+        ctx.small(),
+        t.border,
+        Align::Center,
+        "OVERVIEW  //  click a window to focus, a workspace to switch; type to search",
+    );
+    let mut flat = 0u32;
+    for (i, ws) in ov.workspaces.iter().enumerate() {
+        let (c, r) = ((i % cols) as f32, (i / cols) as f32);
+        let tile = Rect::new(x0 + c * (tw + gap), y0 + r * (th + gap + line), tw, th).round();
+        let radius = state.look.radius.min(12.0);
+        ctx.scene
+            .fill_rounded(tile, with_alpha(t.panel_bg, 0.92), radius);
+        ctx.scene.panel(
+            tile,
+            [0.0; 4],
+            with_alpha(t.border, if ws.active { 0.95 } else { 0.35 }),
+            if ws.active { 2.0 } else { 1.0 },
+            if ws.active { state.look.glow } else { 0.0 },
+        );
+        ctx.hits
+            .push(tile, HitTarget::OverlayItem(OVERVIEW_WS | ws.id as u32));
+        ctx.scene.text_aligned(
+            Rect::new(tile.x, tile.bottom() + 2.0, tile.w, line),
+            ctx.small(),
+            if ws.active {
+                t.border
+            } else {
+                t.text_secondary
+            },
+            Align::Center,
+            format!("{} {}", crate::panels::bar::glyph::HEX, ws.id),
+        );
+        for w in &ws.windows {
+            let wr = Rect::new(
+                tile.x + w.rect[0] * tile.w,
+                tile.y + w.rect[1] * tile.h,
+                (w.rect[2] * tile.w).max(8.0),
+                (w.rect[3] * tile.h).max(8.0),
+            )
+            .inset(1.5);
+            ctx.scene.fill_rounded(
+                wr,
+                with_alpha(t.border, if w.focused { 0.22 } else { 0.1 }),
+                radius * 0.5,
+            );
+            ctx.scene.stroke(
+                wr,
+                with_alpha(t.border, if w.focused { 0.9 } else { 0.5 }),
+                1.0,
+            );
+            let icon = w.icon.as_ref().and_then(|k| state.icons.get(k));
+            let d = (wr.w.min(wr.h) * 0.4).min(48.0);
+            if let (Some(img), true) = (icon, d >= 12.0) {
+                ctx.scene
+                    .image(wr.centered(d, d), img, crate::scene::ImageOptions::icon());
+            }
+            if wr.h > line * 1.2 {
+                ctx.label_small(
+                    Rect::new(wr.x + 4.0, wr.y + 2.0, wr.w - 8.0, line),
+                    &if wr.w > 160.0 {
+                        w.title.clone()
+                    } else {
+                        w.class.clone()
+                    },
+                    t.text_primary,
+                );
+            }
+            ctx.hits.push(wr, HitTarget::OverlayItem(flat));
+            flat += 1;
+        }
+    }
 }
 
 #[cfg(test)]

@@ -121,6 +121,33 @@ pub struct TrayView {
     pub icon: Option<String>,
 }
 
+/// Workspace overview (SUPER+Tab).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverviewView {
+    pub workspaces: Vec<OverviewWorkspace>,
+    /// Width / height of the primary monitor.
+    pub aspect: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverviewWorkspace {
+    pub id: i32,
+    pub active: bool,
+    pub windows: Vec<OverviewWindow>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverviewWindow {
+    pub address: String,
+    pub class: String,
+    pub title: String,
+    /// Position and size as fractions of the monitor (0..1).
+    pub rect: [f32; 4],
+    pub focused: bool,
+    /// Key into `ShellState::icons`.
+    pub icon: Option<String>,
+}
+
 /// One dock entry: a pinned app and/or its running windows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DockItemView {
@@ -211,6 +238,8 @@ pub enum OverlayKind {
     Cheatsheet,
     /// A tray item's menu.
     TrayMenu,
+    /// Workspaces and their windows.
+    Overview,
     Launcher,
     Settings,
     Privacy,
@@ -423,6 +452,7 @@ pub struct ShellState {
     pub icons: std::collections::HashMap<String, std::sync::Arc<crate::scene::ImageData>>,
     pub tray_menu: Option<TrayMenuView>,
     pub dock_items: Vec<DockItemView>,
+    pub overview: OverviewView,
     /// The autohide dock is showing.
     pub dock_shown: bool,
     /// Desktop wallpaper (desktop mode).
@@ -483,6 +513,7 @@ impl ShellState {
             wallpaper: None,
             tray_menu: None,
             dock_items: Vec::new(),
+            overview: OverviewView::default(),
             dock_shown: false,
         }
     }

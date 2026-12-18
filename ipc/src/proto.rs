@@ -19,6 +19,7 @@ pub enum Target {
     /// Desktop mode: drop-down terminal.
     Terminal,
     Cheatsheet,
+    Overview,
 }
 
 impl std::str::FromStr for Target {
@@ -34,6 +35,7 @@ impl std::str::FromStr for Target {
             "sidebar-right" | "right" => Ok(Target::SidebarRight),
             "terminal" => Ok(Target::Terminal),
             "cheatsheet" | "keys" => Ok(Target::Cheatsheet),
+            "overview" => Ok(Target::Overview),
             other => Err(format!(
                 "unknown target `{other}` (launcher|settings|privacy|notifications|power|sidebar-left|sidebar-right|terminal|cheatsheet)"
             )),
