@@ -38,7 +38,7 @@ depends=(
     'playerctl'
     'libnotify'
 )
-makedepends=('rust' 'cargo' 'git' 'librsvg' 'pkgconf' 'vulkan-headers')
+makedepends=('rust' 'cargo' 'git' 'librsvg' 'pkgconf' 'vulkan-headers' 'cmake' 'clang')
 optdepends=(
     'tailscale: Tailscale controls in the privacy panel'
     'tor: Tor modes in the privacy panel'
@@ -59,6 +59,8 @@ optdepends=(
     'jq: window screenshots shared with Aetheris'
     'inter-font: the Modern preset UI font'
 )
+# aws-lc-sys (rustls crypto) builds C code; makepkg's LTO flags break linking it.
+options=('!lto')
 install=edex-de.install
 backup=('etc/edex-greeter/greeter.toml')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/eDEX-OS/eDEX-DE/archive/refs/tags/v${pkgver}.tar.gz")
