@@ -949,24 +949,30 @@ impl App {
     /// Show the terminal in the centre: windows tiled over it are minimized into tabs (click a
     /// tab to bring one back), then the shell takes keyboard focus.
     pub fn bring_terminal_forward(&mut self, platform: &mut Platform<AppEvent>) {
-        if self.state.apps_cover_terminal {
-            let covering: Vec<String> = self
-                .state
-                .windows
-                .iter()
-                .filter(|w| !w.minimized && !w.floating)
-                .map(|w| w.address.clone())
-                .collect();
-            for address in covering {
-                crate::input::window_action(self, &address, crate::input::WindowAction::Minimize);
-            }
+        // Minimize every tiled window on the primary output's visible workspace, read live from
+        // Hyprland (the cached view can lag behind, which left Brave covering the terminal).
+        if let Some(sock) = &self.hypr {
+            self.hypr_state.resync(sock);
+        }
+        let primary = self.primary().map(|o| o.name.clone()).unwrap_or_default();
+        let ws = self.hypr_state.active_workspace_of(Some(&primary));
+        let covering: Vec<String> = self
+            .hypr_state
+            .clients
+            .iter()
+            .filter(|c| Some(c.workspace_id) == ws && !c.floating && !c.minimized())
+            .map(|c| c.address.clone())
+            .collect();
+        for address in covering {
+            crate::input::window_action(self, &address, crate::input::WindowAction::Minimize);
         }
         if let Some(canvas) = self.primary().map(|s| s.canvas) {
-            if self.focus_surface != Some(canvas) {
-                platform.grab_keyboard(canvas);
-                self.focus_grab = Some(canvas);
-            }
+            platform.grab_keyboard(canvas);
+            self.focus_grab = Some(canvas);
         }
+        self.state.shell_focused = true;
+        self.update_hypr_view();
+        self.mark_canvas_dirty();
     }
 
     /// ranger in a new terminal tab (the eDEX file manager), in `path` or the file panel's
@@ -999,11 +1005,20 @@ impl App {
         if !launcher::desktop::executable_exists("ranger") {
             return Err("ranger is not installed".into());
         }
-        self.terminal
+        let idx = self
+            .terminal
             .new_command_tab("ranger", args, Some(dir))
             .map_err(|e| format!("{e:#}"))?;
+        self.terminal.set_label(idx, "Files");
         self.state.focus = ui::state::PanelFocus::Terminal;
         self.bring_terminal_forward(platform);
+        crate::ipc_handler::show_osd(
+            self,
+            platform,
+            "FILES (ranger)  //  arrows move, Enter opens, q closes the tab",
+            -1.0,
+            false,
+        );
         self.mark_canvas_dirty();
         Ok(())
     }
@@ -1251,6 +1266,23 @@ impl App {
             }
             if let hypr::HyprEvent::Bell(_) = ev {
                 self.state.terminal.frame.bell = true;
+            }
+            // An app's own minimize button (xdg set_minimized): Hyprland only reports it, and
+            // the app stops drawing as if hidden while it still covers its tile (the glitch Ari
+            // saw with Brave). Park it like the eDEX minimize button does; restore on request.
+            if let hypr::HyprEvent::Minimized { address, minimized } = ev {
+                if let Some(h) = &self.hypr {
+                    let res = if *minimized {
+                        h.minimize_window(address)
+                    } else {
+                        let ws = self.hypr_state.active_workspace_of(None).unwrap_or(1);
+                        h.restore_window(address, ws)
+                    };
+                    if let Err(e) = res {
+                        warn!("minimize request for {address}: {e:#}");
+                    }
+                    resync = true;
+                }
             }
         }
         if resync {

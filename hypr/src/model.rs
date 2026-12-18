@@ -256,6 +256,7 @@ impl HyprState {
             HyprEvent::OpenLayer(_)
             | HyprEvent::CloseLayer(_)
             | HyprEvent::Bell(_)
+            | HyprEvent::Minimized { .. }
             | HyprEvent::Other { .. } => false,
         }
     }

@@ -21,7 +21,7 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
     );
     ctx.hits.push(rect, HitTarget::FilesystemArea);
     let line = ctx.line();
-    // "RANGER" in the frame header opens ranger in a terminal tab here.
+    // "FILES" in the frame header opens the Files tab (ranger) in a terminal tab here.
     let head_h = (inner.y - rect.y - 2.0).max(line * 0.8);
     let ranger = Rect::new(rect.right() - 74.0, rect.y + 1.0, 70.0, head_h);
     ctx.scene.fill(ranger, with_alpha(t.border, 0.14));
@@ -30,7 +30,7 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
         ctx.small(),
         t.border,
         crate::scene::Align::Center,
-        "RANGER ▸",
+        "FILES ▸",
     );
     ctx.hits.push(ranger, HitTarget::FsRanger);
     let fs = &state.filesystem;
