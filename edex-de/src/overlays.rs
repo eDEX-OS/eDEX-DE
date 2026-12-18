@@ -63,6 +63,7 @@ pub fn prepare(app: &mut App, kind: OverlayKind) {
         }
         OverlayKind::Overview => crate::desktop::prepare_overview(app),
         OverlayKind::Approval => {}
+        OverlayKind::Gallery => crate::desktop::prepare_gallery(app),
         OverlayKind::LeftSidebar | OverlayKind::Cheatsheet | OverlayKind::TrayMenu => {}
     }
 }
@@ -245,7 +246,7 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
     }
     if kind == OverlayKind::LeftSidebar
         && key.keysym != ks::KEY_Escape
-        && crate::aetheris_ui::chat_key(app, key)
+        && crate::aetheris_ui::chat_key(app, platform, key)
     {
         return;
     }
@@ -304,7 +305,8 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
         | OverlayKind::Cheatsheet
         | OverlayKind::TrayMenu
         | OverlayKind::Overview
-        | OverlayKind::Approval => {}
+        | OverlayKind::Approval
+        | OverlayKind::Gallery => {}
         OverlayKind::Launcher => {
             let l = &mut app.state.launcher;
             match key.keysym {
@@ -320,24 +322,27 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
                     launch_selected(app, platform, force);
                     return;
                 }
-                ks::KEY_BackSpace => {
-                    if key.modifiers.ctrl {
-                        l.query.clear();
-                    } else {
-                        l.query.pop();
-                    }
-                    l.selected = 0;
-                }
                 ks::KEY_Tab => l.move_down(),
                 _ => {
-                    if let Some(t) = key.text.as_deref() {
-                        if !key.modifiers.ctrl
-                            && !key.modifiers.alt
-                            && !t.chars().any(|c| c.is_control())
-                        {
-                            l.query.push_str(t);
-                            l.selected = 0;
+                    let mut cur = crate::textedit::Cursor {
+                        caret: l.caret,
+                        anchor: l.anchor,
+                    };
+                    let outcome = crate::textedit::key(&mut l.query, &mut cur, key);
+                    l.caret = cur.caret;
+                    l.anchor = cur.anchor;
+                    match outcome {
+                        crate::textedit::Outcome::Changed | crate::textedit::Outcome::Cut(_) => {
+                            l.selected = 0
                         }
+                        _ => {}
+                    }
+                    match outcome {
+                        crate::textedit::Outcome::Copy(t) | crate::textedit::Outcome::Cut(t) => {
+                            platform.copy_to_clipboard(t)
+                        }
+                        crate::textedit::Outcome::Paste => platform.request_paste(),
+                        _ => {}
                     }
                 }
             }
@@ -541,6 +546,11 @@ pub fn click(
                 crate::desktop::overview_click(app, platform, i);
             }
         }
+        OverlayKind::Gallery => {
+            if let HitTarget::OverlayItem(i) = target {
+                crate::desktop::gallery_click(app, platform, i);
+            }
+        }
         OverlayKind::Approval => {
             if let HitTarget::Approve(c) = target {
                 crate::aetheris_ui::decide(app, platform, c);
@@ -591,8 +601,26 @@ pub fn paste(app: &mut App, text: &str) {
     let text: String = text.chars().filter(|c| !c.is_control()).collect();
     match app.state.overlay {
         Some(OverlayKind::Launcher) => {
-            app.state.launcher.query.push_str(&text);
+            let l = &mut app.state.launcher;
+            let mut cur = crate::textedit::Cursor {
+                caret: l.caret,
+                anchor: l.anchor,
+            };
+            crate::textedit::insert(&mut l.query, &mut cur, &text);
+            l.caret = cur.caret;
+            l.anchor = cur.anchor;
             refresh_launcher(app);
+        }
+        Some(OverlayKind::LeftSidebar) => {
+            let ae = &mut app.state.ae;
+            let mut cur = crate::textedit::Cursor {
+                caret: ae.caret,
+                anchor: ae.anchor,
+            };
+            crate::textedit::insert(&mut ae.input, &mut cur, &text);
+            ae.caret = cur.caret;
+            ae.anchor = cur.anchor;
+            ae.editing = true;
         }
         Some(OverlayKind::Settings) => {
             crate::forms::insert_text(app, crate::forms::Which::Settings, &text)

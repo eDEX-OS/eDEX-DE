@@ -3,7 +3,10 @@ name = "Minimal"
 description = "Flat and opaque: no blur, no animations, no scanlines and a small bar; everything else on demand."
 
 [palette]
-theme = "tron"
+# The house style: dark base + one accent. Change the accent here or in Settings → Look.
+theme = "edex"
+accent = "#00d4ff"
+accent_from_wallpaper = false
 
 [typography]
 ui_size = 13.0

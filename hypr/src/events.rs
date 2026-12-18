@@ -24,6 +24,12 @@ pub enum HyprEvent {
     },
     /// `activewindowv2`: address of the focused window (empty when none).
     ActiveWindowAddress(String),
+    /// `minimized>>ADDRESS,1|0`: a window asked to be minimized (its own button) or restored.
+    /// Hyprland itself does nothing with the request; the shell parks the window.
+    Minimized {
+        address: String,
+        minimized: bool,
+    },
     FloatingMode {
         address: String,
         floating: bool,
@@ -199,6 +205,18 @@ pub fn parse_line(line: &str) -> Option<HyprEvent> {
             title: None,
         },
         "configreloaded" => HyprEvent::ConfigReloaded,
+        "minimized" => {
+            let f = fields(2);
+            let address = f.first().cloned().unwrap_or_default();
+            HyprEvent::Minimized {
+                address: if address.starts_with("0x") {
+                    address
+                } else {
+                    format!("0x{address}")
+                },
+                minimized: f.get(1).map(|s| s == "1").unwrap_or(true),
+            }
+        }
         "screencast" => {
             let f = fields(2);
             HyprEvent::Screencast {
@@ -214,8 +232,8 @@ pub fn parse_line(line: &str) -> Option<HyprEvent> {
         // v2 variants we do not need separately are folded into their v1 handling above.
         "workspacev1" | "focusedmonv2" | "monitoraddedv2" | "monitorremovedv2"
         | "moveworkspacev2" | "movewindowv2" | "activespecial" | "activespecialv2" | "pin"
-        | "minimized" | "screencastv2" | "kill" | "togglegroup" | "moveintogroup"
-        | "moveoutofgroup" | "ignoregrouplock" | "lockgroups" => {
+        | "screencastv2" | "kill" | "togglegroup" | "moveintogroup" | "moveoutofgroup"
+        | "ignoregrouplock" | "lockgroups" => {
             return None;
         }
         other => HyprEvent::Other {

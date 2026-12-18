@@ -11,11 +11,16 @@ post_install() {
 
     Optional eDEX login screen (replaces your display manager; needs greetd and cage):
 
+      sudo install -Dm644 /usr/share/edex-de/greetd/edex-greeter.tmpfiles /etc/tmpfiles.d/edex-greeter.conf
+      sudo systemd-tmpfiles --create edex-greeter.conf
       sudo cp /usr/share/edex-de/greetd/config.toml /etc/greetd/config.toml
       sudo systemctl enable greetd.service
 MSG
 }
 
 post_upgrade() {
-    systemd-tmpfiles --create edex-greeter.conf >/dev/null 2>&1 || true
+    # Older versions installed the greeter's tmpfiles.d entry unconditionally.
+    if getent passwd greeter >/dev/null && [ -e /etc/tmpfiles.d/edex-greeter.conf ]; then
+        systemd-tmpfiles --create edex-greeter.conf >/dev/null 2>&1 || true
+    fi
 }

@@ -1,0 +1,23 @@
+# eDEX-DE theme: eDEX — the house style shared with Ari's apps (Aetheris, Lapboard, Blindspot):
+# a near-black base, neutral greys for text, and ONE accent colour for everything highlighted.
+# The accent comes from the look preset (palette.accent, default eDEX blue #00d4ff); errors stay red.
+name = "edex"
+background = "#070907"
+panel_bg = "#0d100d"
+border = "#00d4ff"
+text_primary = "#e3e8e6"
+text_secondary = "#9aa4a0"
+accent = "#00d4ff"
+warning = "#66e5ff"
+error = "#ff5c5c"
+cursor = "#00d4ff"
+selection = "#00d4ff55"
+glow = 0.5
+
+[terminal]
+fg = "#e3e8e6"
+bg = "#070907"
+palette = [
+  "#0d100d", "#ff5c5c", "#5fd7a0", "#e6c26e", "#4aa8f5", "#b48ee8", "#00d4ff", "#e3e8e6",
+  "#4d5651", "#ff8080", "#8ee6bf", "#f0d695", "#7fc0f7", "#cbb0f0", "#66e5ff", "#ffffff",
+]

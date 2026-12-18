@@ -20,6 +20,7 @@ pub enum Target {
     Terminal,
     Cheatsheet,
     Overview,
+    Gallery,
 }
 
 impl std::str::FromStr for Target {
@@ -36,6 +37,7 @@ impl std::str::FromStr for Target {
             "terminal" => Ok(Target::Terminal),
             "cheatsheet" | "keys" => Ok(Target::Cheatsheet),
             "overview" => Ok(Target::Overview),
+            "gallery" | "looks" => Ok(Target::Gallery),
             other => Err(format!(
                 "unknown target `{other}` (launcher|settings|privacy|notifications|power|sidebar-left|sidebar-right|terminal|cheatsheet)"
             )),

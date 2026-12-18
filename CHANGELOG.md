@@ -1,5 +1,38 @@
 # Changelog
 
+## 4.0.0 — 2026-12-18
+
+The first stable 4.0: everything in 4.0.0-beta.1 below, plus fixes from the first real-hardware run.
+
+* **One house style.** Every preset uses a near-black base, neutral text and a single accent colour
+  (eDEX blue `#00d4ff` by default, changeable per preset in Settings → Look), like Ari's other apps;
+  errors stay red. The old colour themes stay selectable.
+* **Text boxes edit properly** (settings fields, launcher, Aetheris composer): arrow keys move the
+  caret (Ctrl: by word, Shift: select), Home/End, Delete, clicks place the caret, Ctrl+A/C/X/V and
+  Shift+Insert copy, cut and paste.
+* **Terminal tabs come to the front.** Clicking a terminal or Files tab (or `SUPER+Return`)
+  minimizes the windows covering the terminal (e.g. Brave) and focuses the shell; it read a stale
+  window list before. ranger opens as a "Files" tab with a one-line hint; the file panel button
+  reads FILES.
+* **Apps' own minimize buttons** park the window like eDEX's minimize does; before, the app stopped
+  drawing while still covering its tile.
+* **Aetheris pairing works:** the server sends the device id as a number; the client expected text,
+  so pairing failed with "invalid type: integer". Remove the half-paired desktop in the web app's
+  Settings → Devices and pair again.
+* **Tailscale:** UP after DOWN failed with "requires mentioning all non-default flags"; UP now reruns
+  the command Tailscale suggests, keeping the current settings. DOWN asks for confirmation (it drops
+  the machine off the tailnet).
+* **The Aetheris indicator is a real mark.** The bar showed a bare dot that was grey while not paired,
+  which read as a broken logo. It is now a hex "A" in the accent colour with a word for its state
+  ("pair" in grey when not paired, "offline", "working", "? waiting" when a question waits);
+  clicking it while unpaired opens Settings → Aetheris.
+* The desktop bar is its own Top-layer surface, so it stays clickable over maximized windows.
+* Look gallery: every preset as a live thumbnail (Settings → Look → GALLERY, `edex-de ipc toggle gallery`).
+* Message-only OSDs (preset switched, recording) no longer show a meaningless "100%".
+* Installing without greetd no longer errors: the greeter's tmpfiles entry ships in
+  `/usr/share/edex-de/greetd/` and is installed only when setting up the eDEX login screen.
+
+
 ## 4.0.0-beta.1 — 2026-12-18
 
 eDEX-DE becomes a daily desktop: look presets, a practical desktop mode and Aetheris built in.

@@ -601,35 +601,17 @@ impl App {
     /// Create or move each output's tab strip surface to cover its strip (full width on the
     /// primary output while apps have the side panels' space).
     pub fn sync_strip_surfaces(&mut self, platform: &mut Platform<AppEvent>) {
-        if self.state.look.is_desktop() {
-            // Desktop mode has no centre panel: no tab strip surfaces.
-            for shell in &mut self.outputs {
-                if let Some((id, _)) = shell.strip.take() {
-                    platform.destroy_surface(id);
-                    self.renderers.remove(&id);
-                    self.dirty.remove(&id);
-                    self.hits.remove(&id);
-                    self.pointer.remove(&id);
-                }
-            }
-            return;
-        }
+        // A Top-layer surface over the classic tab strip (primary output) or over the desktop
+        // bar (desktop mode, and every secondary output): Hyprland stops sending pointer input
+        // to background layers while a window is maximized, so clickable chrome lives up here.
         let wide = self.state.wide_tab_strip;
         for (i, shell) in self.outputs.iter_mut().enumerate() {
-            if i > 0 {
-                // Secondary outputs show the bar only (no centre panel, no strip).
-                if let Some((id, _)) = shell.strip.take() {
-                    platform.destroy_surface(id);
-                    self.renderers.remove(&id);
-                    self.dirty.remove(&id);
-                    self.hits.remove(&id);
-                }
-                continue;
-            }
             let Some(layout) = shell.layout.as_ref() else {
                 continue;
             };
-            let rect = if wide && i == 0 {
+            let rect = if layout.is_desktop() {
+                layout.status_bar
+            } else if wide && i == 0 {
                 ui::layout::wide_tab_strip(layout)
             } else {
                 layout.tab_strip
@@ -903,9 +885,19 @@ impl App {
             SurfaceRole::Toast => render_toasts(&self.state, wf, hf),
             SurfaceRole::Dock => Some(ui::shell::render_dock(&self.state, wf, hf)),
             SurfaceRole::Strip => {
-                self.state.terminal.tabs = self.terminal.tab_infos();
-                self.state.terminal.active = self.terminal.active_index();
-                Some(render_strip(&self.state, wf, hf))
+                let bar = self
+                    .outputs
+                    .iter()
+                    .find(|o| o.strip.is_some_and(|(s, _)| s == id))
+                    .and_then(|o| o.layout.as_ref())
+                    .is_some_and(|l| l.is_desktop());
+                if bar {
+                    Some(ui::shell::render_bar(&self.state, wf, hf))
+                } else {
+                    self.state.terminal.tabs = self.terminal.tab_infos();
+                    self.state.terminal.active = self.terminal.active_index();
+                    Some(render_strip(&self.state, wf, hf))
+                }
             }
             SurfaceRole::Reserver(_) | SurfaceRole::Window => None,
         };
@@ -957,24 +949,30 @@ impl App {
     /// Show the terminal in the centre: windows tiled over it are minimized into tabs (click a
     /// tab to bring one back), then the shell takes keyboard focus.
     pub fn bring_terminal_forward(&mut self, platform: &mut Platform<AppEvent>) {
-        if self.state.apps_cover_terminal {
-            let covering: Vec<String> = self
-                .state
-                .windows
-                .iter()
-                .filter(|w| !w.minimized && !w.floating)
-                .map(|w| w.address.clone())
-                .collect();
-            for address in covering {
-                crate::input::window_action(self, &address, crate::input::WindowAction::Minimize);
-            }
+        // Minimize every tiled window on the primary output's visible workspace, read live from
+        // Hyprland (the cached view can lag behind, which left Brave covering the terminal).
+        if let Some(sock) = &self.hypr {
+            self.hypr_state.resync(sock);
+        }
+        let primary = self.primary().map(|o| o.name.clone()).unwrap_or_default();
+        let ws = self.hypr_state.active_workspace_of(Some(&primary));
+        let covering: Vec<String> = self
+            .hypr_state
+            .clients
+            .iter()
+            .filter(|c| Some(c.workspace_id) == ws && !c.floating && !c.minimized())
+            .map(|c| c.address.clone())
+            .collect();
+        for address in covering {
+            crate::input::window_action(self, &address, crate::input::WindowAction::Minimize);
         }
         if let Some(canvas) = self.primary().map(|s| s.canvas) {
-            if self.focus_surface != Some(canvas) {
-                platform.grab_keyboard(canvas);
-                self.focus_grab = Some(canvas);
-            }
+            platform.grab_keyboard(canvas);
+            self.focus_grab = Some(canvas);
         }
+        self.state.shell_focused = true;
+        self.update_hypr_view();
+        self.mark_canvas_dirty();
     }
 
     /// ranger in a new terminal tab (the eDEX file manager), in `path` or the file panel's
@@ -1007,11 +1005,20 @@ impl App {
         if !launcher::desktop::executable_exists("ranger") {
             return Err("ranger is not installed".into());
         }
-        self.terminal
+        let idx = self
+            .terminal
             .new_command_tab("ranger", args, Some(dir))
             .map_err(|e| format!("{e:#}"))?;
+        self.terminal.set_label(idx, "Files");
         self.state.focus = ui::state::PanelFocus::Terminal;
         self.bring_terminal_forward(platform);
+        crate::ipc_handler::show_osd(
+            self,
+            platform,
+            "FILES (ranger)  //  arrows move, Enter opens, q closes the tab",
+            -1.0,
+            false,
+        );
         self.mark_canvas_dirty();
         Ok(())
     }
@@ -1032,8 +1039,13 @@ impl App {
             .themes
             .get(&c.appearance.theme)
             .cloned()
-            .unwrap_or_else(builtin_tron);
-        self.state.theme = theme;
+            .unwrap_or_else(ui::theme::builtin_edex);
+        // One accent everywhere (the preset's, or the wallpaper's when it asks for that).
+        self.state.theme = match crate::desktop::accent(self) {
+            Some(a) => theme.with_accent(a),
+            None => theme,
+        };
+        let c = &self.config;
         self.state.theme.glow = c.appearance.border_glow;
         if self.opts.smoke.is_none() {
             publish_greeter_theme(&self.state.theme.name);
@@ -1259,6 +1271,23 @@ impl App {
             }
             if let hypr::HyprEvent::Bell(_) = ev {
                 self.state.terminal.frame.bell = true;
+            }
+            // An app's own minimize button (xdg set_minimized): Hyprland only reports it, and
+            // the app stops drawing as if hidden while it still covers its tile (the glitch Ari
+            // saw with Brave). Park it like the eDEX minimize button does; restore on request.
+            if let hypr::HyprEvent::Minimized { address, minimized } = ev {
+                if let Some(h) = &self.hypr {
+                    let res = if *minimized {
+                        h.minimize_window(address)
+                    } else {
+                        let ws = self.hypr_state.active_workspace_of(None).unwrap_or(1);
+                        h.restore_window(address, ws)
+                    };
+                    if let Err(e) = res {
+                        warn!("minimize request for {address}: {e:#}");
+                    }
+                    resync = true;
+                }
             }
         }
         if resync {

@@ -27,12 +27,18 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
 
     let input = Rect::new(inner.x, inner.y, inner.w, line * 1.6);
     let l = &state.launcher;
-    ctx.text_input(
+    let sel = l
+        .anchor
+        .filter(|a| *a != l.caret)
+        .map(|a| (a.min(l.caret), a.max(l.caret)));
+    ctx.text_input_at(
         input,
         &l.query,
         "search apps, files, emoji, …",
         true,
         false,
+        l.caret.min(l.query.chars().count()),
+        sel,
         HitTarget::OverlayPanel,
     );
 

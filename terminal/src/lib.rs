@@ -164,6 +164,8 @@ struct Tab {
         )>,
     >,
     title: Option<String>,
+    /// A fixed tab label (e.g. "Files" for ranger) that the program's own title cannot change.
+    label: Option<String>,
     exited: Option<i32>,
     /// Program tab (e.g. ranger): removed as soon as the program exits.
     close_on_exit: bool,
@@ -180,6 +182,9 @@ impl Tab {
     }
 
     fn display_title(&self) -> String {
+        if let Some(l) = &self.label {
+            return l.clone();
+        }
         self.title.clone().unwrap_or_else(|| "shell".to_string())
     }
 }
@@ -348,6 +353,7 @@ impl TerminalTabs {
             sender,
             join: Some(join),
             title: initial_title,
+            label: None,
             exited: None,
             bell_at: None,
             pending_clipboard: None,
@@ -420,6 +426,13 @@ impl TerminalTabs {
 
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
+    }
+
+    /// Give tab `index` a fixed label.
+    pub fn set_label(&mut self, index: usize, label: &str) {
+        if let Some(t) = self.tabs.get_mut(index) {
+            t.label = Some(label.to_string());
+        }
     }
 
     pub fn tab_infos(&self) -> Vec<TabInfo> {

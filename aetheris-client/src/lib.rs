@@ -193,6 +193,16 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
+/// A string, or a number written as its decimal text (the server's device ids are integers).
+fn string_or_number<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    Ok(match Option::<Value>::deserialize(d)? {
+        Some(Value::String(s)) => s,
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    })
+}
+
 fn lenient_u64<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<u64>, D::Error> {
     Ok(match Option::<Value>::deserialize(d)? {
         Some(Value::Number(n)) => n
@@ -217,7 +227,8 @@ pub struct Instance {
 /// This device as the server knows it.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct DeviceInfo {
-    #[serde(default, deserialize_with = "null_as_default")]
+    /// The server sends an integer; kept as text so either form works.
+    #[serde(default, deserialize_with = "string_or_number")]
     pub id: String,
     #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
@@ -266,7 +277,7 @@ impl Event {
 /// A project's worker. Unknown `state`s are to be treated like `idle`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Worker {
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "string_or_number")]
     pub id: String,
     #[serde(default, deserialize_with = "null_as_default")]
     pub kind: String,

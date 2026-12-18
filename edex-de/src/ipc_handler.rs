@@ -19,6 +19,7 @@ fn target_kind(t: &Target) -> OverlayKind {
         Target::Terminal => OverlayKind::Terminal,
         Target::Cheatsheet => OverlayKind::Cheatsheet,
         Target::Overview => OverlayKind::Overview,
+        Target::Gallery => OverlayKind::Gallery,
     }
 }
 
@@ -120,8 +121,8 @@ fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Request) -> Res
                 "filesystem" | "files" => app.state.focus = PanelFocus::Filesystem,
                 other => return Response::err(format!("unknown focus target {other}")),
             }
-            app.focus_shell(platform);
-            app.mark_canvas_dirty();
+            // Same as clicking a terminal tab: windows covering the slot are minimized into tabs.
+            app.bring_terminal_forward(platform);
             Response::ok()
         }
         Request::Audio { op, delta, set } => {

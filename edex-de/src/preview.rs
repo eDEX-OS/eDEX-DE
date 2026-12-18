@@ -77,8 +77,7 @@ pub fn theme_for(preset: &Preset, themes: &BTreeMap<String, Theme>) -> Theme {
         .unwrap_or_else(ui::theme::builtin_tron);
     theme.glow = preset.surfaces.glow;
     if let Some(c) = ui::geometry::parse_color(&preset.palette.accent) {
-        theme.border = c;
-        theme.cursor = c;
+        theme = theme.with_accent(c);
     }
     theme
 }
@@ -105,6 +104,10 @@ pub fn scenes(state: &ShellState, width: f32, height: f32) -> Vec<(Scene, f32, f
         let (x, y) = (r.x.round(), r.y.round());
         let (w, h) = (r.w.round().max(1.0), r.h.round().max(1.0));
         out.push((render_strip(state, w, h).scene, x, y));
+    }
+    if layout.is_desktop() {
+        let r = layout.status_bar;
+        out.push((ui::shell::render_bar(state, r.w, r.h).scene, r.x, r.y));
     }
     if state.look.is_desktop() && state.look.dock && !state.dock_items.is_empty() {
         let (dw, dh) = dock_size(state);
@@ -165,6 +168,34 @@ fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<()> 
     .with_context(|| format!("writing {}", path.display()))
 }
 
+/// Render a small thumbnail of `preset` with the shell's own GPU context (Settings gallery).
+/// `width`×`height` are physical pixels of a 1920×1200 logical screen.
+pub fn thumbnail(
+    gpu: &mut GpuContext,
+    preset: &Preset,
+    themes: &BTreeMap<String, Theme>,
+    width: u32,
+    height: u32,
+) -> Result<ui::scene::ImageData> {
+    let theme = theme_for(preset, themes);
+    let metrics = gpu.metrics(preset.typography.ui_size, preset.typography.mono_size);
+    let state = preview_state(preset, theme, metrics);
+    let scale = width as f32 / 1920.0;
+    let mut target = OffscreenRenderer::new(gpu, width, height, scale)?;
+    let (lw, lh) = target.logical_size();
+    let scenes = scenes(&state, lw, lh);
+    let layers: Vec<Layer> = scenes
+        .iter()
+        .map(|(scene, x, y)| Layer {
+            scene,
+            x: *x,
+            y: *y,
+        })
+        .collect();
+    let pixels = target.render_layers(gpu, &layers)?;
+    Ok(ui::scene::ImageData::new(width, height, pixels))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,7 +241,8 @@ mod tests {
                 }
             }
             let dock = preset.is_desktop() && preset.layout.dock.mode != "off";
-            let strip = !preset.is_desktop();
+            // Classic: the tab strip; desktop: the bar (both are Top-layer surfaces).
+            let strip = true;
             state.overlay = None;
             assert_eq!(
                 scenes(&state, 1920.0, 1200.0).len(),

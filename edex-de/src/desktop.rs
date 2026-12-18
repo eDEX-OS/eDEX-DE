@@ -36,6 +36,8 @@ pub struct DesktopState {
     pub menu: Option<(String, desktop_bus::MenuNode, Vec<i32>)>,
     /// Wallpaper path currently loaded (or loading).
     pub wallpaper_path: Option<PathBuf>,
+    /// Gallery thumbnails by preset id + content.
+    pub thumbs: std::collections::HashMap<String, std::sync::Arc<ui::scene::ImageData>>,
 }
 
 impl DesktopState {
@@ -125,17 +127,18 @@ pub fn apply_look(app: &mut App) {
     }
     app.state.look = look;
     ensure_wallpaper(app);
-    // Accent: an explicit override, else the wallpaper's (when the preset asks for it).
-    let accent = ui::geometry::parse_color(&p.palette.accent).or_else(|| {
-        p.palette
-            .accent_from_wallpaper
-            .then(|| wallpaper_accent(app))
-            .flatten()
-    });
-    if let Some(c) = accent {
-        app.state.theme.border = c;
-        app.state.theme.cursor = c;
+}
+
+/// The accent for the theme: the preset's `palette.accent`, or the wallpaper's when the preset
+/// asks for that and one is loaded.
+pub fn accent(app: &App) -> Option<ui::Color> {
+    let p = &app.desktop.preset;
+    if p.palette.accent_from_wallpaper {
+        if let Some(c) = wallpaper_accent(app) {
+            return Some(c);
+        }
     }
+    ui::geometry::parse_color(&p.palette.accent)
 }
 
 /// Hyprland look values for the export.
@@ -173,7 +176,7 @@ pub fn set_preset(
     load_preset(app);
     app.commit_config(platform, true);
     let label = format!("LOOK: {}", app.desktop.preset.name.to_ascii_uppercase());
-    crate::ipc_handler::show_osd(app, platform, &label, 1.0, false);
+    crate::ipc_handler::show_osd(app, platform, &label, -1.0, false);
     Ok(())
 }
 
@@ -628,6 +631,10 @@ pub fn bar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: BarItem
             }
             app.toggle_overlay(platform, OverlayKind::LeftSidebar);
         }
+        BarItem::Aetheris if app.state.aetheris == ui::state::AetherisStatus::Unpaired => {
+            app.open_overlay(platform, OverlayKind::Settings);
+            crate::forms::settings::select_tab(app, crate::forms::settings::TAB_AETHERIS);
+        }
         BarItem::Aetheris => {
             if let Some(i) = app
                 .state
@@ -820,7 +827,7 @@ pub fn toggle_recording(app: &mut App, platform: &mut Platform<AppEvent>) {
                 app,
                 platform,
                 "RECORDING  //  SUPER+SHIFT+R TO STOP",
-                1.0,
+                -1.0,
                 false,
             );
         }
@@ -1014,6 +1021,58 @@ pub fn dock_click(app: &mut App, platform: &mut Platform<AppEvent>, index: usize
         warn!("dock launch {}: {e:#}", item.id);
     }
     let _ = platform;
+}
+
+// ─── Gallery ─────────────────────────────────────────────────────────────────
+
+/// Fill the gallery: every preset with a thumbnail rendered offscreen (cached per preset).
+pub fn prepare_gallery(app: &mut App) {
+    let store = app.desktop.store().clone();
+    let active = app.config.appearance.preset.clone();
+    let mut items = Vec::new();
+    for info in store.list() {
+        let Ok(preset) = store.resolve(&info.id) else {
+            continue;
+        };
+        let key = format!("{}:{:x}", info.id, hash(format!("{preset:?}").as_bytes()));
+        let image = match app.desktop.thumbs.get(&key) {
+            Some(img) => Some(img.clone()),
+            None => match crate::preview::thumbnail(&mut app.gpu, &preset, &app.themes, 480, 300) {
+                Ok(img) => {
+                    let img = std::sync::Arc::new(img);
+                    app.desktop.thumbs.insert(key, img.clone());
+                    Some(img)
+                }
+                Err(e) => {
+                    warn!("thumbnail {}: {e:#}", info.id);
+                    None
+                }
+            },
+        };
+        items.push(ui::state::GalleryItem {
+            active: info.id == active,
+            id: info.id,
+            name: info.name,
+            description: info.description,
+            image,
+        });
+    }
+    // Thumbnails reset the shared font family's metrics: restore the shell's own.
+    let c = &app.config;
+    app.state.metrics = app
+        .gpu
+        .metrics(c.appearance.font_size, c.terminal.font_size);
+    app.state.gallery = items;
+}
+
+pub fn gallery_click(app: &mut App, platform: &mut Platform<AppEvent>, i: u32) {
+    let Some(id) = app.state.gallery.get(i as usize).map(|g| g.id.clone()) else {
+        return;
+    };
+    app.close_overlay(platform);
+    if let Err(e) = set_preset(app, platform, &id) {
+        warn!("preset {id}: {e}");
+    }
 }
 
 // ─── Overview ────────────────────────────────────────────────────────────────

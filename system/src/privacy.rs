@@ -301,13 +301,65 @@ pub fn tailscale_query(r: &dyn CommandRunner) -> TailscaleState {
     st
 }
 
+/// Turn Tailscale's usual refusals into instructions.
+fn tailscale_hint(e: anyhow::Error) -> anyhow::Error {
+    let text = format!("{e:#}");
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("access denied") || lower.contains("operator") || lower.contains("permission")
+    {
+        anyhow!("Tailscale refused this user (not its operator). Run once in a terminal: sudo tailscale set --operator=$USER")
+    } else if lower.contains("requires mentioning all") {
+        anyhow!("Tailscale wants all of its existing flags repeated for `up`; run `sudo tailscale up` in a terminal and follow its message")
+    } else if lower.contains("logged out")
+        || lower.contains("needslogin")
+        || lower.contains("needs login")
+    {
+        anyhow!("Tailscale is logged out: use LOG IN here or run `sudo tailscale up`")
+    } else {
+        e
+    }
+}
+
 pub fn tailscale_up(r: &dyn CommandRunner) -> Result<()> {
-    r.run_ok("tailscale", &["up", "--timeout", "10s"])
-        .map(|_| ())
+    match r.run_ok("tailscale", &["up", "--timeout", "10s"]) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            // After `tailscale down`, a plain `up` is refused when the node has non-default
+            // settings (operator, accept-routes, ssh, …). Tailscale prints the exact command
+            // that keeps them: run that instead.
+            let text = format!("{e:#}");
+            match keep_settings_command(&text) {
+                Some(args) => {
+                    let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
+                    argv.extend(["--timeout", "10s"]);
+                    r.run_ok("tailscale", &argv)
+                        .map(|_| ())
+                        .map_err(tailscale_hint)
+                }
+                None => Err(tailscale_hint(e)),
+            }
+        }
+    }
+}
+
+/// From Tailscale's "requires mentioning all non-default flags" error, the arguments of the
+/// suggested `tailscale up …` line (without the leading `tailscale`).
+pub fn keep_settings_command(text: &str) -> Option<Vec<String>> {
+    if !text.contains("requires mentioning all") {
+        return None;
+    }
+    let line = text
+        .lines()
+        .map(str::trim)
+        .rfind(|l| l.starts_with("tailscale up") && l.contains("--") && !l.contains("Error"))?;
+    let args: Vec<String> = line.split_whitespace().skip(1).map(String::from).collect();
+    (args.first().map(String::as_str) == Some("up")).then_some(args)
 }
 
 pub fn tailscale_down(r: &dyn CommandRunner) -> Result<()> {
-    r.run_ok("tailscale", &["down"]).map(|_| ())
+    r.run_ok("tailscale", &["down"])
+        .map(|_| ())
+        .map_err(tailscale_hint)
 }
 
 /// Start an interactive login; returns the URL to open.
@@ -326,6 +378,7 @@ pub fn tailscale_exit_node(r: &dyn CommandRunner, node: Option<&str>) -> Result<
         &["set", &format!("--exit-node={}", node.unwrap_or(""))],
     )
     .map(|_| ())
+    .map_err(tailscale_hint)
 }
 
 pub fn tailscale_allow_lan(r: &dyn CommandRunner, allow: bool) -> Result<()> {
@@ -334,6 +387,7 @@ pub fn tailscale_allow_lan(r: &dyn CommandRunner, allow: bool) -> Result<()> {
         &["set", &format!("--exit-node-allow-lan-access={allow}")],
     )
     .map(|_| ())
+    .map_err(tailscale_hint)
 }
 
 pub fn tailscale_advertise_exit(r: &dyn CommandRunner, on: bool) -> Result<()> {
@@ -342,6 +396,7 @@ pub fn tailscale_advertise_exit(r: &dyn CommandRunner, on: bool) -> Result<()> {
         &["set", &format!("--advertise-exit-node={on}")],
     )
     .map(|_| ())
+    .map_err(tailscale_hint)
 }
 
 // ─── DNS / firewall ─────────────────────────────────────────────────────────
@@ -379,6 +434,21 @@ pub fn query(r: &dyn CommandRunner) -> PrivacyState {
         tailscale: tailscale_query(r),
         dns: dns_query(r),
         firewall_active: firewall_active(r),
+    }
+}
+
+#[cfg(test)]
+mod tailscale_tests {
+    use super::*;
+
+    #[test]
+    fn suggested_up_command_is_extracted() {
+        let err = "tailscale up --timeout 10s: Error: changing settings via 'tailscale up' requires mentioning all\nnon-default flags. To proceed, either re-run your command with --reset or\nuse the command below to explicitly mention the current value of\nall non-default settings:\n\n\ttailscale up --accept-routes --operator=aric --ssh\n";
+        assert_eq!(
+            keep_settings_command(err).unwrap(),
+            ["up", "--accept-routes", "--operator=aric", "--ssh"]
+        );
+        assert!(keep_settings_command("some other error").is_none());
     }
 }
 

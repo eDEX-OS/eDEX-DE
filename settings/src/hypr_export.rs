@@ -169,7 +169,7 @@ pub fn render_lua(config: &Config, look: &LookExport) -> String {
         out.push_str("hl.window_rule({ name = \"edex-no-window-blur\", match = { class = \".*\" }, no_blur = true })\n");
     }
     if look.shell_blur {
-        out.push_str("hl.layer_rule({ name = \"edex-shell-blur\", match = { namespace = \"^edex-de:(bar|sidebar|dock|dropdown|overlay)$\" }, blur = true, ignore_alpha = 0.2 })\n");
+        out.push_str("hl.layer_rule({ name = \"edex-shell-blur\", match = { namespace = \"^edex-de:(strip|dock|overlay)$\" }, blur = true, ignore_alpha = 0.2 })\n");
     }
     out
 }

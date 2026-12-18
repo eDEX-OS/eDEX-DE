@@ -65,6 +65,8 @@ installs as an extra session next to your desktop: it keeps its Hyprland config 
 session. Optionally, the eDEX greeter replaces your display manager (needs `greetd` and `cage`):
 
 ```bash
+sudo install -Dm644 /usr/share/edex-de/greetd/edex-greeter.tmpfiles /etc/tmpfiles.d/edex-greeter.conf
+sudo systemd-tmpfiles --create edex-greeter.conf
 sudo cp /usr/share/edex-de/greetd/config.toml /etc/greetd/config.toml
 sudo systemctl enable --now greetd.service
 ```

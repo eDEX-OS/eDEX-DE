@@ -53,6 +53,8 @@ mod id {
 
 #[derive(Default)]
 pub struct PrivacyScratch {
+    /// DOWN was pressed once: the next press disconnects (it drops remote access).
+    pub ts_down_armed: bool,
     pub obfs4: String,
     pub bridges: usize,
     pub vpn_path: String,
@@ -252,7 +254,15 @@ fn tailscale(app: &App) -> Form {
                 ),
                 button(id::TS_LOGIN, "Log in (opens the browser)", "LOGIN"),
                 button(id::TS_UP, "Connect", "UP"),
-                button(id::TS_DOWN, "Disconnect", "DOWN"),
+                button(
+                    id::TS_DOWN,
+                    if app.pscratch.ts_down_armed {
+                        "Really disconnect? This laptop leaves the tailnet (SSH and Aetheris over Tailscale stop)"
+                    } else {
+                        "Disconnect"
+                    },
+                    if app.pscratch.ts_down_armed { "CONFIRM DOWN" } else { "DOWN" },
+                ),
             ],
         )
         .section(
@@ -540,7 +550,14 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         id::TS_LOGIN => app.system.send(SysRequest::TailscaleLogin),
         id::TS_UP => app.system.send(SysRequest::TailscaleUp),
-        id::TS_DOWN => app.system.send(SysRequest::TailscaleDown),
+        id::TS_DOWN => {
+            if app.pscratch.ts_down_armed {
+                app.pscratch.ts_down_armed = false;
+                app.system.send(SysRequest::TailscaleDown);
+            } else {
+                app.pscratch.ts_down_armed = true;
+            }
+        }
         id::TS_EXIT => {
             if let Change::Choice(i) = ch {
                 let t = &app.sys.privacy.tailscale;

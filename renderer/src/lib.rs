@@ -368,16 +368,16 @@ impl Painter {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if origin != (0.0, 0.0) {
-                pass.set_viewport(
-                    origin.0,
-                    origin.1,
-                    physical.0 as f32,
-                    physical.1 as f32,
-                    0.0,
-                    1.0,
-                );
-            }
+            // Always: a layer smaller than the target (e.g. the desktop bar at the origin of an
+            // offscreen screenshot) must not be stretched over the whole attachment.
+            pass.set_viewport(
+                origin.0,
+                origin.1,
+                physical.0 as f32,
+                physical.1 as f32,
+                0.0,
+                1.0,
+            );
             // Order: wallpapers, rectangles, icons/thumbnails, text, scanlines.
             self.images.draw(&mut pass, ImageLayer::Below);
             self.rects.draw(&mut pass);

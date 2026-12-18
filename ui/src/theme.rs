@@ -8,6 +8,30 @@ use serde::{Deserialize, Serialize};
 use crate::geometry::{mix, parse_color, with_alpha, Color};
 
 pub const TRON_TOML: &str = include_str!("../../themes/tron.toml");
+pub const EDEX_TOML: &str = include_str!("../../themes/edex.toml");
+
+/// The house style: dark base, one accent (`#00d4ff` unless the preset picks another).
+pub fn builtin_edex() -> Theme {
+    parse_theme(EDEX_TOML).expect("bundled edex theme is valid")
+}
+
+impl Theme {
+    /// Recolour every highlight with one accent: borders, focus, selection, toggles, highlights
+    /// ("warning" becomes a brighter shade of it); errors keep their red.
+    pub fn with_accent(mut self, accent: Color) -> Theme {
+        let bright = mix(accent, [1.0, 1.0, 1.0, 1.0], 0.4);
+        self.border = accent;
+        self.border_glow = with_alpha(accent, 0.3);
+        self.accent = accent;
+        self.cursor = accent;
+        self.selection = with_alpha(accent, 0.33);
+        self.warning = bright;
+        self.key_fill = mix(self.background, accent, 0.12);
+        self.key_active = with_alpha(accent, 0.85);
+        self.key_border = with_alpha(accent, 0.6);
+        self
+    }
+}
 
 /// Fully resolved theme colours.
 #[derive(Clone, Debug, PartialEq)]
@@ -174,6 +198,8 @@ pub fn load_themes(dirs: &[&Path]) -> BTreeMap<String, Theme> {
     let mut themes = BTreeMap::new();
     let tron = builtin_tron();
     themes.insert(tron.name.to_ascii_lowercase(), tron);
+    let edex = builtin_edex();
+    themes.insert(edex.name.to_ascii_lowercase(), edex);
     for dir in dirs {
         let Ok(entries) = fs::read_dir(dir) else {
             continue;

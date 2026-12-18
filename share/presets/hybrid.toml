@@ -3,7 +3,10 @@ name = "Hybrid"
 description = "A slim eDEX bar and full-width apps; Aetheris, system and files on the left, toggles and notifications on the right."
 
 [palette]
-theme = "tron"
+# The house style: dark base + one accent. Change the accent here or in Settings → Look.
+theme = "edex"
+accent = "#00d4ff"
+accent_from_wallpaper = false
 
 [surfaces]
 panel_opacity = 0.88

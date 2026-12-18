@@ -550,6 +550,89 @@ fn panel_frame(ctx: &mut Ctx, state: &ShellState, rect: Rect, title: &str) -> Re
     panel(ctx, state, rect, title)
 }
 
+/// The look-preset gallery: a card per preset with a thumbnail rendered by the shell.
+pub fn draw_gallery(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    ctx.backdrop(screen);
+    ctx.hits.push(screen, HitTarget::OverlayClose);
+    let n = state.gallery.len().max(1);
+    let cols = n.min(4);
+    let rows = n.div_ceil(cols);
+    let gap = line;
+    let w = (screen.w * 0.86).min(1600.0);
+    let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+    let img_h = cw * 10.0 / 16.0;
+    let ch = img_h + line * 3.6;
+    let h = ch * rows as f32 + gap * (rows as f32 - 1.0) + line * 2.0;
+    let x0 = (screen.w - w) / 2.0;
+    let y0 = ((screen.h - h) / 2.0).max(line);
+    ctx.scene.text_bold(
+        Rect::new(x0, y0, w, line),
+        ctx.small(),
+        t.border,
+        Align::Center,
+        "LOOK  //  click a preset to apply it live  //  Settings → Look to customise",
+    );
+    for (i, item) in state.gallery.iter().enumerate() {
+        let (c, r) = ((i % cols) as f32, (i / cols) as f32);
+        let card = Rect::new(
+            x0 + c * (cw + gap),
+            y0 + line * 2.0 + r * (ch + gap),
+            cw,
+            ch,
+        )
+        .round();
+        ctx.scene
+            .fill_rounded(card, with_alpha(t.panel_bg, 0.95), 6.0);
+        ctx.scene.panel(
+            card,
+            [0.0; 4],
+            with_alpha(t.border, if item.active { 1.0 } else { 0.4 }),
+            if item.active { 2.0 } else { 1.0 },
+            if item.active { 0.6 } else { 0.0 },
+        );
+        let img = Rect::new(card.x + 6.0, card.y + 6.0, card.w - 12.0, img_h - 6.0);
+        match &item.image {
+            Some(im) => ctx.scene.image(
+                img,
+                im,
+                crate::scene::ImageOptions::icon()
+                    .fit(crate::scene::ImageFit::Cover)
+                    .radius(4.0),
+            ),
+            None => ctx.scene.fill(img, with_alpha(t.border, 0.08)),
+        }
+        ctx.scene.text_bold(
+            Rect::new(card.x + 10.0, img.bottom() + 6.0, card.w - 20.0, line),
+            ctx.font(),
+            if item.active {
+                t.border
+            } else {
+                t.text_primary
+            },
+            Align::Left,
+            if item.active {
+                format!("{}  ✓", item.name)
+            } else {
+                item.name.clone()
+            },
+        );
+        ctx.scene.paragraph(
+            Rect::new(
+                card.x + 10.0,
+                img.bottom() + 6.0 + line * 1.2,
+                card.w - 20.0,
+                line * 2.2,
+            ),
+            (ctx.small() * 0.9).round(),
+            t.text_secondary,
+            item.description.clone(),
+        );
+        ctx.hits.push(card, HitTarget::OverlayItem(i as u32));
+    }
+}
+
 /// Overview hit ids: windows are their flat index, workspaces `OVERVIEW_WS | id`.
 pub const OVERVIEW_WS: u32 = 0x4000_0000;
 
