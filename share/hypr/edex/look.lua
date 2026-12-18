@@ -35,6 +35,10 @@ hl.config({
         -- edex-session sets XDG_CURRENT_DESKTOP=eDEX-DE:Hyprland on purpose (portals and apps key
         -- off it); without this Hyprland shows a "managed externally" warning at every login.
         disable_xdg_env_checks = true,
+        -- No automatic reload when a config file changes: a package upgrade replaces these files
+        -- one by one, and a reload in between found them missing (no binds). eDEX reloads itself
+        -- after saving settings; SUPER+CTRL+R reloads by hand.
+        disable_autoreload = true,
     },
     xwayland = { enabled = true, force_zero_scaling = true },
     cursor = { inactive_timeout = 5, hide_on_key_press = false },

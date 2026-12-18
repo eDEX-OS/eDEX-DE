@@ -264,6 +264,29 @@ pub fn render_session_env(config: &Config) -> String {
     )
 }
 
+/// The stock entry point shipped with this version.
+pub const ENTRY_POINT: &str = include_str!("../../share/skel/hyprland.lua");
+
+/// Keep `~/.config/edex-de/hypr/hyprland.lua` current: create it when missing and replace older
+/// stock copies (they start with an "-- eDEX-DE" header line; personal settings belong in
+/// user.lua). A copy whose header was removed is the user's and is left alone. The old file is
+/// kept as `hyprland.lua.bak`. True when the file was written.
+pub fn refresh_entry_point(hypr_dir: &Path, stock: &str) -> Result<bool> {
+    let path = hypr_dir.join("hyprland.lua");
+    match fs::read_to_string(&path) {
+        Ok(old) if old == stock => Ok(false),
+        Ok(old) if !old.starts_with("-- eDEX-DE") => Ok(false),
+        Ok(old) => {
+            let _ = fs::write(hypr_dir.join("hyprland.lua.bak"), old);
+            write_if_changed(&path, stock)
+        }
+        Err(_) => {
+            fs::create_dir_all(hypr_dir)?;
+            write_if_changed(&path, stock)
+        }
+    }
+}
+
 /// Which generated files changed on disk.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Exported {
@@ -293,8 +316,14 @@ pub fn export(
 ) -> Result<Exported> {
     let dir = config_dir.join("hypr");
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let stock = fs::read_to_string(crate::paths::system_share_dir().join("skel/hyprland.lua"))
+        .unwrap_or_else(|_| ENTRY_POINT.to_string());
+    let entry = refresh_entry_point(&dir, &stock).unwrap_or_else(|e| {
+        tracing::warn!("cannot refresh the eDEX Hyprland entry point: {e:#}");
+        false
+    });
     Ok(Exported {
-        lua: write_if_changed(&dir.join("generated.lua"), &render_lua(config, look))?,
+        lua: write_if_changed(&dir.join("generated.lua"), &render_lua(config, look))? || entry,
         hypridle: write_if_changed(
             &dir.join("hypridle.conf"),
             &render_hypridle(config, lock_cmd),
@@ -323,6 +352,26 @@ mod tests {
         });
         insta::assert_snapshot!(render_lua(&c, &LookExport::default()));
         insta::assert_snapshot!(render_hypridle(&c, "hyprlock"));
+    }
+
+    #[test]
+    fn entry_point_is_refreshed_unless_personal() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hyprland.lua");
+        assert!(refresh_entry_point(dir.path(), ENTRY_POINT).unwrap());
+        assert!(!refresh_entry_point(dir.path(), ENTRY_POINT).unwrap());
+        std::fs::write(
+            &p,
+            "-- eDEX-DE Hyprland entry point: old\nrequire(\"edex\")\n",
+        )
+        .unwrap();
+        assert!(refresh_entry_point(dir.path(), ENTRY_POINT).unwrap());
+        assert!(dir.path().join("hyprland.lua.bak").exists());
+        assert!(std::fs::read_to_string(&p)
+            .unwrap()
+            .contains("pcall(require, \"edex\")"));
+        std::fs::write(&p, "-- mine\n").unwrap();
+        assert!(!refresh_entry_point(dir.path(), ENTRY_POINT).unwrap());
     }
 
     #[test]
