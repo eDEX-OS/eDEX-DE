@@ -1,3 +1,9 @@
+edex-de (4.0.0-1) unstable; urgency=medium
+
+  * First stable 4.0: presets in one house style, desktop mode, Aetheris, real-hardware fixes.
+
+ -- eDEX-OS <edex-de@github.com>  Fri, 18 Dec 2026 06:00:00 +0000
+
 edex-de (4.0.0~beta.2-1) unstable; urgency=medium
 
   * Aetheris bar mark, bar on a Top-layer surface, look gallery, greeter tmpfiles fix.
