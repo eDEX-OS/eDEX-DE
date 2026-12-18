@@ -17,6 +17,7 @@
   storage, processes) are an ordered list in the preset (`layout.system_widgets`): reorder,
   remove and add them back in Settings → Look → System panel, or right click a section header in
   the panel for ▲ ▼ ✕.
+* The Aetheris chat and agents panels show a PAIR THIS DESKTOP button while not paired.
 * `edex-de render-preview` takes `--left-panels`, `--right-panels`, `--system-widgets` and
   `--panel-menu` to render classic panel layouts; previews show demo Aetheris threads.
 

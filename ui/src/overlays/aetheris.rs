@@ -45,10 +45,18 @@ fn unpaired(ctx: &mut Ctx, body: Rect, state: &ShellState) -> bool {
         format!("{} AETHERIS", glyph::AETHERIS),
     );
     ctx.scene.paragraph(
-        Rect::new(body.x, body.y + line * 2.0, body.w, line * 6.0),
+        Rect::new(body.x, body.y + line * 2.0, body.w, line * 4.2),
         ctx.small(),
         t.text_secondary,
-        "Not paired. Open Settings → Aetheris, enter your instance URL and the 8-character code from the web app's Settings → Devices (choose Desktop).",
+        "Not paired. Enter your instance URL and the 8-character code from the web app's Settings → Devices (choose Desktop).",
+    );
+    let bw = (ctx.char_w() * 20.0).min(body.w);
+    ctx.button(
+        Rect::new(body.x, body.y + line * 6.5, bw, line * 1.5),
+        "PAIR THIS DESKTOP",
+        HitTarget::Bar(crate::hit::BarItem::Aetheris),
+        false,
+        true,
     );
     true
 }

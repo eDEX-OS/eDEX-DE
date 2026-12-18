@@ -488,6 +488,11 @@ pub fn click(
         }
         OverlayKind::LeftSidebar | OverlayKind::RightSidebar | OverlayKind::Terminal => {
             match target {
+                HitTarget::Bar(item) => {
+                    app.close_overlay(platform);
+                    crate::desktop::bar_click(app, platform, item, btn);
+                    return;
+                }
                 HitTarget::Sidebar(item) => {
                     let w = app
                         .active_output_index()
