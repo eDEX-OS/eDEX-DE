@@ -31,7 +31,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             preset: crate::preset::DEFAULT_PRESET.into(),
-            theme: "tron".into(),
+            theme: "edex".into(),
             font: "JetBrainsMono Nerd Font".into(),
             font_size: 14.0,
             border_glow: 0.8,

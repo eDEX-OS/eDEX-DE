@@ -77,8 +77,7 @@ pub fn theme_for(preset: &Preset, themes: &BTreeMap<String, Theme>) -> Theme {
         .unwrap_or_else(ui::theme::builtin_tron);
     theme.glow = preset.surfaces.glow;
     if let Some(c) = ui::geometry::parse_color(&preset.palette.accent) {
-        theme.border = c;
-        theme.cursor = c;
+        theme = theme.with_accent(c);
     }
     theme
 }

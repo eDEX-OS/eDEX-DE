@@ -1039,8 +1039,13 @@ impl App {
             .themes
             .get(&c.appearance.theme)
             .cloned()
-            .unwrap_or_else(builtin_tron);
-        self.state.theme = theme;
+            .unwrap_or_else(ui::theme::builtin_edex);
+        // One accent everywhere (the preset's, or the wallpaper's when it asks for that).
+        self.state.theme = match crate::desktop::accent(self) {
+            Some(a) => theme.with_accent(a),
+            None => theme,
+        };
+        let c = &self.config;
         self.state.theme.glow = c.appearance.border_glow;
         if self.opts.smoke.is_none() {
             publish_greeter_theme(&self.state.theme.name);

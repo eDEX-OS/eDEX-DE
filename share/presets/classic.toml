@@ -3,7 +3,10 @@ name = "Classic eDEX"
 description = "The full eDEX-UI canvas: file and system panels around the terminal, scanlines and glow, square corners."
 
 [palette]
-theme = "tron"
+# The house style: dark base + one accent. Change the accent here or in Settings → Look.
+theme = "edex"
+accent = "#00d4ff"
+accent_from_wallpaper = false
 
 [typography]
 ui_font = "JetBrainsMono Nerd Font"

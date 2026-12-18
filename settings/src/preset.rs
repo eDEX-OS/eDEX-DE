@@ -40,9 +40,9 @@ pub struct Palette {
 impl Default for Palette {
     fn default() -> Self {
         Self {
-            theme: "tron".into(),
+            theme: "edex".into(),
             accent_from_wallpaper: false,
-            accent: String::new(),
+            accent: "#00d4ff".into(),
         }
     }
 }

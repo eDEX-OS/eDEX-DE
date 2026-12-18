@@ -3,8 +3,10 @@ name = "Modern"
 description = "Rounded frosted panels, a sans UI font, a floating pill bar, an autohide dock and soft spring animations."
 
 [palette]
-theme = "nord"
-accent_from_wallpaper = true
+# The house style: dark base + one accent. Change the accent here or in Settings → Look.
+theme = "edex"
+accent = "#00d4ff"
+accent_from_wallpaper = false
 
 [typography]
 ui_font = "Inter"

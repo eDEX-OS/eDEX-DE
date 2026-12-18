@@ -127,17 +127,18 @@ pub fn apply_look(app: &mut App) {
     }
     app.state.look = look;
     ensure_wallpaper(app);
-    // Accent: an explicit override, else the wallpaper's (when the preset asks for it).
-    let accent = ui::geometry::parse_color(&p.palette.accent).or_else(|| {
-        p.palette
-            .accent_from_wallpaper
-            .then(|| wallpaper_accent(app))
-            .flatten()
-    });
-    if let Some(c) = accent {
-        app.state.theme.border = c;
-        app.state.theme.cursor = c;
+}
+
+/// The accent for the theme: the preset's `palette.accent`, or the wallpaper's when the preset
+/// asks for that and one is loaded.
+pub fn accent(app: &App) -> Option<ui::Color> {
+    let p = &app.desktop.preset;
+    if p.palette.accent_from_wallpaper {
+        if let Some(c) = wallpaper_accent(app) {
+            return Some(c);
+        }
     }
+    ui::geometry::parse_color(&p.palette.accent)
 }
 
 /// Hyprland look values for the export.
