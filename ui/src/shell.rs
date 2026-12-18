@@ -160,6 +160,56 @@ fn draw_wallpaper(ctx: &mut Ctx, screen: Rect, layout: &PanelLayout, state: &She
     );
 }
 
+/// The classic status bar and top bar, on their own Top-layer surface (`width`×`height` at the
+/// layout's origin) so they stay clickable over maximized windows.
+pub fn render_classic_bars(
+    state: &ShellState,
+    width: f32,
+    height: f32,
+    layout: &PanelLayout,
+) -> Rendered {
+    let mut scene = Scene::new(width, height, state.theme.background);
+    let mut hits = HitMap::default();
+    {
+        let mut ctx = Ctx {
+            scene: &mut scene,
+            hits: &mut hits,
+            theme: &state.theme,
+            metrics: &state.metrics,
+            pulse: state.pulse(),
+        };
+        let origin = layout.status_bar.union(layout.top_bar);
+        let shift = |r: Rect| Rect::new(r.x - origin.x, r.y - origin.y, r.w, r.h);
+        panels::statusbar::draw(&mut ctx, shift(layout.status_bar), state);
+        panels::topbar::draw(&mut ctx, shift(layout.top_bar), state);
+    }
+    Rendered { scene, hits }
+}
+
+/// One panel resize handle on its own Top-layer surface.
+pub fn render_handle(
+    state: &ShellState,
+    width: f32,
+    height: f32,
+    handle: ResizeHandle,
+) -> Rendered {
+    // Transparent apart from the grip: the panel's own edge shows through.
+    let mut scene = Scene::new(width, height, [0.0, 0.0, 0.0, 0.0]);
+    let mut hits = HitMap::default();
+    let t = &state.theme;
+    let active = state.resize.dragging == Some(handle) || state.resize.hover == Some(handle);
+    let grip_h = 56.0f32.min(height);
+    scene.fill(
+        Rect::new(width / 2.0 - 1.5, (height - grip_h) / 2.0, 3.0, grip_h),
+        with_alpha(t.border, if active { 1.0 } else { 0.45 }),
+    );
+    hits.push(
+        Rect::new(0.0, 0.0, width, height),
+        HitTarget::ResizeHandle(handle),
+    );
+    Rendered { scene, hits }
+}
+
 fn draw_handles(ctx: &mut Ctx, layout: &PanelLayout, state: &ShellState) {
     let t = ctx.theme;
     for (rect, handle) in [

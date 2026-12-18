@@ -411,6 +411,21 @@ fn hoverable(t: HitTarget) -> bool {
     )
 }
 
+/// Move a panel boundary to output x `gx` while a resize handle is dragged.
+fn resize_drag(app: &mut App, platform: &mut Platform<AppEvent>, handle: ResizeHandle, gx: f32) {
+    let Some(layout) = app.primary().and_then(|o| o.layout.as_ref()) else {
+        return;
+    };
+    let frac = layout.split_from_x(gx);
+    match handle {
+        ResizeHandle::FsTerminal => app.config.layout.fs_split = frac.clamp(0.08, 0.5),
+        ResizeHandle::TerminalSysinfo => app.config.layout.sysinfo_split = frac.clamp(0.5, 0.95),
+    }
+    app.state.layout_cfg.fs_split = app.config.layout.fs_split;
+    app.state.layout_cfg.sysinfo_split = app.config.layout.sysinfo_split;
+    app.relayout(platform);
+}
+
 pub fn pointer_motion(
     app: &mut App,
     platform: &mut Platform<AppEvent>,
@@ -420,6 +435,21 @@ pub fn pointer_motion(
 ) {
     let role = platform.surface_role(surface);
     update_hover(app, surface, x, y);
+    // Resize handles live on their own Top-layer surfaces: drag in output coordinates.
+    if role == Some(SurfaceRole::Strip) && app.handle_of(surface).is_some() {
+        let (ox, _) = app.surface_origin(surface);
+        if let Some(handle) = app.state.resize.dragging {
+            resize_drag(app, platform, handle, ox + x as f32);
+        } else {
+            let h = app.handle_of(surface);
+            if app.state.resize.hover != h {
+                app.state.resize.hover = h;
+                app.mark_canvas_dirty();
+            }
+        }
+        platform.set_cursor(Cursor::ColResize);
+        return;
+    }
     if role != Some(SurfaceRole::Canvas) {
         let t = hit(app, surface, x, y);
         platform.set_cursor(if matches!(t, HitTarget::None | HitTarget::OverlayPanel) {
@@ -431,22 +461,7 @@ pub fn pointer_motion(
     }
     // Resize drag in progress.
     if let Some(handle) = app.state.resize.dragging {
-        let Some(shell) = app.outputs.iter().find(|o| o.canvas == surface) else {
-            return;
-        };
-        let Some(layout) = shell.layout.as_ref() else {
-            return;
-        };
-        let frac = layout.split_from_x(x as f32);
-        match handle {
-            ResizeHandle::FsTerminal => app.config.layout.fs_split = frac.clamp(0.08, 0.5),
-            ResizeHandle::TerminalSysinfo => {
-                app.config.layout.sysinfo_split = frac.clamp(0.5, 0.95)
-            }
-        }
-        app.state.layout_cfg.fs_split = app.config.layout.fs_split;
-        app.state.layout_cfg.sysinfo_split = app.config.layout.sysinfo_split;
-        app.relayout(platform);
+        resize_drag(app, platform, handle, x as f32);
         return;
     }
     let target = hit(app, surface, x, y);
@@ -550,6 +565,9 @@ pub fn pointer_button(
 fn bar_hit_under(app: &App, overlay: SurfaceId, x: f64, y: f64) -> Option<(SurfaceId, HitTarget)> {
     let shell = app.outputs.iter().find(|o| o.overlay == Some(overlay))?;
     let mut surfaces = Vec::new();
+    if let Some((chrome, _)) = shell.chrome {
+        surfaces.push(chrome);
+    }
     if let Some((strip, rect)) = shell.strip {
         if rect.y <= 0.0 {
             surfaces.push(strip);
@@ -781,6 +799,27 @@ fn canvas_click(
         HitTarget::Status(item) => {
             let anchor = popover_anchor(app, surface, target, x);
             status_click(app, platform, item, btn, anchor)
+        }
+        // Desktop bar: system monitor and (right-click) media drop down like the status icons.
+        HitTarget::Bar(ui::hit::BarItem::Sysmon) => {
+            let anchor = popover_anchor(app, surface, target, x);
+            crate::popover::open(
+                app,
+                platform,
+                crate::popover::Pop::System,
+                anchor.0,
+                anchor.1,
+            )
+        }
+        HitTarget::Bar(ui::hit::BarItem::Media) if btn == button::RIGHT => {
+            let anchor = popover_anchor(app, surface, target, x);
+            crate::popover::open(
+                app,
+                platform,
+                crate::popover::Pop::Media,
+                anchor.0,
+                anchor.1,
+            )
         }
         HitTarget::Bar(item) => crate::desktop::bar_click(app, platform, item, btn),
         HitTarget::Tray(i) => {

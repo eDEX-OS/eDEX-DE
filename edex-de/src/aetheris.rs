@@ -62,6 +62,10 @@ pub struct AeState {
     allow: Vec<String>,
     recorder: Option<(std::process::Child, PathBuf)>,
     pub token: Option<String>,
+    /// When to retry the thread list and history after a network error (they are one-shot
+    /// requests, unlike the stream, which reconnects by itself), and the current backoff.
+    retry_at: Option<std::time::Instant>,
+    retry_backoff_s: u64,
     /// Last time the owner typed or clicked in the chat.
     last_use: Option<std::time::Instant>,
     /// Last presence heartbeat, and whether the server was last told "active".
@@ -92,6 +96,19 @@ fn chat_visible(app: &App) -> bool {
 pub fn touch(app: &mut App) {
     app.ae.last_use = Some(std::time::Instant::now());
     presence_tick(app);
+}
+
+/// Once a second: retry the thread list and history after a network error.
+pub fn retry_tick(app: &mut App) {
+    if app
+        .ae
+        .retry_at
+        .is_some_and(|t| std::time::Instant::now() >= t)
+    {
+        app.ae.retry_at = None;
+        refresh_threads(app);
+        load_history(app);
+    }
 }
 
 /// Once a second: send `active:true` every minute while the chat is in use, and `active:false`
@@ -380,6 +397,7 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
             Err(e) => app.state.settings.status = Some(format!("pairing failed: {e}")),
         },
         AeEvent::Threads(threads) => {
+            app.ae.retry_backoff_s = 3;
             app.state.ae.threads = threads
                 .iter()
                 .filter(|t| !t.archived)
@@ -416,6 +434,12 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
             );
         }
         AeEvent::History(thread, events) => {
+            app.ae.retry_backoff_s = 3;
+            if app.state.ae.status_line.starts_with("offline: retrying")
+                || app.state.ae.status_line.starts_with("history:")
+            {
+                app.state.ae.status_line = "connected".into();
+            }
             if thread == app.state.ae.thread {
                 app.state.ae.items.clear();
                 app.ae.seen.clear();
@@ -448,7 +472,17 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
         }
         AeEvent::Error(e) => {
             warn!("aetheris: {e}");
-            app.state.ae.status_line = e;
+            // A lookup or connection failure at login (network not up yet, DNS still
+            // starting) must not stick: try the list and the history again, backing off.
+            if (e.starts_with("history:") || e.starts_with("threads:")) && e.contains("network") {
+                let b = app.ae.retry_backoff_s.clamp(3, 60);
+                app.ae.retry_at =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(b));
+                app.ae.retry_backoff_s = (b * 2).min(60);
+                app.state.ae.status_line = format!("offline: retrying in {b} s ({e})");
+            } else {
+                app.state.ae.status_line = e;
+            }
         }
     }
     sync_status(app);
@@ -701,13 +735,19 @@ pub fn notification_action(app: &mut App, platform: &mut Platform<AppEvent>, key
 
 /// Show the chat on `thread`.
 pub fn open_thread(app: &mut App, platform: &mut Platform<AppEvent>, thread: &str) {
-    // Classic layout with an Aetheris panel tab: show it there instead of the sidebar.
+    // Classic layout with an Aetheris panel tab: show it there instead of the sidebar, and
+    // bring the eDEX canvas in front of the windows covering it (the tab was selected behind
+    // a maximised browser, so "Open" seemed to do nothing).
     if !app.state.look.is_desktop() && crate::panels::show_chat(app, platform) {
         if app.state.ae.thread != thread {
             app.state.ae.thread = thread.to_string();
             app.state.ae.scroll = 0;
             load_history(app);
         }
+        app.bring_terminal_forward(platform);
+        app.state.focus = ui::state::PanelFocus::Aetheris;
+        app.state.ae.editing = true;
+        touch(app);
         return;
     }
     if let Some(i) = app

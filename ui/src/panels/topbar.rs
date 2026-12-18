@@ -39,7 +39,7 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
 
     // Host
     let host = format!("{}@{}", state.username, state.hostname);
-    let host_w = (host.chars().count() as f32 * ctx.metrics.cell_w * 0.95).round() + 8.0;
+    let host_w = ctx.text_w(&host, ctx.font()).round() + 8.0;
     ctx.label(Rect::new(x, ty, host_w, line), &host, t.text_secondary);
     x += host_w + 16.0;
 
@@ -96,7 +96,8 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
 
     // Clock / date
     let clock = format!("{}  {}", state.date, state.clock);
-    let clock_w = (clock.chars().count() as f32 * ctx.metrics.cell_w).round() + 12.0;
+    // Measured from the UI font (bold runs a little wider), so it never clips at the edge.
+    let clock_w = (ctx.text_w(&clock, ctx.metrics.ui_font) * 1.08).round() + 12.0;
     let cr = Rect::new(right - clock_w, ty, clock_w, line);
     ctx.scene
         .text_bold(cr, ctx.metrics.ui_font, t.text_primary, Align::Right, clock);
@@ -105,7 +106,7 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
 
     // Keyboard layout
     let kb = state.kb_layout.to_ascii_uppercase();
-    let kb_w = (kb.chars().count() as f32 * ctx.metrics.cell_w).round() + 8.0;
+    let kb_w = ctx.text_w(&kb, ctx.font()).round() + 8.0;
     ctx.label_right(
         Rect::new(right - kb_w, ty, kb_w, line),
         &kb,

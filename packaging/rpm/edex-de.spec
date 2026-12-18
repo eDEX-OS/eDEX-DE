@@ -86,6 +86,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sat Dec 19 2026 eDEX-OS <edex-de@github.com> - 4.7.1-1
+- Aetheris retry after network errors; notification Open fix
+
 * Sat Dec 19 2026 eDEX-OS <edex-de@github.com> - 4.7.0-1
 - Notifications popover; timed do not disturb
 

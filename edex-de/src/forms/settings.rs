@@ -260,7 +260,7 @@ pub fn rebuild(app: &mut App) {
     let mut form = form;
     if app.popover.is_some() {
         form.sections
-            .retain(|s| !matches!(s.title.as_str(), "VPN" | "Idle" | "Lid"));
+            .retain(|s| !matches!(s.title.as_str(), "VPN" | "Idle" | "Lid" | "Connections"));
     }
     let forms: &mut TabbedForms = &mut app.state.settings;
     // Preserve in-progress text edits.
@@ -1249,6 +1249,25 @@ fn services(app: &App) -> Form {
 
 const LAYOUTS: [&str; 3] = ["dwindle", "master", "scrolling"];
 
+/// What a bind does, readably: its description, else the dispatcher without Hyprland's Lua
+/// wrapper ("HL.Dispatcher(exec_cmd) 12" → "exec_cmd"; the number is an internal handle).
+pub(crate) fn bind_action(description: &str, dispatcher: &str, arg: &str) -> String {
+    if !description.trim().is_empty() {
+        return description.trim().to_string();
+    }
+    let name = dispatcher
+        .trim()
+        .strip_prefix("HL.Dispatcher(")
+        .and_then(|d| d.strip_suffix(')'))
+        .unwrap_or(dispatcher.trim());
+    let arg = arg.trim();
+    if arg.is_empty() || arg.bytes().all(|b| b.is_ascii_digit()) {
+        name.replace('_', " ")
+    } else {
+        format!("{} {arg}", name.replace('_', " "))
+    }
+}
+
 fn wm(app: &App) -> Form {
     let c = &app.config.wm;
     let binds = app
@@ -1259,14 +1278,13 @@ fn wm(app: &App) -> Form {
             let mut lines: Vec<String> = b
                 .iter()
                 .filter(|x| !x.description.is_empty() || !x.dispatcher.is_empty())
-                .take(60)
+                .take(80)
                 .map(|x| {
                     format!(
-                        "{}{}  →  {} {}",
+                        "{}{}  →  {}",
                         modmask_name(x.modmask),
                         x.key,
-                        x.dispatcher,
-                        x.arg
+                        bind_action(&x.description, &x.dispatcher, &x.arg)
                     )
                 })
                 .collect();
@@ -2303,5 +2321,20 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         // WM
         id::RELOAD => app.export_hypr(),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod bind_tests {
+    use super::bind_action;
+
+    #[test]
+    fn readable_binds() {
+        assert_eq!(
+            bind_action("Close window", "HL.Dispatcher(window.close)", "3"),
+            "Close window"
+        );
+        assert_eq!(bind_action("", "HL.Dispatcher(exec_cmd)", "12"), "exec cmd");
+        assert_eq!(bind_action("", "exec", "kitty"), "exec kitty");
     }
 }

@@ -135,7 +135,7 @@ impl PanelLayout {
             .round()
             .clamp(min_sys_x, max_sys_x);
 
-        let handle_w = 6.0;
+        let handle_w = 8.0;
         let terminal = Rect::new(fs_w, panel_y, (sys_x - fs_w).max(0.0), panel_h);
         let strip = terminal.inset(PANEL_INSET);
         let tab_strip = Rect::new(strip.x, strip.y, strip.w, tab_bar_height(metrics.line));
@@ -149,8 +149,10 @@ impl PanelLayout {
             tab_strip,
             sysinfo: Rect::new(sys_x, panel_y, (width - sys_x).max(0.0), panel_h),
             keyboard: Rect::new(0.0, height - keyboard_h, width, keyboard_h),
-            fs_handle: Rect::new(fs_w - handle_w / 2.0, panel_y, handle_w, panel_h),
-            sysinfo_handle: Rect::new(sys_x - handle_w / 2.0, panel_y, handle_w, panel_h),
+            // Inside the panels' own edges: windows tile from those edges, so a handle across
+            // the boundary would be half under the window.
+            fs_handle: Rect::new(fs_w - handle_w, panel_y, handle_w, panel_h),
+            sysinfo_handle: Rect::new(sys_x, panel_y, handle_w, panel_h),
             key_h,
         }
     }

@@ -12,6 +12,24 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// The smallest rect containing both (an empty one is ignored).
+    pub fn union(&self, o: Rect) -> Rect {
+        if o.w <= 0.0 || o.h <= 0.0 {
+            return *self;
+        }
+        if self.w <= 0.0 || self.h <= 0.0 {
+            return o;
+        }
+        let x = self.x.min(o.x);
+        let y = self.y.min(o.y);
+        Rect::new(
+            x,
+            y,
+            self.right().max(o.right()) - x,
+            self.bottom().max(o.bottom()) - y,
+        )
+    }
+
     pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Self { x, y, w, h }
     }
