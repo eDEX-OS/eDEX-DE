@@ -405,8 +405,9 @@ fn truncate(s: &str, n: usize) -> String {
 }
 
 fn text_w(ctx: &Ctx, text: &str) -> f32 {
-    // Glyph-width estimate from the mono cell width (UI fonts are close enough for layout).
-    (unicode_width::UnicodeWidthStr::width(text).max(1) as f32 * ctx.metrics.cell_w * 0.95).ceil()
+    // Measured advances of the UI font at the bar's text size (the mono-cell estimate clipped
+    // the clock at the screen edge with proportional fonts).
+    ctx.text_w(text, ctx.small()).ceil() + 2.0
 }
 
 fn part_w(ctx: &Ctx, p: &Part, h: f32) -> f32 {

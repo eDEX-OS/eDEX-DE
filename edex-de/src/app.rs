@@ -56,6 +56,11 @@ pub struct OutputShell {
     pub toast: Option<SurfaceId>,
     /// Tab strip bar (Top layer) and the logical rect it currently occupies.
     pub strip: Option<(SurfaceId, ui::geometry::Rect)>,
+    /// Classic layout: the status bar + top bar on a Top-layer surface, and the two panel
+    /// resize handles, so they stay clickable over maximized / fullscreen-maximized windows
+    /// (Hyprland stops sending pointer input to background layers then).
+    pub chrome: Option<(SurfaceId, ui::geometry::Rect)>,
+    pub handles: [Option<(SurfaceId, ui::geometry::Rect)>; 2],
     /// Dock surface (desktop mode with a dock).
     pub dock: Option<SurfaceId>,
     pub layout: Option<PanelLayout>,
@@ -487,6 +492,8 @@ impl App {
             overlay: None,
             toast: None,
             strip: None,
+            chrome: None,
+            handles: [None, None],
             dock: None,
             layout: Some(layout),
             size: (lw as u32, lh as u32),
@@ -503,6 +510,8 @@ impl App {
             .chain(shell.overlay)
             .chain(shell.toast)
             .chain(shell.strip.map(|(id, _)| id))
+            .chain(shell.chrome.map(|(id, _)| id))
+            .chain(shell.handles.iter().flatten().map(|(id, _)| *id))
             .chain(shell.dock)
         {
             platform.destroy_surface(id);
@@ -539,6 +548,8 @@ impl App {
                 || o.overlay == Some(id)
                 || o.toast == Some(id)
                 || o.strip.is_some_and(|(s, _)| s == id)
+                || o.chrome.is_some_and(|(s, _)| s == id)
+                || o.handles.iter().flatten().any(|(s, _)| *s == id)
                 || o.dock == Some(id)
                 || o.reservers.contains(&id)
         })
@@ -618,6 +629,9 @@ impl App {
             if let Some((id, _)) = shell.strip {
                 self.dirty.insert(id);
             }
+            for (id, _) in shell.chrome.iter().chain(shell.handles.iter().flatten()) {
+                self.dirty.insert(*id);
+            }
             if live_overlay {
                 if let Some(o) = shell.overlay {
                     self.dirty.insert(o);
@@ -670,7 +684,67 @@ impl App {
                     }
                 }
             }
+            // Classic chrome: status + top bar, and the resize handles (not while apps have the
+            // side panels' space).
+            let classic = !layout.is_desktop();
+            let bars = layout.status_bar.union(layout.top_bar);
+            let want_bars = classic && bars.w > 0.0 && bars.h > 0.0;
+            sync_one(
+                platform,
+                &mut self.dirty,
+                shell.output,
+                &mut shell.chrome,
+                want_bars.then_some(bars),
+            );
+            let show_handles = classic && !(wide && i == 0);
+            for (slot, rect) in shell
+                .handles
+                .iter_mut()
+                .zip([layout.fs_handle, layout.sysinfo_handle])
+            {
+                let want = (show_handles && rect.w > 0.0 && rect.h > 0.0).then_some(rect);
+                sync_one(platform, &mut self.dirty, shell.output, slot, want);
+            }
         }
+    }
+
+    /// The logical rect of a classic chrome surface.
+    pub fn chrome_rect(&self, id: SurfaceId) -> Option<ui::geometry::Rect> {
+        self.outputs
+            .iter()
+            .find_map(|o| o.chrome.filter(|(s, _)| *s == id).map(|(_, r)| r))
+    }
+
+    /// Which resize handle a handle surface is.
+    pub fn handle_of(&self, id: SurfaceId) -> Option<ui::hit::ResizeHandle> {
+        self.outputs.iter().find_map(|o| {
+            o.handles.iter().enumerate().find_map(|(i, h)| {
+                h.filter(|(s, _)| *s == id).map(|_| {
+                    if i == 0 {
+                        ui::hit::ResizeHandle::FsTerminal
+                    } else {
+                        ui::hit::ResizeHandle::TerminalSysinfo
+                    }
+                })
+            })
+        })
+    }
+
+    /// Top-left of a surface in its output's logical coordinates.
+    pub fn surface_origin(&self, id: SurfaceId) -> (f32, f32) {
+        for o in &self.outputs {
+            for (s, r) in o
+                .strip
+                .iter()
+                .chain(o.chrome.iter())
+                .chain(o.handles.iter().flatten())
+            {
+                if *s == id {
+                    return (r.x, r.y);
+                }
+            }
+        }
+        (0.0, 0.0)
     }
 
     /// Dock surfaces (desktop mode).
@@ -1044,6 +1118,20 @@ impl App {
             }
             SurfaceRole::Toast => render_toasts(&self.state, wf, hf),
             SurfaceRole::Dock => Some(ui::shell::render_dock(&self.state, wf, hf)),
+            SurfaceRole::Strip if self.chrome_rect(id).is_some() => {
+                let layout = self
+                    .outputs
+                    .iter()
+                    .find(|o| o.chrome.is_some_and(|(s, _)| s == id))
+                    .and_then(|o| o.layout);
+                layout.map(|l| ui::shell::render_classic_bars(&self.state, wf, hf, &l))
+            }
+            SurfaceRole::Strip if self.handle_of(id).is_some() => {
+                let h = self
+                    .handle_of(id)
+                    .unwrap_or(ui::hit::ResizeHandle::FsTerminal);
+                Some(ui::shell::render_handle(&self.state, wf, hf, h))
+            }
             SurfaceRole::Strip => {
                 let bar = self
                     .outputs
@@ -2063,4 +2151,46 @@ fn launch_failure_text(f: &launcher::runner::LaunchFailure) -> (String, String) 
     }
     body.push_str(&format!("\nFull output: journalctl --user -t {tag}"));
     (format!("{prog} failed to start"), body)
+}
+
+/// Create, move or destroy one Top-layer chrome surface to match `want`.
+fn sync_one(
+    platform: &mut Platform<AppEvent>,
+    dirty: &mut std::collections::HashSet<SurfaceId>,
+    output: platform::OutputId,
+    slot: &mut Option<(SurfaceId, ui::geometry::Rect)>,
+    want: Option<ui::geometry::Rect>,
+) {
+    match (slot.as_ref().copied(), want) {
+        (Some((id, old)), Some(r)) if old == r => {
+            dirty.insert(id);
+        }
+        (Some((id, _)), Some(r)) => {
+            platform.set_layer_margin(id, (r.y.round() as i32, 0, 0, r.x.round() as i32));
+            platform.set_layer_size(id, r.w.round().max(1.0) as u32, r.h.round().max(1.0) as u32);
+            *slot = Some((id, r));
+            dirty.insert(id);
+        }
+        (Some((id, _)), None) => {
+            platform.destroy_surface(id);
+            dirty.remove(&id);
+            *slot = None;
+        }
+        (None, Some(r)) => {
+            match platform.create_layer_surface(LayerSpec::strip(
+                output,
+                r.x.round() as i32,
+                r.y.round() as i32,
+                r.w.round().max(1.0) as u32,
+                r.h.round().max(1.0) as u32,
+            )) {
+                Ok(id) => {
+                    *slot = Some((id, r));
+                    dirty.insert(id);
+                }
+                Err(e) => warn!("cannot create a chrome surface: {e:#}"),
+            }
+        }
+        (None, None) => {}
+    }
 }

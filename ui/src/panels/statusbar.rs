@@ -26,7 +26,6 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
     );
     let size = ctx.small();
     let line = rect.h;
-    let cw = ctx.metrics.cell_w * 0.9;
 
     let on = |b: bool| if b { t.accent } else { t.text_dim };
     let mut left: Vec<Indicator> = vec![
@@ -87,7 +86,7 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
 
     let mut x = rect.x + 12.0;
     for ind in &left {
-        let w = (ind.text.chars().count() as f32 * cw).round() + 8.0;
+        let w = ctx.text_w(&ind.text, size).round() + 8.0;
         let r = Rect::new(x, rect.y, w, line);
         ctx.scene.text_aligned(
             Rect::new(
@@ -182,7 +181,7 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
     ];
     let mut rx = rect.right() - 12.0;
     for ind in &right {
-        let w = (ind.text.chars().count() as f32 * cw).round() + 8.0;
+        let w = ctx.text_w(&ind.text, size).round() + 8.0;
         let r = Rect::new(rx - w, rect.y, w, line);
         ctx.scene.text_aligned(
             Rect::new(

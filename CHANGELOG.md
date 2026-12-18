@@ -12,6 +12,22 @@
   behind a maximised window, so nothing seemed to happen; it now brings the eDEX canvas to the
   front (minimising the windows covering it, like the terminal tabs) and puts the cursor in the
   message box.
+* **The classic bars and the panel resize handles work while a window is maximized or
+  fullscreen-maximized.** Hyprland stops sending pointer input to background layers then, and
+  the classic status bar, top bar (workspace numbers, clock, status icons) and resize handles
+  were drawn on the background canvas. They now sit on their own Top-layer surfaces: workspace
+  buttons, popovers and dragging the file/system panel edges work with apps open. The handles
+  moved fully inside the panels' edges (they straddled the boundary, half under the window).
+* **Every status icon opens its popover** in the classic and desktop bars (the laptop was
+  still on 4.2.0, before the popovers). The Wi-Fi popover is trimmed to the Wi-Fi switch, the
+  network list with connect/disconnect and the password field; saved connections stay on the
+  full page. The desktop bar's system monitor opens the system popover, right-click on media the
+  media popover.
+* **The clock is no longer cut off** at the right edge: bar text widths are measured from the
+  UI font instead of the terminal cell width, in the classic top bar, status bar and desktop bar.
+* **Readable key bindings** in Settings → Window Manager: every eDEX bind now has a Hyprland
+  description ("Close window", "Workspace 3", "Screenshot region to clipboard", …) shown instead
+  of Lua's "HL.Dispatcher(exec_cmd) 12".
 
 ## 4.7.0 — 2026-12-19
 
