@@ -26,6 +26,7 @@ pub fn tab_label(id: &str) -> &'static str {
         "calendar" => "CALENDAR",
         "media" => "MEDIA",
         "quick-toggles" => "TOGGLES",
+        "notes" => "NOTES",
         _ => "?",
     }
 }
@@ -39,6 +40,7 @@ pub fn menu_label(id: &str) -> &'static str {
         "calendar" => "Calendar",
         "media" => "Media player",
         "quick-toggles" => "Quick toggles and sliders",
+        "notes" => "Quick notes",
         _ => "?",
     }
 }
@@ -283,6 +285,10 @@ fn draw_tab(
             aetheris::draw_chat_focused(ctx, inner, state, editing)
         }
         "agents" => aetheris::draw_agents(ctx, inner, state),
+        "notes" => {
+            let editing = state.focus == PanelFocus::Notes && state.shell_focused;
+            crate::panels::notes::draw(ctx, inner, state, editing)
+        }
         "notifications" => notifications::draw_list(ctx, inner, state),
         "calendar" => {
             let h = inner.h.min(line * 10.0);

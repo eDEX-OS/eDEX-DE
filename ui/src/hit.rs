@@ -68,6 +68,8 @@ pub enum SidebarItem {
     AeOption(usize, usize),
     AeScrollUp,
     AeScrollDown,
+    /// The quick notes editor.
+    NotesArea,
 }
 
 /// Which classic side panel.

@@ -205,7 +205,7 @@ pub const SIDEBAR_WIDGETS: [&str; 9] = [
 /// Panels the classic layout's side panels can hold as tabs. `filesystem` is the left panel's
 /// permanent tab and `system` the right one's; the others can be added with "+" (each at most
 /// once, on either side).
-pub const CLASSIC_PANELS: [&str; 8] = [
+pub const CLASSIC_PANELS: [&str; 9] = [
     "filesystem",
     "system",
     "aetheris",
@@ -214,6 +214,7 @@ pub const CLASSIC_PANELS: [&str; 8] = [
     "calendar",
     "media",
     "quick-toggles",
+    "notes",
 ];
 
 /// The permanent tab of the left (`true`) or right classic side panel.

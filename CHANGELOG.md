@@ -10,7 +10,13 @@
   under `~/.cache/edex-de/art`) and the elapsed / total time.
 * **Live readout in the classic status bar**: CPU load and temperature, RAM, and the busiest GPU
   with its temperature, in the free middle of the bar (turns amber when the CPU runs hot).
+* **Quick notes.** A new "Quick notes" panel (classic side panels, "+" menu): a wrapping
+  plain-text scratchpad with caret, selection, Up/Down between lines, copy/paste and a
+  line/word count, saved by itself a second after you stop typing (and at exit) to
+  `~/.local/share/edex-de/notes.md`. Escape gives the keyboard back to the terminal.
 * Fix: the BT item in the classic status bar opened the network page instead of Bluetooth.
+* Fix: Shift+Enter in the Aetheris message box now really starts a new line (4.1.4 dropped the
+  newline).
 
 ## 4.3.0 — 2026-12-18
 

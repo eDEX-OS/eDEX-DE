@@ -776,7 +776,8 @@ pub fn sidebar_click(
         | SidebarItem::ClearNotifications
         | SidebarItem::FsEntry(_)
         | SidebarItem::FsParent
-        | SidebarItem::Panel => {}
+        | SidebarItem::Panel
+        | SidebarItem::NotesArea => {}
         SidebarItem::AeThread(_)
         | SidebarItem::AeInput
         | SidebarItem::AeSend

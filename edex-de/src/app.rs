@@ -94,6 +94,8 @@ pub struct App {
     /// left (fading out).
     pub hover: Option<(SurfaceId, ui::geometry::Rect, Instant)>,
     pub hover_out: Option<(SurfaceId, ui::geometry::Rect, Instant)>,
+    /// Last quick-notes keystroke (autosave waits for a pause).
+    pub notes_edited: Option<Instant>,
     pub opts: RunOptions,
     pub config: Config,
     pub watcher: Option<ConfigWatcher>,
@@ -297,6 +299,7 @@ impl App {
             popover_just_closed: None,
             hover: None,
             hover_out: None,
+            notes_edited: None,
             opts,
             config,
             watcher,
@@ -383,6 +386,7 @@ impl App {
         app.system.send(SysRequest::BluetoothQuery);
         app.system.send(SysRequest::PowerQuery);
 
+        crate::notes::load(&mut app);
         for out in platform.outputs() {
             app.add_output(platform, out.id);
         }
@@ -1503,6 +1507,7 @@ impl App {
                 }
                 self.tick_clock();
                 crate::aetheris::presence_tick(self);
+                crate::notes::autosave(self, false);
                 if self.watcher.as_ref().is_some_and(|w| w.changed()) {
                     self.reload_config(platform);
                 }
@@ -1767,6 +1772,8 @@ impl App {
                     self.mark_overlay_dirty();
                 } else if self.state.focus == ui::state::PanelFocus::Aetheris {
                     crate::panels::paste(self, &text);
+                } else if self.state.focus == ui::state::PanelFocus::Notes {
+                    crate::notes::paste(self, &text);
                 } else {
                     self.terminal.paste(&text);
                 }
@@ -1971,6 +1978,7 @@ pub fn run(opts: RunOptions) -> Result<i32> {
             last_flush = Instant::now();
         }
     }
+    crate::notes::autosave(&mut app, true);
     app.shutdown();
     if smoke.is_some() {
         let report = crate::ipc_handler::state_json(&app, &platform);

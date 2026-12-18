@@ -66,7 +66,12 @@ impl Cursor {
 pub fn insert(value: &mut String, cur: &mut Cursor, text: &str) {
     cur.clamp(value);
     cur.delete_selection(value);
-    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    // Newlines and tabs are kept for multi-line editors (chat composer, notes); single-line
+    // fields filter pasted text before it gets here.
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .collect();
     let b = byte(value, cur.caret);
     value.insert_str(b, &text);
     cur.caret += len(&text);

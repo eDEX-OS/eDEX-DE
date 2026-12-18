@@ -321,6 +321,8 @@ pub enum PanelFocus {
     Filesystem,
     /// The Aetheris composer in a classic side panel tab.
     Aetheris,
+    /// The quick notes editor in a classic side panel tab.
+    Notes,
 }
 
 /// The "+" menu of a classic side panel: the panels that can be added (ids).
@@ -452,6 +454,17 @@ pub struct PowerMenuState {
     pub confirm: Option<PowerAction>,
 }
 
+/// Quick notes (a classic side panel tab), saved to `~/.local/share/edex-de/notes.md`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NotesView {
+    pub text: String,
+    /// Caret and selection anchor (char indices).
+    pub caret: usize,
+    pub anchor: Option<usize>,
+    /// Edits not written to disk yet.
+    pub unsaved: bool,
+}
+
 /// What a bar popover shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PopoverSource {
@@ -578,6 +591,7 @@ pub struct ShellState {
     pub motion: MotionState,
     /// The open bar popover (with `overlay == Some(Popover)`).
     pub popover: Option<PopoverView>,
+    pub notes: NotesView,
     pub theme: Theme,
     pub metrics: Metrics,
     pub layout_cfg: LayoutConfig,
@@ -680,6 +694,7 @@ impl ShellState {
             now: Instant::now(),
             motion: MotionState::default(),
             popover: None,
+            notes: NotesView::default(),
             overlay: None,
             launcher: LauncherState::default(),
             power: PowerMenuState {

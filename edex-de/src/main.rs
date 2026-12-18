@@ -11,6 +11,7 @@ mod forms;
 mod icons;
 mod input;
 mod ipc_handler;
+mod notes;
 mod overlays;
 mod panels;
 mod popover;

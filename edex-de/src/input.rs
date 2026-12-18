@@ -66,6 +66,10 @@ pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInpu
         crate::panels::composer_key(app, platform, key);
         return;
     }
+    if app.state.focus == PanelFocus::Notes {
+        crate::notes::key(app, platform, key);
+        return;
+    }
     let m = key.modifiers;
     // Global shell shortcuts.
     if m.ctrl && m.shift {
@@ -95,7 +99,9 @@ pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInpu
             ks::KEY_F | ks::KEY_f => {
                 app.state.focus = match app.state.focus {
                     PanelFocus::Terminal => PanelFocus::Filesystem,
-                    PanelFocus::Filesystem | PanelFocus::Aetheris => PanelFocus::Terminal,
+                    PanelFocus::Filesystem | PanelFocus::Aetheris | PanelFocus::Notes => {
+                        PanelFocus::Terminal
+                    }
                 };
                 app.mark_canvas_dirty();
                 return;
@@ -145,6 +151,7 @@ pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInpu
     match app.state.focus {
         PanelFocus::Filesystem => filesystem_key(app, key),
         PanelFocus::Aetheris => crate::panels::composer_key(app, platform, key),
+        PanelFocus::Notes => crate::notes::key(app, platform, key),
         PanelFocus::Terminal => {
             if app.terminal.active_exited()
                 && matches!(key.keysym, ks::KEY_Return | ks::KEY_KP_Enter)
@@ -337,6 +344,8 @@ fn onscreen_key(app: &mut App, platform: &mut Platform<AppEvent>, row: usize, co
         filesystem_key(app, &input);
     } else if app.state.focus == PanelFocus::Aetheris {
         crate::panels::composer_key(app, platform, &input);
+    } else if app.state.focus == PanelFocus::Notes {
+        crate::notes::key(app, platform, &input);
     } else {
         app.terminal.key_press(keysym, input.text.as_deref(), mods);
     }
