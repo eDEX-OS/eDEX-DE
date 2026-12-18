@@ -17,8 +17,8 @@ use ui::{
 use images::ImagePipeline;
 pub use offscreen::{Layer, OffscreenRenderer};
 use rects::{RectPipeline, ScanParams, ScanlinePipeline};
-pub use text::measure_mono;
 use text::TextCache;
+pub use text::{measure_avg, measure_mono};
 
 /// Shared GPU device, font system and glyph cache; one per process.
 pub struct GpuContext {
@@ -163,12 +163,28 @@ impl GpuContext {
         let line = (ui_font * 1.45).round();
         let cell_h = (term_font * 1.35).round();
         let (cell_w, _) = measure_mono(&mut self.font_system, family.as_deref(), term_font, cell_h);
+        // Widest lowercase and uppercase runs, so UI layout estimates hold for proportional
+        // fonts too (for a monospace font both equal the cell width at the UI size).
+        let lower = text::measure_avg(
+            &mut self.font_system,
+            family.as_deref(),
+            ui_font,
+            "mwqhkbdgoapnuy",
+        );
+        let upper = text::measure_avg(
+            &mut self.font_system,
+            family.as_deref(),
+            ui_font,
+            "MWQHDGOBNKAR08",
+        );
         Metrics {
             ui_font,
             line,
             cell_w: (cell_w * 100.0).round() / 100.0,
             cell_h,
             term_font,
+            ui_lower_w: (lower * 100.0).round() / 100.0,
+            ui_upper_w: (upper * 100.0).round() / 100.0,
         }
     }
 }

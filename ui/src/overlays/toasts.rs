@@ -19,6 +19,10 @@ pub fn required_height(state: &ShellState, line: f32) -> f32 {
     for toast in &state.toasts {
         h += toast_height(toast, &state.metrics, line) + 8.0;
     }
+    // Toasts that are leaving still take their (shrinking) space until they are gone.
+    for (_, toast, _) in &state.motion.toasts_out {
+        h += toast_height(toast, &state.metrics, line) + 8.0;
+    }
     if state.osd.is_some() {
         h += line * 3.0 + 8.0;
     }
@@ -103,74 +107,107 @@ pub fn draw(ctx: &mut Ctx, area: Rect, state: &ShellState) {
         y += r.h + 8.0;
     }
 
-    for toast in &state.toasts {
-        let h = toast_height(toast, ctx.metrics, line);
-        let r = Rect::new(x, y, TOAST_W, h);
-        let accent = match toast.urgency {
-            2 => t.error,
-            0 => t.text_secondary,
-            _ => t.border,
-        };
-        ctx.scene.panel(r, t.panel_bg, accent, 1.0, 0.4);
-        ctx.scene.fill(Rect::new(r.x, r.y, 3.0, r.h), accent);
-        ctx.hits.push(r, HitTarget::Toast(toast.id));
-        let s = ctx.small();
-        ctx.scene.text_bold(
-            Rect::new(r.x + 12.0, r.y + 6.0, r.w - 40.0, line),
-            s,
-            accent,
-            Align::Left,
-            toast.app.to_ascii_uppercase(),
-        );
-        let close = Rect::new(r.right() - 26.0, r.y + 4.0, 22.0, line);
-        ctx.scene
-            .text_aligned(close, ctx.metrics.ui_font, t.text_dim, Align::Center, "×");
-        ctx.hits.push(close, HitTarget::Toast(toast.id));
-        ctx.scene.text_bold(
-            Rect::new(r.x + 12.0, r.y + 6.0 + line, r.w - 24.0, line),
-            ctx.metrics.ui_font,
-            t.text_primary,
-            Align::Left,
-            toast.summary.clone(),
-        );
-        let mut by = r.y + 6.0 + line * 2.0 + 4.0;
-        let (n, lh) = body_layout(&toast.body, ctx.metrics);
-        if n > 0 {
-            let body_h = n as f32 * lh;
-            ctx.scene.paragraph(
-                Rect::new(r.x + 12.0, by, r.w - 24.0, body_h),
-                s,
-                t.text_secondary,
-                toast.body.clone(),
-            );
-            by += body_h;
-        }
-        if !toast.actions.is_empty() {
-            let mut ax = r.x + 12.0;
-            for (i, (_key, label)) in toast.actions.iter().enumerate().take(3) {
-                let w = (label.chars().count() as f32 * ctx.metrics.cell_w * 0.9).round() + 20.0;
-                let ar = Rect::new(ax, by + 6.0, w, line * 1.4);
-                ctx.button(
-                    ar,
-                    label,
-                    HitTarget::ToastAction(toast.id * 8 + i as u32),
-                    false,
-                    true,
-                );
-                ax += w + 8.0;
-            }
-        }
-        if toast.progress > 0.0 {
-            ctx.scene.fill(
-                Rect::new(
-                    r.x + 3.0,
-                    r.bottom() - 2.0,
-                    (r.w - 3.0) * toast.progress.clamp(0.0, 1.0),
-                    2.0,
-                ),
-                with_alpha(accent, 0.6),
-            );
-        }
-        y += h + 8.0;
+    // Current toasts plus the ones leaving, at the index they had; arriving toasts slide in
+    // from the right, leaving ones slide out and collapse so the rest move up smoothly.
+    let now = state.now;
+    let mut list: Vec<(&crate::state::ToastView, f32, bool)> = state
+        .toasts
+        .iter()
+        .map(|toast| {
+            let p = if state.animations {
+                crate::motion::presence(state.motion.toasts_in.get(&toast.id).copied(), now)
+            } else {
+                1.0
+            };
+            (toast, p, false)
+        })
+        .collect();
+    for (idx, toast, anim) in &state.motion.toasts_out {
+        let at = (*idx).min(list.len());
+        list.insert(at, (toast, anim.presence(now), true));
     }
+    for (toast, p, leaving) in list {
+        let mark = ctx.scene.mark();
+        let hits_before = ctx.hits.len();
+        let h = draw_toast(ctx, toast, x, y);
+        if leaving {
+            ctx.hits.truncate(hits_before);
+        }
+        ctx.scene.fade_since(mark, p, (1.0 - p) * 48.0, 0.0);
+        y += (h + 8.0) * if leaving { p } else { 1.0 };
+    }
+}
+
+/// Draw one toast with its top-left at (`x`, `y`); returns its height.
+fn draw_toast(ctx: &mut Ctx, toast: &crate::state::ToastView, x: f32, y: f32) -> f32 {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let h = toast_height(toast, ctx.metrics, line);
+    let r = Rect::new(x, y, TOAST_W, h);
+    let accent = match toast.urgency {
+        2 => t.error,
+        0 => t.text_secondary,
+        _ => t.border,
+    };
+    ctx.scene.panel(r, t.panel_bg, accent, 1.0, 0.4);
+    ctx.scene.fill(Rect::new(r.x, r.y, 3.0, r.h), accent);
+    ctx.hits.push(r, HitTarget::Toast(toast.id));
+    let s = ctx.small();
+    ctx.scene.text_bold(
+        Rect::new(r.x + 12.0, r.y + 6.0, r.w - 40.0, line),
+        s,
+        accent,
+        Align::Left,
+        toast.app.to_ascii_uppercase(),
+    );
+    let close = Rect::new(r.right() - 26.0, r.y + 4.0, 22.0, line);
+    ctx.scene
+        .text_aligned(close, ctx.metrics.ui_font, t.text_dim, Align::Center, "×");
+    ctx.hits.push(close, HitTarget::Toast(toast.id));
+    ctx.scene.text_bold(
+        Rect::new(r.x + 12.0, r.y + 6.0 + line, r.w - 24.0, line),
+        ctx.metrics.ui_font,
+        t.text_primary,
+        Align::Left,
+        toast.summary.clone(),
+    );
+    let mut by = r.y + 6.0 + line * 2.0 + 4.0;
+    let (n, lh) = body_layout(&toast.body, ctx.metrics);
+    if n > 0 {
+        let body_h = n as f32 * lh;
+        ctx.scene.paragraph(
+            Rect::new(r.x + 12.0, by, r.w - 24.0, body_h),
+            s,
+            t.text_secondary,
+            toast.body.clone(),
+        );
+        by += body_h;
+    }
+    if !toast.actions.is_empty() {
+        let mut ax = r.x + 12.0;
+        for (i, (_key, label)) in toast.actions.iter().enumerate().take(3) {
+            let w = (label.chars().count() as f32 * ctx.metrics.cell_w * 0.9).round() + 20.0;
+            let ar = Rect::new(ax, by + 6.0, w, line * 1.4);
+            ctx.button(
+                ar,
+                label,
+                HitTarget::ToastAction(toast.id * 8 + i as u32),
+                false,
+                true,
+            );
+            ax += w + 8.0;
+        }
+    }
+    if toast.progress > 0.0 {
+        ctx.scene.fill(
+            Rect::new(
+                r.x + 3.0,
+                r.bottom() - 2.0,
+                (r.w - 3.0) * toast.progress.clamp(0.0, 1.0),
+                2.0,
+            ),
+            with_alpha(accent, 0.6),
+        );
+    }
+    h
 }

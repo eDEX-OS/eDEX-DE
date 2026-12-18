@@ -15,6 +15,10 @@ pub struct Metrics {
     pub cell_h: f32,
     /// Terminal font size.
     pub term_font: f32,
+    /// Upper-bound advance of a lowercase / uppercase (and digit) character at `ui_font`, for
+    /// layout estimates (equal for monospace fonts).
+    pub ui_lower_w: f32,
+    pub ui_upper_w: f32,
 }
 
 impl Default for Metrics {
@@ -25,6 +29,8 @@ impl Default for Metrics {
             cell_w: 8.4,
             cell_h: 18.0,
             term_font: 13.0,
+            ui_lower_w: 9.05,
+            ui_upper_w: 9.05,
         }
     }
 }

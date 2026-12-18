@@ -86,6 +86,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Fri Dec 18 2026 eDEX-OS <edex-de@github.com> - 4.2.0-1
+- Motion system for overlays, pages and toasts
+
 * Fri Dec 18 2026 eDEX-OS <edex-de@github.com> - 4.1.5-1
 - Steam launch fix; visible launch failures
 

@@ -710,6 +710,11 @@ impl<E: 'static> Platform<E> {
         self.set_keyboard_interactivity(id, KeyboardInteractivity::Exclusive);
     }
 
+    /// Never take keyboard focus again (a surface that is fading out).
+    pub fn drop_keyboard(&mut self, id: SurfaceId) {
+        self.set_keyboard_interactivity(id, KeyboardInteractivity::None);
+    }
+
     /// Back to on-demand focus: the surface keeps focus until the user clicks elsewhere.
     pub fn release_keyboard_grab(&mut self, id: SurfaceId) {
         self.set_keyboard_interactivity(id, KeyboardInteractivity::OnDemand);

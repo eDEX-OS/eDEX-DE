@@ -197,6 +197,13 @@ pub fn select_tab(app: &mut App, tab: usize) {
     forms.form_state = Default::default();
     request_for_tab(app, tab);
     rebuild(app);
+    if app.state.animations {
+        app.state.motion.page_panel = None;
+        app.state.motion.page = Some(ui::motion::Anim::enter(
+            std::time::Instant::now(),
+            ui::motion::NORMAL,
+        ));
+    }
 }
 
 fn request_for_tab(app: &mut App, tab: usize) {

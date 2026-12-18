@@ -183,6 +183,11 @@ impl HitMap {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// Drop the entries pushed after the first `len` (things drawn but not clickable).
+    pub fn truncate(&mut self, len: usize) {
+        self.entries.truncate(len);
+    }
 }
 
 #[cfg(test)]

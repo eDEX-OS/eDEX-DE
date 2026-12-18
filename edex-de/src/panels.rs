@@ -56,6 +56,13 @@ pub fn edit_layout(
 /// a Look edit; switching back and forth must not create "(custom)" presets).
 pub fn select_live(app: &mut App, left: bool, i: usize) {
     if app.desktop.preset.layout.select_panel(left, i) {
+        if app.state.animations {
+            app.state.motion.page_panel = Some(left);
+            app.state.motion.page = Some(ui::motion::Anim::enter(
+                std::time::Instant::now(),
+                ui::motion::NORMAL,
+            ));
+        }
         crate::desktop::apply_look(app);
         app.mark_all_dirty();
     }

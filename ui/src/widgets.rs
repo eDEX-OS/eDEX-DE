@@ -13,6 +13,32 @@ pub fn char_w(metrics: &Metrics) -> f32 {
     metrics.cell_w * metrics.ui_font / metrics.term_font.max(1.0)
 }
 
+/// Estimated drawn width of `text` at `size`: measured per-class advances (lowercase vs
+/// uppercase/digits) with a small safety margin; wide (CJK, emoji) characters count double.
+pub fn text_w(metrics: &Metrics, text: &str, size: f32) -> f32 {
+    let k = size / metrics.ui_font.max(1.0) * 1.04;
+    let (lo, up) = if metrics.ui_lower_w > 0.0 {
+        (
+            metrics.ui_lower_w,
+            metrics.ui_upper_w.max(metrics.ui_lower_w),
+        )
+    } else {
+        let c = char_w(metrics);
+        (c, c)
+    };
+    text.chars()
+        .map(|c| {
+            let cols = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) as f32;
+            let w = if c.is_uppercase() || c.is_ascii_digit() || !c.is_ascii() {
+                up
+            } else {
+                lo
+            };
+            cols * w * k
+        })
+        .sum()
+}
+
 /// Everything a drawing function needs.
 pub struct Ctx<'a> {
     pub scene: &'a mut Scene,
@@ -312,8 +338,7 @@ impl Ctx<'_> {
     /// Estimated drawn width of `text` at `size` (conservative: UI fonts are proportional and
     /// caps run wider than the mono cell).
     pub fn text_w(&self, text: &str, size: f32) -> f32 {
-        let per = char_w(self.metrics) * size / self.metrics.ui_font.max(1.0) * 1.08;
-        unicode_width::UnicodeWidthStr::width(text) as f32 * per
+        text_w(self.metrics, text, size)
     }
 
     /// `text` cut with an ellipsis so that it fits in `width` at `size`.

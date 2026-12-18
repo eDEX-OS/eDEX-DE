@@ -442,6 +442,46 @@ pub struct PowerMenuState {
     pub confirm: Option<PowerAction>,
 }
 
+/// Transitions in flight. Everything here is cleared once its animation is done.
+#[derive(Clone, Debug, Default)]
+pub struct MotionState {
+    /// The overlay fading in, or out when `closing` holds the kind still being drawn.
+    pub overlay: Option<crate::motion::Anim>,
+    pub closing: Option<OverlayKind>,
+    /// Settings/Privacy page or panel tab content fading in after a switch.
+    pub page: Option<crate::motion::Anim>,
+    /// Which content `page` animates: a classic side panel (`Some(left)`) or the open form.
+    pub page_panel: Option<bool>,
+    /// Toasts sliding in, by notification id.
+    pub toasts_in: std::collections::HashMap<u32, crate::motion::Anim>,
+    /// Toasts that just went away, drawn collapsing at their old index.
+    pub toasts_out: Vec<(usize, ToastView, crate::motion::Anim)>,
+}
+
+impl MotionState {
+    /// Whether anything is still moving at `now`.
+    pub fn busy(&self, now: Instant) -> bool {
+        self.overlay.is_some_and(|a| !a.done(now))
+            || self.page.is_some_and(|a| !a.done(now))
+            || self.toasts_in.values().any(|a| !a.done(now))
+            || self.toasts_out.iter().any(|(_, _, a)| !a.done(now))
+    }
+
+    /// Drop finished transitions; true when something was dropped.
+    pub fn gc(&mut self, now: Instant) -> bool {
+        let before = self.toasts_in.len() + self.toasts_out.len();
+        self.toasts_in.retain(|_, a| !a.done(now));
+        self.toasts_out.retain(|(_, _, a)| !a.done(now));
+        if self.page.is_some_and(|a| a.done(now)) {
+            self.page = None;
+        }
+        if self.closing.is_none() && self.overlay.is_some_and(|a| a.done(now)) {
+            self.overlay = None;
+        }
+        before != self.toasts_in.len() + self.toasts_out.len()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToastView {
     pub id: u32,
@@ -503,6 +543,8 @@ pub struct TabbedForms {
 }
 
 pub struct ShellState {
+    /// Running transitions (see `crate::motion`); only advanced when `animations` is on.
+    pub motion: MotionState,
     pub theme: Theme,
     pub metrics: Metrics,
     pub layout_cfg: LayoutConfig,
@@ -603,6 +645,7 @@ impl ShellState {
             resize: ResizeState::default(),
             boot: BootAnimation::default(),
             now: Instant::now(),
+            motion: MotionState::default(),
             overlay: None,
             launcher: LauncherState::default(),
             power: PowerMenuState {

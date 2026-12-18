@@ -343,7 +343,8 @@ pub fn render_dock(state: &ShellState, width: f32, height: f32) -> Rendered {
 
 /// Build the overlay surface contents, if an overlay is open.
 pub fn render_overlay(state: &ShellState, width: f32, height: f32) -> Option<Rendered> {
-    let kind = state.overlay?;
+    // While closing, the overlay that is going away keeps being drawn, fading out.
+    let kind = state.overlay.or(state.motion.closing)?;
     let mut scene = Scene::new(width, height, [0.0, 0.0, 0.0, 0.0]);
     let mut hits = HitMap::default();
     let screen = Rect::new(0.0, 0.0, width, height);
@@ -377,6 +378,18 @@ pub fn render_overlay(state: &ShellState, width: f32, height: f32) -> Option<Ren
                 overlays::form_view::draw(&mut ctx, screen, state, &state.privacy)
             }
         }
+    }
+    if state.animations {
+        let p = crate::motion::presence(state.motion.overlay, state.now);
+        // Sidebars slide in from their edge; everything else rises a little while fading in.
+        let travel = 28.0 * (1.0 - p);
+        let (dx, dy) = match kind {
+            OverlayKind::LeftSidebar => (-travel, 0.0),
+            OverlayKind::RightSidebar | OverlayKind::Notifications => (travel, 0.0),
+            OverlayKind::TrayMenu => (0.0, -travel * 0.4),
+            _ => (0.0, travel * 0.4),
+        };
+        scene.fade(p, dx, dy);
     }
     Some(Rendered { scene, hits })
 }

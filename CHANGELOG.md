@@ -1,5 +1,25 @@
 # Changelog
 
+## 4.2.0 — 2026-12-18
+
+**Motion.** eDEX now has one motion system (`ui::motion`: three durations, ease-out for things
+arriving, ease-in for things leaving) and uses it wherever things used to pop:
+
+* Overlays (Settings, Privacy, launcher, power menu, notifications, cheatsheet, overview,
+  tray menus) fade and rise in; sidebars slide in from their edge. Closing fades out quickly
+  while the keyboard already goes back to what you were doing.
+* Switching a Settings or Privacy page, or a classic side-panel tab, fades the new content in.
+* Toasts slide in from the right; when one goes away it slides out and the ones below it move
+  up smoothly instead of jumping.
+* Frames are driven by the compositor while something moves (with a 25 fps safety net), and
+  nothing animates on software rendering.
+
+Also:
+
+* Text that has to fit (chips, buttons, the chat panel) is measured per character class from
+  the real UI font, so labels are no longer cut short ("top-ri…") when the configured font is
+  missing and a proportional fallback is used.
+
 ## 4.1.5 — 2026-12-18
 
 * **Steam starts from eDEX again.** The eDEX session exported `SDL_VIDEODRIVER=wayland`, which

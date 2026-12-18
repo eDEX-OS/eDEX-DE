@@ -78,33 +78,12 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState, side: PanelSide) {
         r
     });
 
-    match active_id.as_str() {
-        "filesystem" => filesystem_view::draw_in(ctx, rect, inner, state),
-        "system" => sysinfo::draw_body(ctx, inner, state, true),
-        "aetheris" => {
-            let editing = state.focus == PanelFocus::Aetheris && state.shell_focused;
-            aetheris::draw_chat_focused(ctx, inner, state, editing)
-        }
-        "agents" => aetheris::draw_agents(ctx, inner, state),
-        "notifications" => notifications::draw_list(ctx, inner, state),
-        "calendar" => {
-            let h = inner.h.min(line * 10.0);
-            sidebar::calendar(ctx, Rect::new(inner.x, inner.y, inner.w, h), state)
-        }
-        "media" => {
-            if state.media.is_some() {
-                let h = inner.h.min(line * 4.0);
-                sidebar::media(ctx, Rect::new(inner.x, inner.y, inner.w, h), state)
-            } else {
-                ctx.label_small(
-                    Rect::new(inner.x + 6.0, inner.y, inner.w, line),
-                    "no media player",
-                    t.text_dim,
-                );
-            }
-        }
-        "quick-toggles" => sidebar::toggles(ctx, inner, state),
-        _ => {}
+    let mark = ctx.scene.mark();
+    draw_tab(ctx, rect, inner, state, &active_id, line);
+    if state.animations && state.motion.page_panel == Some(left) {
+        let p = crate::motion::presence(state.motion.page, state.now);
+        ctx.scene
+            .fade_since(mark, 0.35 + 0.65 * p, 0.0, (1.0 - p) * 10.0);
     }
 
     draw_tabs(ctx, bar, state, side, tabs, active, &active_id);
@@ -283,6 +262,46 @@ fn draw_menu(ctx: &mut Ctx, r: Rect, items: &[String]) {
         );
         ctx.hits.push(row, HitTarget::Panel(PanelItem::MenuItem(i)));
         y += row_h;
+    }
+}
+
+/// The active tab's content.
+fn draw_tab(
+    ctx: &mut Ctx,
+    rect: Rect,
+    inner: Rect,
+    state: &ShellState,
+    active_id: &str,
+    line: f32,
+) {
+    let t = ctx.theme;
+    match active_id {
+        "filesystem" => filesystem_view::draw_in(ctx, rect, inner, state),
+        "system" => sysinfo::draw_body(ctx, inner, state, true),
+        "aetheris" => {
+            let editing = state.focus == PanelFocus::Aetheris && state.shell_focused;
+            aetheris::draw_chat_focused(ctx, inner, state, editing)
+        }
+        "agents" => aetheris::draw_agents(ctx, inner, state),
+        "notifications" => notifications::draw_list(ctx, inner, state),
+        "calendar" => {
+            let h = inner.h.min(line * 10.0);
+            sidebar::calendar(ctx, Rect::new(inner.x, inner.y, inner.w, h), state)
+        }
+        "media" => {
+            if state.media.is_some() {
+                let h = inner.h.min(line * 4.0);
+                sidebar::media(ctx, Rect::new(inner.x, inner.y, inner.w, h), state)
+            } else {
+                ctx.label_small(
+                    Rect::new(inner.x + 6.0, inner.y, inner.w, line),
+                    "no media player",
+                    t.text_dim,
+                );
+            }
+        }
+        "quick-toggles" => sidebar::toggles(ctx, inner, state),
+        _ => {}
     }
 }
 
