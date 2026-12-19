@@ -589,6 +589,27 @@ fn bar_hit_under(app: &App, overlay: SurfaceId, x: f64, y: f64) -> Option<(Surfa
     })
 }
 
+/// Run action `idx` of notification `id` (a toast button, or `edex-de ipc action toast-open`).
+/// True when it was an eDEX-internal (Aetheris) action that already resynced the toasts.
+pub fn toast_action(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, idx: usize) -> bool {
+    let Some(key) = app.store.active_action(id, idx) else {
+        return false;
+    };
+    if key.starts_with("ae:") {
+        app.store.dismiss(id);
+        crate::aetheris::notification_action(app, platform, &key);
+        crate::status::sync_toasts(app);
+        app.sync_toast_surface(platform);
+        return true;
+    }
+    if let Some(s) = &app.notif_server {
+        s.emit_action(id, &key);
+        s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
+    }
+    app.store.dismiss(id);
+    false
+}
+
 fn toast_click(app: &mut App, platform: &mut Platform<AppEvent>, target: HitTarget) {
     match target {
         HitTarget::Toast(id) => {
@@ -600,19 +621,8 @@ fn toast_click(app: &mut App, platform: &mut Platform<AppEvent>, target: HitTarg
         }
         HitTarget::ToastAction(code) => {
             let (id, idx) = (code / 8, (code % 8) as usize);
-            if let Some(key) = app.store.active_action(id, idx) {
-                if key.starts_with("ae:") {
-                    app.store.dismiss(id);
-                    crate::aetheris::notification_action(app, platform, &key);
-                    crate::status::sync_toasts(app);
-                    app.sync_toast_surface(platform);
-                    return;
-                }
-                if let Some(s) = &app.notif_server {
-                    s.emit_action(id, &key);
-                    s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
-                }
-                app.store.dismiss(id);
+            if toast_action(app, platform, id, idx) {
+                return;
             }
         }
         _ => return,
@@ -705,7 +715,15 @@ fn canvas_click(
             app.bring_terminal_forward(platform);
         }
         HitTarget::AppTab(i) => {
-            if let Some(win) = app.state.windows.get(i).cloned() {
+            // Act on Hyprland's live state: a stale view treated a minimized window as
+            // visible and focused it on the special workspace, which dims everything else.
+            if let Some(sock) = &app.hypr {
+                app.hypr_state.resync(sock);
+            }
+            let addr = app.state.windows.get(i).map(|w| w.address.clone());
+            app.update_hypr_view();
+            let win = addr.and_then(|a| app.state.windows.iter().find(|w| w.address == a).cloned());
+            if let Some(win) = win {
                 if btn == button::MIDDLE {
                     window_action(app, &win.address, WindowAction::Close);
                 } else if win.minimized {
@@ -821,6 +839,7 @@ fn canvas_click(
                 anchor.1,
             )
         }
+        HitTarget::Bar(ui::hit::BarItem::Exclusive) => app.toggle_exclusive(platform),
         HitTarget::Bar(item) => crate::desktop::bar_click(app, platform, item, btn),
         HitTarget::Tray(i) => {
             let anchor = popover_anchor(app, surface, target, x);

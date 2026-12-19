@@ -104,6 +104,22 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
     ctx.hits.push(cr, HitTarget::Clock);
     right -= clock_w + 16.0;
 
+    // Over a fullscreen app (edge reveal): hand it the whole screen.
+    if state.fullscreen_app {
+        let s = ctx.small();
+        let label = "⛶ EXCLUSIVE";
+        let w = ctx.text_w(label, s) + 16.0;
+        let r = Rect::new(right - w, rect.y + 6.0, w, rect.h - 12.0);
+        ctx.chip_sized(
+            r,
+            label,
+            true,
+            HitTarget::Bar(crate::hit::BarItem::Exclusive),
+            s,
+        );
+        right -= w + 12.0;
+    }
+
     // Keyboard layout
     let kb = state.kb_layout.to_ascii_uppercase();
     let kb_w = ctx.text_w(&kb, ctx.font()).round() + 8.0;

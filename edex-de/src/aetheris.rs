@@ -529,7 +529,7 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
                 }
             }
             // Deliveries (urgency set) and replies while the chat isn't visible become notices.
-            let visible = current && app.state.overlay == Some(OverlayKind::LeftSidebar);
+            let visible = current && chat_in_view(app);
             let urgent = d.get("urgency").is_some();
             if live && role == "assistant" && (urgent || !visible) && !app.store.dnd {
                 notify(app, platform, &e.thread, &text, None);
@@ -614,7 +614,7 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
                 });
             }
             // Questions arrive in the project thread and in main: notify once (from main).
-            if live && e.thread == "main" {
+            if live && e.thread == "main" && !(current && chat_in_view(app)) {
                 let project = str_of(d, "project");
                 notify(
                     app,
@@ -731,6 +731,37 @@ pub fn notification_action(app: &mut App, platform: &mut Platform<AppEvent>, key
         }
         _ => {}
     }
+}
+
+/// A local notification shaped like an Aetheris reply (for `ipc action aetheris-test-notify`).
+pub fn test_notify(app: &mut App, platform: &mut Platform<AppEvent>) {
+    notify(
+        app,
+        platform,
+        "main",
+        "eDEX self-test: this is how Aetheris replies arrive. Press Open.",
+        None,
+    );
+}
+
+/// The chat is on screen and being looked at: the desktop sidebar on its Aetheris tab, or a
+/// classic side panel showing it while eDEX has the keyboard (not under a fullscreen app or with
+/// the panels given to windows). Replies then arrive in the chat only: no toast, sound or badge.
+pub fn chat_in_view(app: &App) -> bool {
+    let st = &app.state;
+    if st.look.is_desktop() {
+        return st.overlay == Some(OverlayKind::LeftSidebar)
+            && st
+                .look
+                .left_sidebar
+                .get(st.left_tab)
+                .is_some_and(|w| w == "aetheris");
+    }
+    crate::panels::chat_shown(app)
+        && !st.wide_tab_strip
+        && !st.fullscreen_app
+        && app.exclusive.is_none()
+        && (st.shell_focused || st.focus == ui::state::PanelFocus::Aetheris)
 }
 
 /// Show the chat on `thread`.

@@ -23,8 +23,32 @@ pub struct HyprSocket {
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawWorkspaceRef {
-    id: i32,
+    /// Hyprland 0.57.2 leaves `id` out for special workspaces (they carry an `address`).
+    #[serde(default)]
+    id: Option<i32>,
+    #[serde(default)]
     name: String,
+}
+
+impl RawWorkspaceRef {
+    fn id(&self) -> i32 {
+        ws_id(self.id, &self.name)
+    }
+}
+
+/// A workspace id, from Hyprland's or derived from the name when it is missing: normal
+/// workspaces are named by their number; special ones get a stable negative id.
+fn ws_id(id: Option<i32>, name: &str) -> i32 {
+    if let Some(id) = id {
+        return id;
+    }
+    if let Ok(n) = name.parse::<i32>() {
+        return n;
+    }
+    let h = name
+        .bytes()
+        .fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
+    -100 - (h % 100_000) as i32
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -60,9 +84,13 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawWorkspace {
-    id: i32,
+    #[serde(default)]
+    id: Option<i32>,
+    #[serde(default)]
     name: String,
+    #[serde(default)]
     monitor: String,
+    #[serde(default)]
     windows: u32,
     #[serde(rename = "hasfullscreen", default)]
     has_fullscreen: bool,
@@ -195,7 +223,7 @@ impl HyprSocket {
                 address: c.address,
                 class: c.class,
                 title: c.title,
-                workspace_id: c.workspace.id,
+                workspace_id: c.workspace.id(),
                 workspace: c.workspace.name,
                 floating: c.floating,
                 fullscreen: c.fullscreen,
@@ -311,7 +339,7 @@ impl HyprSocket {
                 y: m.y,
                 scale: m.scale,
                 focused: m.focused,
-                active_workspace: m.active_workspace.id,
+                active_workspace: m.active_workspace.id(),
                 active_workspace_name: m.active_workspace.name,
                 transform: m.transform,
                 dpms: m.dpms,
@@ -326,7 +354,7 @@ impl HyprSocket {
         let mut ws: Vec<WorkspaceInfo> = raw
             .into_iter()
             .map(|w| WorkspaceInfo {
-                id: w.id,
+                id: ws_id(w.id, &w.name),
                 name: w.name,
                 monitor: w.monitor,
                 windows: w.windows,
@@ -397,7 +425,7 @@ mod tests {
     fn parses_monitor_json() {
         let raw = r#"[{"id":0,"name":"DP-1","description":"AOC","width":2560,"height":1440,"refreshRate":165.0,"x":0,"y":0,"scale":1.0,"focused":true,"activeWorkspace":{"id":3,"name":"3"},"transform":0,"dpmsStatus":true,"disabled":false,"availableModes":["2560x1440@165.00Hz"]}]"#;
         let parsed: Vec<RawMonitor> = serde_json::from_str(raw).unwrap();
-        assert_eq!(parsed[0].active_workspace.id, 3);
+        assert_eq!(parsed[0].active_workspace.id(), 3);
         assert_eq!(parsed[0].available_modes.len(), 1);
     }
 
@@ -407,6 +435,19 @@ mod tests {
         let parsed: Vec<RawClient> = serde_json::from_str(raw).unwrap();
         assert_eq!(parsed[0].workspace.name, MINIMIZED_WORKSPACE);
         assert_eq!(parsed[0].fullscreen, 1);
+    }
+
+    /// Hyprland 0.57.2: special workspaces have an `address` and no `id`.
+    #[test]
+    fn parses_hyprland_0572_json() {
+        let clients = r#"[{"address":"0x55acbeb05cb0","mapped":true,"hidden":false,"visible":true,"acceptsInput":true,"at":[553,112],"size":[681,877],"workspace":{"address":"special:minimized","type":"special","name":"special:minimized"},"floating":false,"monitor":0,"class":"org.prismlauncher.PrismLauncher","title":"Prism Launcher 12.0.0","fullscreen":0,"stableId":"18000007"}]"#;
+        let parsed: Vec<RawClient> = serde_json::from_str(clients).unwrap();
+        assert_eq!(parsed[0].workspace.name, MINIMIZED_WORKSPACE);
+        assert!(parsed[0].workspace.id() < 0);
+        let ws = r#"[{"address":"1","id":1,"type":"normal","name":"1","monitor":"eDP-1","monitorID":0,"windows":0,"hasfullscreen":false,"lastwindow":"0x0","lastwindowtitle":"","ispersistent":false,"tiledLayout":"dwindle"},{"address":"special:minimized","type":"special","name":"special:minimized","monitor":"eDP-1","monitorID":0,"windows":1,"hasfullscreen":false}]"#;
+        let parsed: Vec<RawWorkspace> = serde_json::from_str(ws).unwrap();
+        assert_eq!(ws_id(parsed[0].id, &parsed[0].name), 1);
+        assert!(ws_id(parsed[1].id, &parsed[1].name) < 0);
     }
 }
 

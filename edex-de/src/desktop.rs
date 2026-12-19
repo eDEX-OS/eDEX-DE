@@ -718,6 +718,7 @@ pub fn bar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: BarItem
             app.toggle_overlay(platform, OverlayKind::LeftSidebar);
         }
         BarItem::Window => app.open_overlay(platform, OverlayKind::Launcher),
+        BarItem::Exclusive => app.toggle_exclusive(platform),
     }
 }
 

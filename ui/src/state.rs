@@ -605,6 +605,8 @@ pub struct TabbedForms {
 pub struct ShellState {
     /// Running transitions (see `crate::motion`); only advanced when `animations` is on.
     pub motion: MotionState,
+    /// A window is truly fullscreen on the primary output (the bars offer "exclusive").
+    pub fullscreen_app: bool,
     /// The open bar popover (with `overlay == Some(Popover)`).
     pub popover: Option<PopoverView>,
     pub notes: NotesView,
@@ -710,6 +712,7 @@ impl ShellState {
             now: Instant::now(),
             motion: MotionState::default(),
             popover: None,
+            fullscreen_app: false,
             notes: NotesView::default(),
             overlay: None,
             launcher: LauncherState::default(),

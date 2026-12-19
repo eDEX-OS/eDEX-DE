@@ -279,6 +279,31 @@ pub(crate) fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Requ
                 app.mark_canvas_dirty();
                 Response::ok()
             }
+            // Self-test of the Aetheris "Open" button: post a notification like a reply would,
+            // then press its Open action the way a click does.
+            "aetheris-test-notify" => {
+                crate::aetheris::test_notify(app, platform);
+                Response::ok()
+            }
+            "toast-open" => {
+                let hit = app.store.active.iter().rev().find_map(|n| {
+                    n.actions
+                        .iter()
+                        .position(|(k, _)| k.starts_with("ae:open"))
+                        .map(|i| (n.id, i))
+                });
+                match hit {
+                    Some((id, i)) => {
+                        crate::input::toast_action(app, platform, id, i);
+                        Response::ok()
+                    }
+                    None => Response::err("no notification with an Open button"),
+                }
+            }
+            "exclusive" => {
+                app.toggle_exclusive(platform);
+                Response::ok()
+            }
             "side-panels" => {
                 // Off: apps tile over the file and system panels and get the full width.
                 let keep = !app.config.layout.reserve_side_panels;

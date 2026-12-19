@@ -41,6 +41,9 @@ hl.bind(mod .. " + SHIFT + Q", hl.dsp.window.kill(), { description = "Kill windo
 hl.bind(mod .. " + F", hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" }), { description = "Maximize window" })
 -- True fullscreen over everything (games, video).
 hl.bind(mod .. " + SHIFT + F", hl.dsp.window.fullscreen({ action = "toggle", mode = "fullscreen" }), { description = "Fullscreen window" })
+-- Exclusive fullscreen: the fullscreen app gets the whole screen (no top-edge reveal); the same
+-- keys give the bars back. Works over fullscreen apps.
+hl.bind(mod .. " + SHIFT + X", ipc("action exclusive"), { description = "Exclusive fullscreen on/off" })
 -- Minimize (the ↓ button): the window becomes a tab in the centre panel; click it to restore.
 hl.bind(mod .. " + M", hl.dsp.window.move({ workspace = "special:minimized", follow = false }), { description = "Minimize window" })
 -- Hide/show the file and system side panels for every app.
