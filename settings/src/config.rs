@@ -351,6 +351,7 @@ pub struct Config {
     pub power: Power,
     pub privacy: Privacy,
     pub aetheris: Aetheris,
+    pub hotkeys: crate::hotkeys::Hotkeys,
 }
 
 impl Config {

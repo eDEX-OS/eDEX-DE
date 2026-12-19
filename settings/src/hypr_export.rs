@@ -171,6 +171,7 @@ pub fn render_lua(config: &Config, look: &LookExport) -> String {
     if look.shell_blur {
         out.push_str("hl.layer_rule({ name = \"edex-shell-blur\", match = { namespace = \"^edex-de:(strip|dock|overlay)$\" }, blur = true, ignore_alpha = 0.2 })\n");
     }
+    out.push_str(&crate::hotkeys::render_lua(&config.hotkeys));
     out
 }
 

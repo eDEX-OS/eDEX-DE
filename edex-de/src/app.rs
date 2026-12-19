@@ -168,6 +168,7 @@ pub struct App {
     pub smoke_toasts_seen: usize,
     pub scratch: crate::forms::settings::SettingsScratch,
     pub pscratch: crate::forms::privacy::PrivacyScratch,
+    pub hkscratch: crate::forms::hotkeys::HotkeyScratch,
     /// logind `handle-lid-switch` inhibitor, held while the lid action is not "suspend".
     pub lid_inhibitor: Option<std::os::fd::OwnedFd>,
     /// Look presets, battery saver and desktop-mode extras.
@@ -380,6 +381,7 @@ impl App {
             smoke_toasts_seen: 0,
             scratch: Default::default(),
             pscratch: Default::default(),
+            hkscratch: Default::default(),
             lid_inhibitor: None,
             desktop: Default::default(),
             bus: None,

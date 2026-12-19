@@ -300,6 +300,17 @@ pub(crate) fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Requ
                     None => Response::err("no notification with an Open button"),
                 }
             }
+            "theme-pair" => {
+                crate::desktop::toggle_theme_pair(app, platform);
+                Response::ok()
+            }
+            m if m.starts_with("macro:") => match m[6..].parse::<usize>() {
+                Ok(i) => {
+                    crate::hotkeys::run_macro(app, i);
+                    Response::ok()
+                }
+                Err(_) => Response::err("macro: expected an index"),
+            },
             "exclusive" => {
                 app.toggle_exclusive(platform);
                 Response::ok()

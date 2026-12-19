@@ -51,6 +51,34 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, surface: SurfaceId,
 }
 
 /// Keys for the shell itself: terminal and file panel (classic canvas or drop-down terminal).
+/// A key event as a shortcut string ("CTRL+SHIFT+T"), as Settings → Hotkeys writes them.
+pub fn combo_of(key: &KeyInput) -> String {
+    let m = key.modifiers;
+    let name = match key.keysym {
+        ks::KEY_ISO_Left_Tab => "Tab".to_string(),
+        k => xkbcommon::xkb::keysym_get_name(xkbcommon::xkb::Keysym::from(k)),
+    };
+    let mut parts = Vec::new();
+    if m.logo {
+        parts.push("SUPER");
+    }
+    if m.ctrl {
+        parts.push("CTRL");
+    }
+    if m.alt {
+        parts.push("ALT");
+    }
+    if m.shift {
+        parts.push("SHIFT");
+    }
+    let mut s = parts.join("+");
+    if !s.is_empty() {
+        s.push('+');
+    }
+    s.push_str(&name);
+    settings::hotkeys::normalize(&s)
+}
+
 pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
     if !app.state.boot.done {
         app.state.boot.skip();
@@ -71,32 +99,24 @@ pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInpu
         return;
     }
     let m = key.modifiers;
-    // Global shell shortcuts.
-    if m.ctrl && m.shift {
-        match key.keysym {
-            ks::KEY_T | ks::KEY_t => {
+    // eDEX shell shortcuts (editable in Settings → Hotkeys).
+    if let Some(action) = app.config.hotkeys.shell_action_for(&combo_of(key)) {
+        match action {
+            "new-tab" => {
                 if let Err(e) = app.terminal.new_tab() {
                     tracing::warn!("new tab: {e:#}");
                 }
                 app.state.focus = PanelFocus::Terminal;
                 app.mark_canvas_dirty();
-                return;
             }
-            ks::KEY_W | ks::KEY_w => {
-                close_tab(app, app.terminal.active_index());
-                return;
-            }
-            ks::KEY_C | ks::KEY_c => {
+            "close-tab" => close_tab(app, app.terminal.active_index()),
+            "copy" => {
                 if let Some(text) = app.terminal.selection_text() {
                     platform.copy_to_clipboard(text);
                 }
-                return;
             }
-            ks::KEY_V | ks::KEY_v => {
-                platform.request_paste();
-                return;
-            }
-            ks::KEY_F | ks::KEY_f => {
+            "paste" => platform.request_paste(),
+            "switch-panel" => {
                 app.state.focus = match app.state.focus {
                     PanelFocus::Terminal => PanelFocus::Filesystem,
                     PanelFocus::Filesystem | PanelFocus::Aetheris | PanelFocus::Notes => {
@@ -104,24 +124,21 @@ pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInpu
                     }
                 };
                 app.mark_canvas_dirty();
-                return;
             }
-            ks::KEY_K | ks::KEY_k => {
+            "keyboard" => {
                 app.config.appearance.keyboard_visible = !app.config.appearance.keyboard_visible;
                 app.commit_config(platform, false);
-                return;
             }
-            ks::KEY_Tab | ks::KEY_ISO_Left_Tab => {
+            "next-tab" => {
+                app.terminal.next_tab();
+                app.mark_canvas_dirty();
+            }
+            "prev-tab" => {
                 app.terminal.prev_tab();
                 app.mark_canvas_dirty();
-                return;
             }
             _ => {}
         }
-    }
-    if m.ctrl && key.keysym == ks::KEY_Tab {
-        app.terminal.next_tab();
-        app.mark_canvas_dirty();
         return;
     }
     if m.alt && !m.ctrl && (ks::KEY_1..=ks::KEY_9).contains(&key.keysym) {

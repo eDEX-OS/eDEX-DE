@@ -201,6 +201,35 @@ pub fn next_preset(app: &mut App, platform: &mut Platform<AppEvent>) {
     }
 }
 
+/// SUPER+Left Alt: switch between the two looks of Settings → Hotkeys → Theme switch. A
+/// customised variant ("classic-custom") counts as its base and is preferred when switching to it.
+pub fn toggle_theme_pair(app: &mut App, platform: &mut Platform<AppEvent>) {
+    let pair = app.config.hotkeys.theme_pair.clone();
+    let (a, b) = match pair.as_slice() {
+        [a, b, ..] if !a.is_empty() && !b.is_empty() => (a.clone(), b.clone()),
+        _ => ("classic".to_string(), "hybrid".to_string()),
+    };
+    let cur = app.config.appearance.preset.clone();
+    let base = |id: &str| id.trim_end_matches("-custom").to_string();
+    let target = if base(&cur) == base(&a) { b } else { a };
+    let ids: Vec<String> = app
+        .desktop
+        .store()
+        .list()
+        .into_iter()
+        .map(|i| i.id)
+        .collect();
+    let custom = format!("{}-custom", base(&target));
+    let pick = if ids.contains(&custom) {
+        custom
+    } else {
+        target
+    };
+    if let Err(e) = set_preset(app, platform, &pick) {
+        warn!("theme switch to {pick}: {e}");
+    }
+}
+
 /// Store edits made through the classic settings fields as a "(custom)" preset.
 pub fn customise_from_config(app: &mut App) {
     let mut edited = app.desktop.preset.clone();

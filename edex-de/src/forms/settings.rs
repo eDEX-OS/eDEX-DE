@@ -19,11 +19,12 @@ pub const TAB_USERS: usize = 8;
 pub const TAB_NOTIFICATIONS: usize = 9;
 pub const TAB_SERVICES: usize = 10;
 pub const TAB_WM: usize = 11;
-pub const TAB_TERMINAL: usize = 12;
-pub const TAB_AETHERIS: usize = 13;
-pub const TAB_ABOUT: usize = 14;
+pub const TAB_HOTKEYS: usize = 12;
+pub const TAB_TERMINAL: usize = 13;
+pub const TAB_AETHERIS: usize = 14;
+pub const TAB_ABOUT: usize = 15;
 
-const TABS: [&str; 15] = [
+const TABS: [&str; 16] = [
     "Look",
     "Display",
     "Input",
@@ -36,6 +37,7 @@ const TABS: [&str; 15] = [
     "Notifications",
     "Services",
     "Window Manager",
+    "Hotkeys",
     "Terminal",
     "Aetheris",
     "About",
@@ -252,6 +254,7 @@ pub fn rebuild(app: &mut App) {
         TAB_NOTIFICATIONS => notifications(app),
         TAB_SERVICES => services(app),
         TAB_WM => wm(app),
+        TAB_HOTKEYS => crate::forms::hotkeys::form(app),
         TAB_TERMINAL => terminal(app),
         TAB_AETHERIS => crate::forms::aetheris::form(app),
         _ => about(app),
@@ -1361,7 +1364,7 @@ fn wm(app: &App) -> Form {
         .section("Key bindings", vec![note(id::BINDS, &binds)])
 }
 
-fn modmask_name(mask: u32) -> String {
+pub(crate) fn modmask_name(mask: u32) -> String {
     let mut parts = Vec::new();
     if mask & 64 != 0 {
         parts.push("SUPER");
@@ -1495,6 +1498,11 @@ fn f_text(c: &Change) -> Option<String> {
 }
 
 pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: Change) {
+    if id >= crate::forms::hotkeys::FIRST_ID {
+        crate::forms::hotkeys::on_change(app, platform, id, ch);
+        rebuild(app);
+        return;
+    }
     if id >= crate::forms::aetheris::FIRST_ID {
         crate::forms::aetheris::on_change(app, platform, id, ch);
         rebuild(app);

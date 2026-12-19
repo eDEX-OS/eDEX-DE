@@ -1,6 +1,7 @@
 //! eDEX-DE configuration: `~/.config/edex-de/config.toml`, live reload and Hyprland export.
 
 pub mod config;
+pub mod hotkeys;
 pub mod hypr_export;
 pub mod io;
 pub mod paths;

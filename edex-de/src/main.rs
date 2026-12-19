@@ -8,6 +8,7 @@ mod brave;
 mod desktop;
 mod events;
 mod forms;
+mod hotkeys;
 mod icons;
 mod input;
 mod ipc_handler;
