@@ -2,6 +2,16 @@
 
 ## 4.8.0 — 2026-12-19
 
+* **Drag and drop in the file panel.** Drag a file or folder out of the panel into another
+  app: a browser upload page, a chat, a file manager (it offers copy or move), a terminal (it
+  types the path). Ctrl+click picks several files and Shift+click a range; dragging one of them
+  takes them all, and the drag shows the file's icon with a count. Files dragged in from other
+  apps land in the folder row under the pointer (it lights up) or in the folder shown; Shift
+  while dropping moves instead of copying, and when a name already exists eDEX asks first
+  (Replace, Skip existing or Cancel). Files dropped on the eDEX terminal type their quoted
+  paths. This is the standard Wayland drag and drop with `text/uri-list` (`file://` URIs), so it
+  works with Chromium/Brave, Firefox, GTK and Qt apps.
+* Notices that ask something (replace files, update, restart) stay until answered.
 * **Hotkeys tab (Settings → Hotkeys).** Every shortcut in one list: the Hyprland key bindings
   (SUPER+…) and eDEX's own terminal shortcuts (CTRL+SHIFT+C/V/T/W, CTRL+Tab, …). Click one to
   change its keys or action, or REMOVE it (eDEX ones go back to their default). NEW adds your
