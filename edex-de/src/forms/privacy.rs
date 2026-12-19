@@ -412,7 +412,11 @@ fn tailscale(app: &App) -> Form {
         .section(
             "Exit node",
             vec![
-                choice_owned(id::TS_EXIT, "Use exit node", exits, esel),
+                if exits.len() > 1 {
+                    choice_owned(id::TS_EXIT, "Use exit node", exits, esel)
+                } else {
+                    note(0, "No exit nodes are advertised in your tailnet (tailscale exit-node list is empty). Advertise one on another machine (below, or `tailscale set --advertise-exit-node`) and approve it in the admin console.")
+                },
                 toggle(
                     id::TS_LAN,
                     "Allow LAN access while using an exit node",
@@ -465,7 +469,15 @@ fn tailscale_quick(app: &App) -> Form {
             v.push(toggle(id::TS_ON, "Tailscale", running || st == "Starting"));
             if running {
                 let (exits, sel) = ts_exits(app);
-                v.push(choice_owned(id::TS_EXIT, "Exit node", exits, sel));
+                if exits.len() > 1 {
+                    v.push(choice_owned(id::TS_EXIT, "Exit node", exits, sel));
+                } else {
+                    v.push(info(0, "Exit node", "none available"));
+                    v.push(note(
+                        0,
+                        "No exit nodes are advertised in your tailnet. Turn one on with `tailscale set --advertise-exit-node` on that machine and approve it in the admin console.",
+                    ));
+                }
             } else if st == "Starting" {
                 v.push(info(id::TS_STATE, "Status", "connecting…"));
             } else {

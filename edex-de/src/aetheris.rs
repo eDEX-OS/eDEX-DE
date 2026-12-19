@@ -549,7 +549,15 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
             // Replies and deliveries become notices only while no chat is on screen: with the
             // chat visible (any thread) the owner is reading it, and deliveries (urgency set)
             // used to toast regardless, which doubled every message.
-            if live && role == "assistant" && !chat_in_view(app) && !app.store.dnd {
+            // Only Aetheris's own messages in the main conversation notify: a worker's running
+            // commentary in a project thread toasted every few minutes. Workers reach the owner
+            // through Aetheris (a delivery in main), milestone notes and questions.
+            if live
+                && role == "assistant"
+                && e.thread == "main"
+                && !chat_in_view(app)
+                && !app.store.dnd
+            {
                 notify(app, platform, &e.thread, &text, None);
             }
         }
@@ -744,19 +752,23 @@ fn notify(
 
 /// A notification button with an `ae:` key was clicked.
 pub fn notification_action(app: &mut App, platform: &mut Platform<AppEvent>, key: &str) {
-    let parts: Vec<&str> = key.splitn(4, ':').collect();
-    match parts.as_slice() {
-        ["ae", "open", thread] => open_thread(app, platform, thread),
-        ["ae", "answer", qid, n] => {
-            let (qid, n) = (qid.to_string(), n.to_string());
-            audit(&format!("answer {qid} = {n} (notification)"));
-            job(app, move |c| {
-                c.answer(&qid, &n)
-                    .err()
-                    .map(|e| AeEvent::Error(format!("answer: {e}")))
-            });
-        }
-        _ => {}
+    // Thread ids contain colons themselves ("project:edex-de"): splitting the whole key on ':'
+    // made Open on a project thread's notice match nothing, so it did nothing.
+    if let Some(thread) = key.strip_prefix("ae:open:") {
+        open_thread(app, platform, thread);
+        return;
+    }
+    if let Some((qid, n)) = key
+        .strip_prefix("ae:answer:")
+        .and_then(|rest| rest.rsplit_once(':'))
+    {
+        let (qid, n) = (qid.to_string(), n.to_string());
+        audit(&format!("answer {qid} = {n} (notification)"));
+        job(app, move |c| {
+            c.answer(&qid, &n)
+                .err()
+                .map(|e| AeEvent::Error(format!("answer: {e}")))
+        });
     }
 }
 

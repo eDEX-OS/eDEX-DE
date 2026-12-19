@@ -12,13 +12,23 @@
   paths. This is the standard Wayland drag and drop with `text/uri-list` (`file://` URIs), so it
   works with Chromium/Brave, Firefox, GTK and Qt apps.
 * Notices that ask something (replace files, update, restart) stay until answered.
+* **Open on Aetheris notices from a project thread works.** Thread ids contain a colon
+  (`project:edex-de`), and the Open button's action was split on every colon, so for project
+  threads it matched nothing and did nothing (main-thread notices worked, which is what the
+  earlier test covered). It now opens the SUPER+A panel on that thread.
+* **Fewer Aetheris toasts.** Only Aetheris's own messages in the main conversation, questions
+  and worker milestone notes notify; a worker's running commentary in a project thread no
+  longer toasts every few minutes. None of them toast while a chat is on screen.
+* **Tailscale exit node:** the top-bar menu says when no exit nodes are advertised in the
+  tailnet (and how to add one) instead of a picker with only "none".
+* The Aetheris message box has more room above the button row.
 * **Tailscale UP no longer fails with a wrong "not its operator" error.** After DOWN, Tailscale
   asks for its non-default flags to be repeated and suggests a command that already contains
   `--timeout`; eDEX added its own, Tailscale rejected the doubled flag and printed its usage
   text, and eDEX mistook the `--operator` line in it for a permission problem. The suggested
   flags are now used without the duplicate, the permission hint only appears for a real
-  refusal, and a slow relay warm-up (a phone hotspot can take most of a minute) shows as
-  "connecting…" instead of an error.
+  refusal, and a slow relay warm-up (reaching a DERP relay can take most of a minute on some networks)
+  shows as "connecting…" instead of an error.
 * **Hotkeys tab (Settings → Hotkeys).** Every shortcut in one list: the Hyprland key bindings
   (SUPER+…) and eDEX's own terminal shortcuts (CTRL+SHIFT+C/V/T/W, CTRL+Tab, …). Click one to
   change its keys or action, or REMOVE it (eDEX ones go back to their default). NEW adds your
