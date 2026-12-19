@@ -150,6 +150,8 @@ pub struct App {
     pub last_click: Option<(Instant, f64, f64, u8)>,
     pub button_held: bool,
     pub last_input: Instant,
+    /// Last key, click, wheel or pointer motion on any eDEX surface (the owner is here).
+    pub last_activity: Instant,
     /// Last drawn cursor visibility and pulse level: animation ticks redraw only on change.
     last_cursor_visible: bool,
     last_pulse: f32,
@@ -364,6 +366,7 @@ impl App {
             last_click: None,
             button_held: false,
             last_input: Instant::now(),
+            last_activity: Instant::now(),
             last_cursor_visible: true,
             focus_grab: None,
             last_pulse: -1.0,
@@ -2000,6 +2003,7 @@ impl App {
             }
             PlatformEvent::Key { surface, key } => {
                 self.last_input = Instant::now();
+                self.last_activity = self.last_input;
                 crate::input::key(self, platform, surface, key);
             }
             PlatformEvent::ModifiersChanged { modifiers } => {
@@ -2035,6 +2039,7 @@ impl App {
                 self.mark_canvas_dirty();
             }
             PlatformEvent::PointerMotion { surface, x, y } => {
+                self.last_activity = Instant::now();
                 self.pointer.insert(surface, (x, y));
                 crate::input::pointer_motion(self, platform, surface, x, y);
             }
@@ -2046,6 +2051,7 @@ impl App {
                 y,
             } => {
                 self.last_input = Instant::now();
+                self.last_activity = self.last_input;
                 self.pointer.insert(surface, (x, y));
                 crate::input::pointer_button(self, platform, surface, button, pressed, x, y);
             }
@@ -2056,6 +2062,7 @@ impl App {
                 x,
                 y,
             } => {
+                self.last_activity = Instant::now();
                 crate::input::pointer_axis(self, platform, surface, dx, dy, x, y);
             }
             PlatformEvent::Closed { surface } => {

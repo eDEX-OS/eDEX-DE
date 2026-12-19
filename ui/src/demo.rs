@@ -143,6 +143,7 @@ fn aetheris() -> AetherisView {
                 summary: "Thought for 6s · read 3 files".into(),
                 details: Vec::new(),
                 expanded: false,
+                background: false,
             },
             msg(
                 "assistant",

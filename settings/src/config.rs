@@ -323,6 +323,8 @@ pub struct Aetheris {
     /// Instance URL (empty = not paired).
     pub url: String,
     pub show_thinking: bool,
+    /// Show background system inputs (worker events, audits) in the chat.
+    pub show_system: bool,
     /// Let Aetheris ask to run commands and open links/apps here (each one needs approval).
     pub desktop_actions: bool,
     /// Let Aetheris ask for a screenshot or the clipboard (each one needs approval).

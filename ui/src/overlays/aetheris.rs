@@ -110,7 +110,8 @@ pub fn draw_text_editor(
             with_alpha(t.border, 0.5)
         },
         1.0,
-        if editing { 0.6 } else { 0.0 },
+        // Flat: the focus shows in the border colour only (a glow crowded the buttons below).
+        0.0,
     );
     ctx.hits.push(rect, target);
     let x0 = rect.x + 8.0;
@@ -635,6 +636,17 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
     let cols = (inner_w / cw).floor().max(8.0) as usize;
     let mut blocks: Vec<Block> = Vec::new();
     for (i, it) in ae.items.iter().enumerate() {
+        // Background system inputs and the turns answering them bury the replies: hidden
+        // unless the owner asked to see them.
+        if !ae.show_system {
+            match it {
+                AeItem::Message { role, .. } if role == "system" => continue,
+                AeItem::Turn {
+                    background: true, ..
+                } => continue,
+                _ => {}
+            }
+        }
         let b = match it {
             AeItem::Message {
                 text, attachments, ..
@@ -687,7 +699,7 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
         };
         blocks.push(b);
     }
-    if ae.turn_open {
+    if ae.turn_open && (ae.show_system || !ae.turn_background) {
         // The open turn: a spinner, the latest tool steps, then the reply as it streams in.
         let mut text = ae.stream_text.clone();
         if ae.show_thinking && !ae.stream_thinking.is_empty() {
@@ -706,21 +718,27 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
             lines,
         });
     }
-    // Skip `scroll` blocks from the bottom, then fill upwards; the topmost block may be cut.
-    let skip = ae.scroll.min(blocks.len().saturating_sub(1));
-    let mut y = area.bottom();
-    for b in blocks.iter().rev().skip(skip) {
+    // Pixel scrolling: `scroll` pixels up from the bottom. Blocks are cut at both edges and
+    // only lines fully inside the timeline are drawn.
+    let total: f32 =
+        blocks.iter().map(|b| b.h).sum::<f32>() + GAP * blocks.len().saturating_sub(1) as f32;
+    let max = (total - area.h).max(0.0);
+    ae.scroll_max.set(max);
+    let offset = ae.scroll.clamp(0.0, max);
+    let mut y = area.bottom() + offset;
+    for b in blocks.iter().rev() {
         if y <= area.y {
             break;
         }
         y -= b.h;
         let r = Rect::new(area.x, y, area.w, b.h);
-        let shown = Rect::new(r.x, r.y.max(area.y), r.w, r.bottom() - r.y.max(area.y));
         y -= GAP;
-        if shown.h < lh + PAD {
-            // Only a sliver of the oldest block would show: leave it out.
+        let top = r.y.max(area.y);
+        let bottom = r.bottom().min(area.bottom());
+        if bottom - top < 2.0 {
             continue;
         }
+        let shown = Rect::new(r.x, top, r.w, bottom - top);
         // Draw one line of text only when it is fully inside the timeline.
         let visible = |ly: f32| ly >= area.y && ly + lh <= area.bottom() + 0.5;
         if b.idx == usize::MAX {
@@ -819,6 +837,7 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
                 summary,
                 details,
                 expanded,
+                ..
             } => {
                 ctx.hits
                     .push(shown, HitTarget::Sidebar(SidebarItem::AeItem(b.idx)));
@@ -922,7 +941,7 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
             }
         }
     }
-    if skip > 0 {
+    if offset > 0.5 {
         ctx.label_small(
             Rect::new(area.x, area.bottom() - lh, area.w, lh),
             "▼ newer below (scroll)",

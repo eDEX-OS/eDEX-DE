@@ -298,7 +298,7 @@ pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyI
 }
 
 /// Mouse wheel over a classic side panel (`left` or right); true when it scrolled something.
-pub fn scroll(app: &mut App, left: bool, lines: i32) -> bool {
+pub fn scroll(app: &mut App, left: bool, lines: i32, px: f32) -> bool {
     let side = if left {
         PanelSide::Left
     } else {
@@ -308,11 +308,7 @@ pub fn scroll(app: &mut App, left: bool, lines: i32) -> bool {
         .into_iter()
         .find(|id| showing(app, id) == Some(side));
     match id {
-        Some("aetheris") => {
-            let ae = &mut app.state.ae;
-            // Wheel up (negative) shows older messages.
-            ae.scroll = (ae.scroll as i32 - lines).clamp(0, ae.items.len() as i32) as usize;
-        }
+        Some("aetheris") => crate::aetheris_ui::scroll_chat(&mut app.state.ae, px),
         Some("agents") => {
             let n = app.state.ae.threads.len() as i32;
             app.state.agents_scroll =

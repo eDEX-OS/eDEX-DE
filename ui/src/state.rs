@@ -218,7 +218,11 @@ pub struct AetherisView {
     /// Tool steps of the open turn (`$ cargo test`, `read · src/main.rs`), newest last.
     pub stream_steps: Vec<String>,
     pub turn_open: bool,
+    /// The open turn answers a background `system` input (worker events, audits).
+    pub turn_background: bool,
     pub show_thinking: bool,
+    /// Show background `system` inputs and their turns (hidden by default: they bury replies).
+    pub show_system: bool,
     pub input: String,
     pub editing: bool,
     /// Caret and selection anchor in `input` (char indices).
@@ -226,8 +230,10 @@ pub struct AetherisView {
     pub anchor: Option<usize>,
     /// Context the owner chose to attach to the next message (labels).
     pub pending: Vec<String>,
-    /// Lines scrolled up from the bottom.
-    pub scroll: usize,
+    /// Pixels scrolled up from the bottom of the timeline.
+    pub scroll: f32,
+    /// The largest useful `scroll`, as of the last layout (set by the renderer).
+    pub scroll_max: std::cell::Cell<f32>,
     pub status_line: String,
     pub usage_line: Option<String>,
     pub recording: bool,
@@ -255,6 +261,8 @@ pub enum AeItem {
         summary: String,
         details: Vec<String>,
         expanded: bool,
+        /// Answered a background `system` input.
+        background: bool,
     },
     Question {
         qid: String,

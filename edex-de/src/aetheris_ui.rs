@@ -26,8 +26,8 @@ pub fn sidebar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: Sid
             }
         }
         SidebarItem::AeOption(i, j) => crate::aetheris::answer_option(app, i, j),
-        SidebarItem::AeScrollUp => ae.scroll += 1,
-        SidebarItem::AeScrollDown => ae.scroll = ae.scroll.saturating_sub(1),
+        SidebarItem::AeScrollUp => crate::aetheris_ui::scroll_chat(ae, -120.0),
+        SidebarItem::AeScrollDown => crate::aetheris_ui::scroll_chat(ae, 120.0),
         _ => {}
     }
     app.mark_overlay_dirty();
@@ -35,13 +35,7 @@ pub fn sidebar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: Sid
 
 /// Keys while the left sidebar shows the Aetheris chat. True when handled.
 pub fn chat_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) -> bool {
-    let on_chat = app
-        .state
-        .look
-        .left_sidebar
-        .get(app.state.left_tab)
-        .is_some_and(|w| w == "aetheris");
-    if !on_chat {
+    if !sidebar_on_chat(app) {
         return false;
     }
     composer_key(app, platform, key)
@@ -61,11 +55,13 @@ pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyI
             return true;
         }
         ks::KEY_Page_Up => {
-            app.state.ae.scroll += 3;
+            scroll_chat(&mut app.state.ae, -300.0);
+            app.mark_canvas_dirty();
             return true;
         }
         ks::KEY_Page_Down => {
-            app.state.ae.scroll = app.state.ae.scroll.saturating_sub(3);
+            scroll_chat(&mut app.state.ae, 300.0);
+            app.mark_canvas_dirty();
             return true;
         }
         ks::KEY_Tab => return false,
@@ -98,4 +94,24 @@ pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyI
 
 pub fn decide(app: &mut App, platform: &mut Platform<AppEvent>, choice: u8) {
     crate::aetheris::decide(app, platform, choice);
+}
+
+/// Pixels one mouse-wheel click moves the chat (a fixed, small distance).
+pub const WHEEL_PX: f32 = 36.0;
+
+/// Scroll the chat by `dy` pixels (positive = towards newer messages), linearly.
+pub fn scroll_chat(ae: &mut ui::state::AetherisView, dy: f32) {
+    let max = ae.scroll_max.get().max(0.0);
+    ae.scroll = (ae.scroll - dy).clamp(0.0, max);
+}
+
+/// Whether the left sidebar overlay is open on its Aetheris tab.
+pub fn sidebar_on_chat(app: &App) -> bool {
+    app.state.overlay == Some(ui::state::OverlayKind::LeftSidebar)
+        && app
+            .state
+            .look
+            .left_sidebar
+            .get(app.state.left_tab)
+            .is_some_and(|w| w == "aetheris")
 }
