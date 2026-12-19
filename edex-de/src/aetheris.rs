@@ -764,22 +764,13 @@ pub fn chat_in_view(app: &App) -> bool {
         && (st.shell_focused || st.focus == ui::state::PanelFocus::Aetheris)
 }
 
-/// Show the chat on `thread`.
+/// Show the chat on `thread`: exactly what SUPER+A does (`edex-de ipc show sidebar-left`), on
+/// the Aetheris tab, so a notification's Open lands in the same panel.
 pub fn open_thread(app: &mut App, platform: &mut Platform<AppEvent>, thread: &str) {
-    // Classic layout with an Aetheris panel tab: show it there instead of the sidebar, and
-    // bring the eDEX canvas in front of the windows covering it (the tab was selected behind
-    // a maximised browser, so "Open" seemed to do nothing).
-    if !app.state.look.is_desktop() && crate::panels::show_chat(app, platform) {
-        if app.state.ae.thread != thread {
-            app.state.ae.thread = thread.to_string();
-            app.state.ae.scroll = 0;
-            load_history(app);
-        }
-        app.bring_terminal_forward(platform);
-        app.state.focus = ui::state::PanelFocus::Aetheris;
-        app.state.ae.editing = true;
-        touch(app);
-        return;
+    if app.state.ae.thread != thread {
+        app.state.ae.thread = thread.to_string();
+        app.state.ae.scroll = 0;
+        load_history(app);
     }
     if let Some(i) = app
         .state
@@ -790,13 +781,16 @@ pub fn open_thread(app: &mut App, platform: &mut Platform<AppEvent>, thread: &st
     {
         app.state.left_tab = i;
     }
-    if app.state.ae.thread != thread {
-        app.state.ae.thread = thread.to_string();
-        app.state.ae.scroll = 0;
-        load_history(app);
-    }
     app.state.ae.editing = true;
-    app.open_overlay(platform, OverlayKind::LeftSidebar);
+    touch(app);
+    tracing::info!(thread, "aetheris: open from a notification");
+    let _ = crate::ipc_handler::handle(
+        app,
+        platform,
+        ipc::Request::Show {
+            target: ipc::Target::SidebarLeft,
+        },
+    );
 }
 
 /// Send the composer text (plus chosen context) to the current thread.

@@ -214,21 +214,6 @@ fn open_agent(app: &mut App, platform: &mut Platform<AppEvent>, i: usize) {
     });
 }
 
-/// Show the Aetheris chat in a classic panel tab when the preset has one (notification
-/// "open" buttons); false when there is none, so the caller can fall back to the sidebar.
-pub fn show_chat(app: &mut App, platform: &mut Platform<AppEvent>) -> bool {
-    // With the side panels given to applications (wide tab strip) the sidebar shows it.
-    if app.state.look.is_desktop()
-        || app.state.wide_tab_strip
-        || side_of(&app.desktop.preset.layout, "aetheris").is_none()
-    {
-        return false;
-    }
-    edit_layout(app, platform, |l| l.show_panel("aetheris", true).is_some());
-    app.mark_canvas_dirty();
-    true
-}
-
 /// Clicks on sidebar widgets drawn in a classic panel tab (`surface` is the canvas).
 pub fn sidebar_click(
     app: &mut App,

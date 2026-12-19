@@ -161,7 +161,8 @@ pub enum HitTarget {
     /// Absorbs clicks so they do not close the overlay.
     OverlayPanel,
     Toast(u32),
-    ToastAction(u32),
+    /// Action button `.1` of notification `.0`.
+    ToastAction(u32, u8),
 }
 
 /// `HitTarget::Tray` index of the overflow chip that lists every tray item.

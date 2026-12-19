@@ -104,6 +104,10 @@ pub struct App {
     pub reveal_zone: Option<SurfaceId>,
     pub revealed: bool,
     pub reveal_hide_at: Option<Instant>,
+    /// Panel resize drag: the grabbed surface's x and the newest pointer position, applied
+    /// once per frame.
+    pub drag_origin_x: f32,
+    pub pending_split: Option<(ui::hit::ResizeHandle, f32)>,
     /// Exclusive fullscreen: the fullscreen window (address) that owns the whole screen, with
     /// no edge reveal; and the one the user took out of it (not re-enabled automatically).
     pub exclusive: Option<String>,
@@ -321,6 +325,8 @@ impl App {
             revealed: false,
             reveal_hide_at: None,
             exclusive: None,
+            drag_origin_x: 0.0,
+            pending_split: None,
             exclusive_declined: None,
             opts,
             config,
@@ -711,6 +717,11 @@ impl App {
                 want_bars.then_some(bars),
             );
             let show_handles = classic && !(wide && i == 0);
+            // A handle being dragged stays put until release: moving the grabbed surface
+            // mid-drag shifts the pointer coordinates under it (the jitter).
+            if self.state.resize.dragging.is_some() {
+                continue;
+            }
             for (slot, rect) in shell
                 .handles
                 .iter_mut()
@@ -776,6 +787,16 @@ impl App {
                 self.set_revealed(platform, false);
             }
             _ => {}
+        }
+    }
+
+    /// Apply a pending panel resize (at most once per frame / animation tick).
+    pub fn step_resize(&mut self, platform: &mut Platform<AppEvent>) {
+        if self.state.resize.dragging.is_none() {
+            return;
+        }
+        if let Some((handle, gx)) = self.pending_split.take() {
+            crate::input::resize_drag(self, platform, handle, gx);
         }
     }
 
@@ -1809,6 +1830,7 @@ impl App {
                 // Safety net for transitions: frame callbacks drive them, this makes sure a
                 // missed callback never leaves something half-faded.
                 self.finish_overlay_close(platform);
+                self.step_resize(platform);
                 self.reveal_tick(platform);
                 // Eased form scrolling also advances here if frame callbacks stall.
                 if crate::forms::step_scroll(self) {
@@ -1925,6 +1947,7 @@ impl App {
                 self.dirty.insert(surface);
             }
             PlatformEvent::Frame { surface } => {
+                self.step_resize(platform);
                 self.finish_overlay_close(platform);
                 if self.hover_animating(surface) {
                     self.dirty.insert(surface);

@@ -191,7 +191,7 @@ fn draw_toast(ctx: &mut Ctx, toast: &crate::state::ToastView, x: f32, y: f32) ->
             ctx.button(
                 ar,
                 label,
-                HitTarget::ToastAction(toast.id * 8 + i as u32),
+                HitTarget::ToastAction(toast.id, i as u8),
                 false,
                 true,
             );
