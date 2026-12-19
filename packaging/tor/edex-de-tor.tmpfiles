@@ -1,0 +1,6 @@
+# eDEX-DE Tor helper state (see /usr/bin/edex-tor-mode).
+f /run/edex-tor-mode 0644 root root - off\n
+d /run/edex-tor 0750 tor tor -
+d /var/lib/edex-tor-data 0700 tor tor -
+d /var/lib/edex-tor 0755 root root -
+d /etc/tor/torrc.d 0750 root tor -

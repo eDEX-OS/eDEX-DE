@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.7.4 — 2026-12-19
+
+* **Tor modes work out of the box from the AUR package.** The Privacy panel's Tor modes called
+  `edex-tor-mode`, a helper that only shipped with eDEX-OS, so on a plain Arch install eDEX said
+  the helper was missing; and with the distribution's tor, the control cookie
+  (`/var/lib/tor/control_auth_cookie`) is only readable by the tor user, so eDEX showed Tor as
+  unreachable ("permission denied"). The package now brings:
+  - `edex-tor-mode` and `edex-tor-bridges` (run through pkexec; a polkit rule lets wheel users
+    switch without a password),
+  - eDEX's own Tor instance, `edex-tor.service` (`/usr/share/edex-de/tor/torrc`: SOCKS on
+    127.0.0.1:9050, control port 9051, its own data directory), which stops the distribution's
+    `tor.service` while an eDEX mode is on (both want port 9050) and leaves its config alone,
+  - a control cookie in `/run/edex-tor/` made readable (ACL) for the desktop user who switched
+    modes, re-granted whenever Tor restarts, so bootstrap progress and New identity work,
+  - `edex-tor-mode.service` to restore the mode at boot (enabled the first time a mode is
+    switched on), the transparent-mode firewall template, and `tor`, `nftables` and `acl` as
+    dependencies.
+
 ## 4.7.3 — 2026-12-19
 
 * **"Open" on Aetheris notifications works.** The buttons of a toast were identified by

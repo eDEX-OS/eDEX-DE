@@ -64,7 +64,9 @@ pub struct PrivacyState {
 // ─── Tor ────────────────────────────────────────────────────────────────────
 
 fn control_port(cmd: &str) -> Result<String> {
-    let cookie = std::fs::read("/run/tor/control.authcookie")
+    // eDEX's own tor (edex-tor.service) first; its cookie is readable by the desktop user.
+    let cookie = std::fs::read("/run/edex-tor/control.authcookie")
+        .or_else(|_| std::fs::read("/run/tor/control.authcookie"))
         .or_else(|_| std::fs::read("/var/lib/tor/control_auth_cookie"))
         .context("tor control cookie unreadable")?;
     let hex: String = cookie.iter().map(|b| format!("{b:02x}")).collect();

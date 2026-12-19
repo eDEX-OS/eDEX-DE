@@ -1,3 +1,9 @@
+edex-de (4.7.4-1) unstable; urgency=medium
+
+  * Tor helper shipped in the AUR package (edex-tor-mode, edex-tor.service).
+
+ -- eDEX-OS <edex-de@github.com>  Sat, 19 Dec 2026 07:00:00 +0000
+
 edex-de (4.7.3-1) unstable; urgency=medium
 
   * Aetheris notification Open fixed (toast action id overflow); smooth
