@@ -22,6 +22,36 @@ mod id {
     pub const REMOVE: u32 = 4016;
     pub const PAIR_A: u32 = 4020;
     pub const PAIR_B: u32 = 4021;
+    pub const KIND: u32 = 4022;
+}
+
+/// The editor first asks what kind of action, then shows only that group's actions.
+const KINDS: [&str; 5] = [
+    "Open a panel",
+    "Looks & modes",
+    "Window",
+    "Command / macro",
+    "eDEX terminal",
+];
+
+/// Group of an editor action (index into ACTIONS, then SHELL_ACTIONS).
+fn kind_of(action: usize) -> usize {
+    if action >= ACTIONS.len() {
+        return 4;
+    }
+    match ACTIONS[action].0 {
+        "theme-pair" | "next-preset" | "record" | "exclusive" | "lock" => 1,
+        "close-window" | "fullscreen" | "maximize" | "float" => 2,
+        "run" | "macro" => 3,
+        _ => 0,
+    }
+}
+
+/// The editor actions of one group.
+fn actions_of(kind: usize) -> Vec<usize> {
+    (0..ACTIONS.len() + SHELL_ACTIONS.len())
+        .filter(|a| kind_of(*a) == kind)
+        .collect()
 }
 
 /// The editor's working copy (what the fields show until SAVE).
@@ -138,7 +168,13 @@ pub fn form(app: &App) -> Form {
             &s.keys,
             "SUPER+…",
         ),
-        choice_owned(id::ACTION, "Action", choices, s.action),
+        choice(id::KIND, "Kind", &KINDS, kind_of(s.action)),
+        {
+            let group = actions_of(kind_of(s.action));
+            let labels = group.iter().map(|a| choices[*a].clone()).collect();
+            let sel = group.iter().position(|a| *a == s.action).unwrap_or(0);
+            choice_owned(id::ACTION, "Action", labels, sel)
+        },
     ];
     if is_run {
         editor.push(text(id::COMMAND, "Command", &s.command, "kitty -e htop"));
@@ -339,9 +375,18 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
                 app.hkscratch.keys = t;
             }
         }
+        id::KIND => {
+            if let Change::Choice(k) = ch {
+                if let Some(first) = actions_of(k).first() {
+                    app.hkscratch.action = *first;
+                }
+            }
+        }
         id::ACTION => {
             if let Change::Choice(i) = ch {
-                app.hkscratch.action = i;
+                if let Some(a) = actions_of(kind_of(app.hkscratch.action)).get(i) {
+                    app.hkscratch.action = *a;
+                }
             }
         }
         id::COMMAND => {
