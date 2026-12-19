@@ -1,0 +1,13 @@
+# eDEX-DE Tor configuration (edex-tor.service runs `tor -f /usr/share/edex-de/tor/torrc`).
+# Modes are switched by `edex-tor-mode`, bridges by `edex-tor-bridges`; both write into
+# /etc/tor/torrc.d/. The distribution's /etc/tor/torrc is not used.
+User tor
+DataDirectory /var/lib/edex-tor-data
+SocksPort 127.0.0.1:9050 IsolateDestAddr
+ControlPort 127.0.0.1:9051
+CookieAuthentication 1
+CookieAuthFile /run/edex-tor/control.authcookie
+CookieAuthFileGroupReadable 1
+Log notice syslog
+ClientUseIPv6 1
+%include /etc/tor/torrc.d/

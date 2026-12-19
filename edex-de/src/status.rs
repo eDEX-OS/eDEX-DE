@@ -266,10 +266,21 @@ pub fn system_reply(app: &mut App, platform: &mut Platform<AppEvent>, reply: Sys
             );
         }
         SysReply::Done { what, ok, message } => {
+            if what == "tor" {
+                app.pscratch.tor_switching = None;
+            }
             if ok {
                 app.sys.last_error = None;
                 app.state.settings.status = None;
-                app.state.privacy.status = None;
+                app.state.privacy.status = match what.as_str() {
+                    "tor-session" => {
+                        Some("new Tor session: new connections use fresh circuits".into())
+                    }
+                    "tor-circuit" => Some(
+                        "closed the open Tor circuits; connections rebuild on new paths".into(),
+                    ),
+                    _ => None,
+                };
                 if what == "fprint" {
                     app.sys.fprint_progress = None;
                 }

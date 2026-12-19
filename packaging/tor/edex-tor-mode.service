@@ -1,0 +1,14 @@
+[Unit]
+Description=Restore the saved eDEX-DE Tor mode
+After=network-pre.target nftables.service
+Before=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/edex-tor-mode restore
+ExecStop=/usr/bin/edex-tor-mode off
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

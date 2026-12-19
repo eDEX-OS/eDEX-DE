@@ -13,7 +13,6 @@ pub enum StatusItem {
     Tor,
     Tailscale,
     Vpn,
-    WireGuard,
     Fingerprint,
     Microphone,
     Camera,

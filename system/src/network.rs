@@ -19,6 +19,8 @@ pub struct Connection {
     pub kind: String,
     pub device: String,
     pub active: bool,
+    /// NetworkManager brings it up by itself (at boot, when the network appears).
+    pub autoconnect: bool,
     /// WireGuard only: this tunnel's public key, to give to the server/peer.
     pub wg_public_key: String,
 }
@@ -77,7 +79,13 @@ pub fn query(r: &dyn CommandRunner, rescan: bool) -> NetworkState {
 
     if let Ok(out) = r.run(
         "nmcli",
-        &["-t", "-f", "NAME,TYPE,DEVICE,ACTIVE", "connection", "show"],
+        &[
+            "-t",
+            "-f",
+            "NAME,TYPE,DEVICE,ACTIVE,AUTOCONNECT",
+            "connection",
+            "show",
+        ],
     ) {
         for line in out.stdout.lines() {
             let f = split_terse(line);
@@ -89,6 +97,7 @@ pub fn query(r: &dyn CommandRunner, rescan: bool) -> NetworkState {
                 kind: f[1].clone(),
                 device: f[2].clone(),
                 active: f[3] == "yes",
+                autoconnect: f.get(4).is_some_and(|a| a == "yes"),
                 wg_public_key: String::new(),
             };
             if c.kind == "vpn" || c.kind == "wireguard" {
@@ -105,6 +114,10 @@ pub fn query(r: &dyn CommandRunner, rescan: bool) -> NetworkState {
             }
         }
     }
+    // nmcli lists active connections first; a stable order keeps the next click on the
+    // tunnel the user aimed at when one connects.
+    st.vpn_connections
+        .sort_by_key(|c| (c.name.to_lowercase(), c.name.clone()));
     if st.wifi_enabled {
         let mut args = vec![
             "-t",
@@ -321,18 +334,145 @@ pub fn wireguard_create(r: &dyn CommandRunner, spec: &WireguardSpec) -> Result<S
     Ok(out.stdout.trim().to_string())
 }
 
-/// Import a WireGuard (`.conf`) or OpenVPN (`.ovpn`) profile.
-pub fn vpn_import(r: &dyn CommandRunner, path: &str) -> Result<String> {
-    let kind = if path.ends_with(".ovpn") {
-        "openvpn"
-    } else {
-        "wireguard"
-    };
-    let out = r.run_ok(
+/// Turn NetworkManager's automatic activation of a connection on or off.
+pub fn connection_autoconnect(r: &dyn CommandRunner, name: &str, on: bool) -> Result<()> {
+    r.run_ok(
         "nmcli",
-        &["connection", "import", "type", kind, "file", path],
-    )?;
-    Ok(out.trim().to_string())
+        &[
+            "connection",
+            "modify",
+            "id",
+            name,
+            "connection.autoconnect",
+            if on { "yes" } else { "no" },
+        ],
+    )
+    .map(|_| ())
+}
+
+/// A valid Linux interface name (at most 15 bytes, no spaces or slashes) derived from a
+/// tunnel's display name, avoiding the names in `taken`.
+pub fn interface_name(display: &str, taken: &[String]) -> String {
+    let clean: String = display
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "_-.=+".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let clean = clean.trim_matches(|c| c == '-' || c == '.').to_string();
+    let base: String = if clean.is_empty() {
+        "wg0".into()
+    } else {
+        clean.chars().take(15).collect()
+    };
+    if !taken.iter().any(|t| t == &base) {
+        return base;
+    }
+    for n in 2..100 {
+        let suffix = n.to_string();
+        let head: String = base.chars().take(15 - suffix.len()).collect();
+        let cand = format!("{head}{suffix}");
+        if !taken.iter().any(|t| t == &cand) {
+            return cand;
+        }
+    }
+    base
+}
+
+/// The name nmcli reports in "Connection 'NAME' (uuid) successfully added."
+fn added_name(out: &str) -> Option<String> {
+    let start = out.find("Connection '")? + "Connection '".len();
+    let rest = &out[start..];
+    let end = rest.rfind("' (")?;
+    Some(rest[..end].to_string())
+}
+
+/// Import a WireGuard (`.conf`) or OpenVPN (`.ovpn`) profile. The tunnel is left disconnected
+/// with autoconnect off: a full-tunnel profile would otherwise take over all traffic right away
+/// and on every boot. WireGuard interface names are limited to 15 characters, so a longer file
+/// name becomes the display name and the interface gets a shortened one. Returns the name.
+pub fn vpn_import(r: &dyn CommandRunner, path: &str) -> Result<String> {
+    let src = std::path::Path::new(path);
+    let display = src
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let name = if path.ends_with(".ovpn") {
+        let out = r.run_ok(
+            "nmcli",
+            &["connection", "import", "type", "openvpn", "file", path],
+        )?;
+        added_name(&out).unwrap_or(display)
+    } else {
+        let taken: Vec<String> = r
+            .run("nmcli", &["-t", "-f", "NAME", "connection", "show"])
+            .map(|o| o.stdout.lines().map(|l| l.replace("\\:", ":")).collect())
+            .unwrap_or_default();
+        let iface = interface_name(&display, &taken);
+        let conf = std::fs::read_to_string(src)?;
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("edex-wg-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        // NetworkManager names the connection and the interface after the file.
+        let copy = dir.join(format!("{iface}.conf"));
+        let written = {
+            use std::{io::Write, os::unix::fs::OpenOptionsExt};
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&copy)
+                .and_then(|mut f| f.write_all(conf.as_bytes()))
+        };
+        let copy_str = copy.to_string_lossy().to_string();
+        let imported = written.map_err(anyhow::Error::from).and_then(|_| {
+            r.run_ok(
+                "nmcli",
+                &[
+                    "connection",
+                    "import",
+                    "type",
+                    "wireguard",
+                    "file",
+                    &copy_str,
+                ],
+            )
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = imported?;
+        let added = added_name(&out).unwrap_or_else(|| iface.clone());
+        if !display.is_empty() && display != added && !taken.iter().any(|t| t == &display) {
+            if r.run_ok(
+                "nmcli",
+                &[
+                    "connection",
+                    "modify",
+                    "id",
+                    &added,
+                    "connection.id",
+                    &display,
+                ],
+            )
+            .is_ok()
+            {
+                display
+            } else {
+                added
+            }
+        } else {
+            added
+        }
+    };
+    connection_autoconnect(r, &name, false)?;
+    let _ = r.run("nmcli", &["connection", "down", "id", &name]);
+    Ok(name)
 }
 
 #[cfg(test)]
@@ -396,7 +536,7 @@ mod tests {
     fn parses_nmcli() {
         let r = FakeRunner::default()
             .with("nmcli -t -f STATE,CONNECTIVITY,WIFI-HW,WIFI general", "connected:full:enabled:enabled\n")
-            .with("nmcli -t -f NAME,TYPE,DEVICE,ACTIVE connection show", "Home\\:5G:802-11-wireless:wlan0:yes\nWork VPN:vpn::no\nwg0:wireguard::no\nWired:802-3-ethernet:eth0:yes\n")
+            .with("nmcli -t -f NAME,TYPE,DEVICE,ACTIVE,AUTOCONNECT connection show", "Home\\:5G:802-11-wireless:wlan0:yes:yes\nwg0:wireguard:wg0:yes:no\nWork VPN:vpn::no:no\nWired:802-3-ethernet:eth0:yes:yes\n")
             .with("nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY,BSSID device wifi list", "*:Home\\:5G:88:WPA2:AA\\:BB\n :Cafe:40:--:CC\\:DD\n :Home\\:5G:70:WPA2:EE\\:FF\n");
         let s = query(&r, false);
         assert!(s.available && s.wifi_enabled && s.ethernet_connected);
@@ -404,6 +544,53 @@ mod tests {
         assert_eq!(s.networks.len(), 2);
         assert_eq!(s.networks[0].bssid, "AA:BB");
         assert_eq!(s.vpn_connections.len(), 2);
+        // Sorted by name, not by state.
+        assert_eq!(s.vpn_connections[0].name, "wg0");
+        assert_eq!(s.vpn_connections[1].name, "Work VPN");
+        assert!(!s.vpn_connections[0].autoconnect);
         assert_eq!(s.connections.len(), 2);
+    }
+
+    #[test]
+    fn interface_names_fit_the_kernel_limit() {
+        assert_eq!(interface_name("ProtonVPN-NYC", &[]), "ProtonVPN-NYC");
+        assert_eq!(interface_name("ProtonVPN-Seattle", &[]), "ProtonVPN-Seatt");
+        assert_eq!(interface_name("my home vpn", &[]), "my-home-vpn");
+        assert_eq!(interface_name("", &[]), "wg0");
+        assert_eq!(
+            interface_name("ProtonVPN-Seattle", &["ProtonVPN-Seatt".into()]),
+            "ProtonVPN-Seat2"
+        );
+    }
+
+    #[test]
+    fn wireguard_import_shortens_the_interface_and_turns_autoconnect_off() {
+        let dir = std::env::temp_dir().join(format!("edex-imp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conf = dir.join("ProtonVPN-Seattle.conf");
+        std::fs::write(&conf, "[Interface]\nPrivateKey = x\n").unwrap();
+        let r = FakeRunner::default().with(
+            "nmcli",
+            "Connection 'ProtonVPN-Seatt' (0b1c-uuid) successfully added.\n",
+        );
+        let name = vpn_import(&r, conf.to_str().unwrap()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(name, "ProtonVPN-Seattle");
+        let calls = r.calls();
+        assert!(
+            calls.iter().any(
+                |c| c.starts_with("nmcli connection import type wireguard file ")
+                    && c.ends_with("/ProtonVPN-Seatt.conf")
+            ),
+            "{calls:?}"
+        );
+        assert!(calls.contains(
+            &"nmcli connection modify id ProtonVPN-Seatt connection.id ProtonVPN-Seattle"
+                .to_string()
+        ));
+        assert!(calls.contains(
+            &"nmcli connection modify id ProtonVPN-Seattle connection.autoconnect no".to_string()
+        ));
+        assert!(calls.contains(&"nmcli connection down id ProtonVPN-Seattle".to_string()));
     }
 }

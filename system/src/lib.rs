@@ -47,6 +47,7 @@ pub enum SysRequest {
     ConnectionUp(String),
     ConnectionDown(String),
     ConnectionDelete(String),
+    ConnectionAutoconnect(String, bool),
     WifiRadio(bool),
     Airplane(bool),
     VpnImport(String),
@@ -109,6 +110,7 @@ pub enum SysRequest {
     PrivacyQuery,
     TorMode(String),
     TorNewnym,
+    TorNewCircuits,
     TorBridges {
         kind: String,
         lines: String,
@@ -302,6 +304,10 @@ fn handle(
             done("connection", network::connection_delete(r, &n)),
             SysReply::Network(network::query(r, false)),
         ],
+        Q::ConnectionAutoconnect(n, on) => vec![
+            done("connection", network::connection_autoconnect(r, &n, on)),
+            SysReply::Network(network::query(r, false)),
+        ],
         Q::WifiRadio(on) => vec![
             done("wifi", network::wifi_radio(r, on)),
             SysReply::Network(network::query(r, false)),
@@ -430,7 +436,8 @@ fn handle(
             done("tor", privacy::tor_set_mode(r, &m)),
             SysReply::Privacy(privacy::query(r)),
         ],
-        Q::TorNewnym => vec![done("tor", privacy::tor_newnym())],
+        Q::TorNewnym => vec![done("tor-session", privacy::tor_newnym())],
+        Q::TorNewCircuits => vec![done("tor-circuit", privacy::tor_new_circuits())],
         Q::TorBridges { kind, lines } => vec![
             done("tor-bridges", privacy::tor_bridges(r, &kind, &lines)),
             SysReply::Privacy(privacy::query(r)),

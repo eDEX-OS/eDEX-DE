@@ -20,6 +20,8 @@ pub struct TorState {
     pub circuit_established: bool,
     pub bridges: String,
     pub version: String,
+    /// Why progress and circuit controls are unavailable while tor runs (plain words).
+    pub error: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,7 +66,9 @@ pub struct PrivacyState {
 // ─── Tor ────────────────────────────────────────────────────────────────────
 
 fn control_port(cmd: &str) -> Result<String> {
-    let cookie = std::fs::read("/run/tor/control.authcookie")
+    // eDEX's own tor (edex-tor.service) first; its cookie is readable by the desktop user.
+    let cookie = std::fs::read("/run/edex-tor/control.authcookie")
+        .or_else(|_| std::fs::read("/run/tor/control.authcookie"))
         .or_else(|_| std::fs::read("/var/lib/tor/control_auth_cookie"))
         .context("tor control cookie unreadable")?;
     let hex: String = cookie.iter().map(|b| format!("{b:02x}")).collect();
@@ -125,9 +129,12 @@ pub fn tor_query(r: &dyn CommandRunner) -> TorState {
         })
         .unwrap_or_else(|_| "none".into());
     if st.running {
-        if let Ok(out) =
-            control_port("GETINFO status/bootstrap-phase status/circuit-established version")
-        {
+        let info =
+            control_port("GETINFO status/bootstrap-phase status/circuit-established version");
+        if let Err(e) = &info {
+            st.error = control_error_text(e, &st.mode);
+        }
+        if let Ok(out) = info {
             for l in out.lines() {
                 if let Some(rest) = l.split("PROGRESS=").nth(1) {
                     st.bootstrap_pct = rest
@@ -168,8 +175,57 @@ pub fn tor_set_mode(r: &dyn CommandRunner, mode: &str) -> Result<()> {
         .map(|_| ())
 }
 
+/// Plain words for a failed control-port query.
+fn control_error_text(e: &anyhow::Error, mode: &str) -> String {
+    let raw = format!("{e:#}");
+    let foreign = mode == "off";
+    if raw.contains("cookie unreadable") {
+        if foreign {
+            "the system tor service is running, not eDEX's Tor, and eDEX can't read its control cookie (permission denied). Turn Tor on here to switch to eDEX's own Tor.".into()
+        } else {
+            "eDEX can't read Tor's control cookie (permission denied); toggle Tor off and on to fix the permissions.".into()
+        }
+    } else if raw.contains("control port") {
+        if foreign {
+            "a tor not started by eDEX is running without a control port, so progress and new circuits are unavailable. Turn Tor on here to switch to eDEX's own Tor.".into()
+        } else {
+            "Tor's control port (127.0.0.1:9051) is not answering yet.".into()
+        }
+    } else if raw.contains("authentication failed") {
+        "Tor rejected eDEX's control cookie (another tor owns port 9051?).".into()
+    } else {
+        raw
+    }
+}
+
+/// New session: Tor's NEWNYM, fresh circuits for new connections and a cleared DNS cache.
 pub fn tor_newnym() -> Result<()> {
     control_port("SIGNAL NEWNYM").map(|_| ())
+}
+
+/// New circuit: close every open circuit, so current connections are rebuilt on new paths.
+pub fn tor_new_circuits() -> Result<()> {
+    let out = control_port("GETINFO circuit-status")?;
+    let ids: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains(" BUILT ") || l.contains(" EXTENDED "))
+        .filter_map(|l| {
+            l.trim_start_matches("250+circuit-status=")
+                .trim_start_matches("250-circuit-status=")
+                .split_whitespace()
+                .next()
+        })
+        .filter(|id| id.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let cmd = ids
+        .iter()
+        .map(|id| format!("CLOSECIRCUIT {id}"))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    control_port(&cmd).map(|_| ())
 }
 
 /// `kind`: obfs4 (lines via stdin) | snowflake | clear.

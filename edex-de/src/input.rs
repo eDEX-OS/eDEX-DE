@@ -953,7 +953,7 @@ fn status_click(
             }
         }
         StatusItem::Tailscale => pop(app, platform, Pop::Privacy(pv::TAB_TAILSCALE)),
-        StatusItem::Vpn | StatusItem::WireGuard => pop(app, platform, Pop::Privacy(pv::TAB_VPN)),
+        StatusItem::Vpn => pop(app, platform, Pop::Privacy(pv::TAB_VPN)),
         StatusItem::Fingerprint | StatusItem::Microphone | StatusItem::Camera => {
             pop(app, platform, Pop::Privacy(pv::TAB_DEVICES))
         }

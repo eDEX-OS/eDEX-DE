@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# edex-tor-mode — switch eDEX's Tor mode. Run as root; eDEX-DE calls it through pkexec (a polkit
+# rule lets wheel users run it without a password).
+#
+#   edex-tor-mode off                stop eDEX's tor, remove the transparent firewall
+#   edex-tor-mode socks5             tor on 127.0.0.1:9050; nothing is redirected
+#   edex-tor-mode transparent [--strict]
+#                                    redirect all TCP + DNS through Tor, fail closed
+#                                    (--strict also blocks Tailscale)
+#   edex-tor-mode status             print the current mode and bootstrap state
+#   edex-tor-mode restore            re-apply the mode saved for boot (edex-tor-mode.service)
+#   edex-tor-mode grant              let the recorded desktop users read the control cookie
+#
+# eDEX runs its own tor service (edex-tor.service, config /usr/share/edex-de/tor/torrc) so the
+# distribution's tor.service config is left alone; that service is stopped while an eDEX mode
+# is on because both want port 9050. The control cookie is made readable (ACL) for the users
+# who switched modes, so eDEX can show bootstrap progress and request new identities.
+set -euo pipefail
+
+STATE_DIR=/var/lib/edex-tor
+STATE_FILE=$STATE_DIR/tor-mode
+USERS_FILE=$STATE_DIR/users
+RUN_FILE=/run/edex-tor-mode
+TORRC_D=/etc/tor/torrc.d
+TRANSPARENT_CONF=$TORRC_D/50-transparent.conf
+NFT_TEMPLATE=/usr/share/edex-de/tor/transparent.nft
+RUN_DIR=/run/edex-tor
+COOKIE=$RUN_DIR/control.authcookie
+SERVICE=edex-tor.service
+BOOTSTRAP_TIMEOUT=${EDEX_TOR_BOOTSTRAP_TIMEOUT:-180}
+
+log() { echo "[edex-tor-mode] $*"; logger -t edex-tor-mode -- "$*" 2>/dev/null || true; }
+die() { log "ERROR: $*"; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+command -v tor >/dev/null || die "tor is not installed"
+mkdir -p "$STATE_DIR" "$TORRC_D"
+chgrp tor "$TORRC_D" 2>/dev/null || true
+chmod 750 "$TORRC_D"
+
+tor_uid() { id -u tor 2>/dev/null || die "tor user not found"; }
+
+# The desktop user who asked (pkexec sets PKEXEC_UID) is remembered for `grant`.
+remember_user() {
+    local uid=${PKEXEC_UID:-}
+    [ -n "$uid" ] || return 0
+    touch "$USERS_FILE"
+    grep -qx "$uid" "$USERS_FILE" || echo "$uid" >> "$USERS_FILE"
+}
+
+grant() {
+    # Wait briefly for tor to write the cookie, then let each recorded user read it.
+    local i
+    for i in $(seq 1 50); do
+        [ -e "$COOKIE" ] && break
+        sleep 0.2
+    done
+    [ -e "$COOKIE" ] || return 0
+    [ -f "$USERS_FILE" ] || return 0
+    while read -r uid; do
+        [ -n "$uid" ] || continue
+        setfacl -m "u:$uid:x" "$RUN_DIR" 2>/dev/null || true
+        setfacl -m "u:$uid:r" "$COOKIE" 2>/dev/null || true
+    done < "$USERS_FILE"
+}
+
+control() {
+    # control <command> : one authenticated command on the control port; prints the reply.
+    [ -r "$COOKIE" ] || return 1
+    local hex
+    hex=$(od -An -tx1 -v "$COOKIE" | tr -d ' \n')
+    exec 3<>/dev/tcp/127.0.0.1/9051 || return 1
+    printf 'AUTHENTICATE %s\r\n%s\r\nQUIT\r\n' "$hex" "$1" >&3
+    timeout 5 cat <&3 || true
+    exec 3>&- 3<&-
+}
+
+bootstrap_pct() {
+    control "GETINFO status/bootstrap-phase" 2>/dev/null | sed -n 's/.*PROGRESS=\([0-9]*\).*/\1/p' | head -1
+}
+
+wait_bootstrap() {
+    local waited=0 pct=0
+    while [ "$waited" -lt "$BOOTSTRAP_TIMEOUT" ]; do
+        pct=$(bootstrap_pct || true)
+        if [ "${pct:-0}" -ge 100 ] 2>/dev/null; then
+            log "tor bootstrapped"
+            return 0
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+    log "tor did not bootstrap within ${BOOTSTRAP_TIMEOUT}s (last ${pct:-?}%)"
+    return 1
+}
+
+load_table() {
+    # load_table [strict]
+    local uid rules
+    uid=$(tor_uid)
+    rules=$(sed "s/@TOR_UID@/$uid/" "$NFT_TEMPLATE")
+    if [ "${1:-}" != "strict" ]; then
+        rules=$(printf '%s\n' "$rules" | sed 's/^\(\s*\)# @TAILSCALE@ /\1/')
+    fi
+    printf '%s\n' "$rules" | nft -f - || die "cannot load the transparent firewall"
+}
+
+delete_table() {
+    nft delete table inet edex-tor 2>/dev/null || true
+}
+
+write_transparent_conf() {
+    cat > "$TRANSPARENT_CONF" <<'CONF'
+# Written by edex-tor-mode transparent
+TransPort 127.0.0.1:9040 IsolateClientAddr IsolateClientProtocol IsolateDestAddr IsolateDestPort
+DNSPort 127.0.0.1:5353
+AutomapHostsOnResolve 1
+VirtualAddrNetworkIPv4 10.192.0.0/10
+CONF
+    chown root:tor "$TRANSPARENT_CONF" 2>/dev/null || true
+    chmod 640 "$TRANSPARENT_CONF"
+}
+
+persist() {
+    echo "$1" > "$STATE_FILE"
+    echo "$1" > "$RUN_FILE"
+}
+
+tor_up() {
+    # The distribution's tor would hold port 9050: eDEX's own instance takes over.
+    if systemctl is-active --quiet tor.service; then
+        log "stopping tor.service (eDEX runs its own tor while a Tor mode is on)"
+        systemctl stop tor.service || true
+    fi
+    systemctl enable --quiet edex-tor-mode.service 2>/dev/null || true
+    if systemctl is-active --quiet "$SERVICE"; then
+        systemctl restart "$SERVICE"
+    else
+        systemctl start "$SERVICE"
+    fi
+    grant
+}
+
+mode_off() {
+    delete_table
+    rm -f "$TRANSPARENT_CONF"
+    systemctl stop "$SERVICE" 2>/dev/null || true
+    persist off
+    log "tor off"
+}
+
+mode_socks5() {
+    delete_table
+    rm -f "$TRANSPARENT_CONF"
+    tor_up
+    persist socks5
+    log "socks5 mode: tor on 127.0.0.1:9050"
+}
+
+mode_transparent() {
+    local strict=${1:-}
+    write_transparent_conf
+    # Fail closed *before* Tor is ready: nothing leaves un-torified while we wait.
+    load_table "$strict"
+    tor_up
+    if ! wait_bootstrap; then
+        log "rolling back to socks5"
+        mode_socks5
+        exit 1
+    fi
+    persist "transparent${strict:+-strict}"
+    log "transparent mode active${strict:+ (strict)}"
+}
+
+status() {
+    local mode pct table
+    mode=$(cat "$RUN_FILE" 2>/dev/null || cat "$STATE_FILE" 2>/dev/null || echo off)
+    table=$(nft list tables 2>/dev/null | grep -c 'inet edex-tor' || true)
+    pct=$(bootstrap_pct || true)
+    echo "mode: $mode"
+    echo "tor: $(systemctl is-active "$SERVICE" 2>/dev/null || echo inactive)"
+    echo "bootstrap: ${pct:-n/a}%"
+    echo "transparent-firewall: $([ "$table" -gt 0 ] && echo loaded || echo absent)"
+}
+
+case "${1:-}" in
+    off) remember_user; mode_off ;;
+    socks5) remember_user; mode_socks5 ;;
+    transparent)
+        remember_user
+        if [ "${2:-}" = "--strict" ]; then mode_transparent strict; else mode_transparent; fi ;;
+    status) status ;;
+    grant) grant ;;
+    restore)
+        saved=$(cat "$STATE_FILE" 2>/dev/null || echo off)
+        case "$saved" in
+            socks5) mode_socks5 ;;
+            transparent) mode_transparent ;;
+            transparent-strict) mode_transparent strict ;;
+            *) persist off; delete_table ;;
+        esac ;;
+    *)
+        echo "usage: edex-tor-mode off|socks5|transparent [--strict]|status|restore|grant" >&2
+        exit 2 ;;
+esac

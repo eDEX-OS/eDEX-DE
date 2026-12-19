@@ -1,0 +1,10 @@
+/* eDEX-DE switches Tor modes and bridges through pkexec; members of wheel may run exactly
+ * these helpers without a password. */
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.policykit.exec" && subject.isInGroup("wheel")) {
+        var program = action.lookup("program");
+        if (program == "/usr/bin/edex-tor-mode" || program == "/usr/bin/edex-tor-bridges") {
+            return polkit.Result.YES;
+        }
+    }
+});

@@ -18,13 +18,14 @@ mod id {
     pub const TOR_STATUS: u32 = 1;
     pub const TOR_MODE: u32 = 2;
     pub const TOR_BOOT: u32 = 3;
-    pub const TOR_CIRCUIT: u32 = 4;
     pub const TOR_NEWNYM: u32 = 5;
     pub const TOR_BRIDGES: u32 = 6;
     pub const TOR_OBFS4: u32 = 7;
     pub const TOR_APPLY_BRIDGES: u32 = 8;
     pub const TOR_ON_LOGIN: u32 = 9;
     pub const TOR_CONFIRM: u32 = 10;
+    pub const TOR_ON: u32 = 11;
+    pub const TOR_NEWCIRC: u32 = 12;
     pub const TS_STATE: u32 = 101;
     pub const TS_LOGIN: u32 = 102;
     pub const TS_UP: u32 = 103;
@@ -33,6 +34,7 @@ mod id {
     pub const TS_LAN: u32 = 106;
     pub const TS_ADVERTISE: u32 = 107;
     pub const TS_PEERS: u32 = 108;
+    pub const TS_ON: u32 = 109;
     pub const VPN_LIST: u32 = 201;
     pub const VPN_PATH: u32 = 202;
     pub const VPN_IMPORT: u32 = 203;
@@ -47,6 +49,10 @@ mod id {
     pub const WG_KEEPALIVE: u32 = 217;
     pub const WG_CREATE: u32 = 218;
     pub const WG_DELETE: u32 = 219;
+    pub const VPN_ON: u32 = 220;
+    pub const VPN_PICK: u32 = 221;
+    pub const VPN_AUTO: u32 = 222;
+    pub const VPN_AUTO_CONFIRM: u32 = 223;
     pub const DNS_TEST: u32 = 301;
     pub const FP_ENROLLED: u32 = 401;
 }
@@ -61,9 +67,14 @@ pub struct PrivacyScratch {
     pub pending_transparent: bool,
     /// New WireGuard tunnel being filled in.
     pub wg: system::network::WireguardSpec,
+    /// A Tor mode switch is running (the helper waits for bootstrap in transparent mode).
+    pub tor_switching: Option<String>,
+    /// Autoconnect was asked for on this tunnel; it needs a second, confirming click.
+    pub vpn_auto_pending: Option<String>,
 }
 
-const MODES: [&str; 3] = ["off", "socks5", "transparent"];
+/// The modes the Tor switch can turn on.
+const ON_MODES: [&str; 2] = ["socks5", "transparent"];
 const BRIDGES: [&str; 3] = ["none", "snowflake", "obfs4"];
 
 pub fn open(app: &mut App) {
@@ -98,7 +109,12 @@ pub fn select_tab(app: &mut App, tab: usize) {
 }
 
 pub fn rebuild(app: &mut App) {
+    // A bar popover shows plain on/off switches with a picker; the rest stays on the full page.
+    let quick = app.popover.is_some();
     let form = match app.state.privacy.active {
+        TAB_TOR if quick => tor_quick(app),
+        TAB_TAILSCALE if quick => tailscale_quick(app),
+        TAB_VPN if quick => vpn_quick(app),
         TAB_TOR => tor(app),
         TAB_TAILSCALE => tailscale(app),
         TAB_VPN => vpn(app),
@@ -121,95 +137,153 @@ pub fn rebuild(app: &mut App) {
     app.mark_overlay_dirty();
 }
 
-fn tor(app: &App) -> Form {
+/// Whether the Tor switch is on (eDEX's Tor in some mode).
+fn tor_on(app: &App) -> bool {
+    let m = &app.sys.privacy.tor.mode;
+    !m.is_empty() && m != "off"
+}
+
+fn helper_installed() -> bool {
+    std::path::Path::new("/usr/bin/edex-tor-mode").exists()
+}
+
+/// One plain line: off, switching, connecting, connected or what is wrong.
+fn tor_status(app: &App) -> String {
     let t = &app.sys.privacy.tor;
-    let s = &app.pscratch;
-    let status = if !t.installed {
-        "tor is not installed".to_string()
-    } else if t.running {
-        format!(
-            "running{}",
-            if t.version.is_empty() {
-                String::new()
-            } else {
-                format!(" (v{})", t.version)
-            }
-        )
-    } else {
-        "not running".into()
-    };
-    // Switching modes and restoring them at login needs the eDEX-OS helper (firewall rules,
-    // torrc); without it the panel only shows the daemon's state.
-    let helper = std::path::Path::new("/usr/bin/edex-tor-mode").exists();
-    let mut mode = vec![info(id::TOR_STATUS, "Daemon", status)];
     if !t.installed {
-        // Nothing below can work without tor itself; don't show dead controls.
-        mode.push(note(
-            0,
-            "Install the tor package to use Tor (Arch: sudo pacman -S tor). Switching between socks5 and transparent mode also needs the eDEX-OS helper edex-tor-mode.",
-        ));
-        return Form::default().section("Tor", mode);
+        return "tor is not installed".into();
     }
-    if helper {
-        mode.push(choice(
-            id::TOR_MODE,
-            "Mode",
-            &MODES,
-            MODES.iter().position(|m| *m == t.mode).unwrap_or(0),
-        ));
+    if let Some(m) = &app.pscratch.tor_switching {
+        return if m == "off" {
+            "turning Tor off…".into()
+        } else {
+            format!("starting Tor ({m})…")
+        };
+    }
+    if !tor_on(app) {
+        return if t.running && !t.error.is_empty() {
+            format!("off. Note: {}", t.error)
+        } else {
+            "off: no traffic goes through Tor".into()
+        };
+    }
+    let what = if t.mode.starts_with("transparent") {
+        "all traffic goes through Tor"
     } else {
-        mode.push(note(
-            0,
-            "Tor modes (socks5 / transparent) need the eDEX-OS helper edex-tor-mode, which is not installed.",
-        ));
-    }
-    if helper && s.pending_transparent {
-        mode.push(button(id::TOR_CONFIRM, "Transparent mode routes ALL traffic through Tor and blocks anything that cannot be. Confirm?", "ENABLE TRANSPARENT"));
-    }
+        "apps set to use the proxy 127.0.0.1:9050 go through Tor"
+    };
     if !t.running {
-        mode.push(note(
-            0,
-            "tor is installed but not running. Start it (sudo systemctl start tor) to see bootstrap progress and request new identities.",
-        ));
+        "error: Tor is switched on but not running (see journalctl -u edex-tor)".into()
+    } else if !t.error.is_empty() {
+        format!("error: {}", t.error)
+    } else if t.bootstrap_pct < 100 {
+        format!("connecting… {}%", t.bootstrap_pct)
     } else {
-        mode.extend([
-            progress(
+        format!("connected: {what}")
+    }
+}
+
+fn tor_switch(app: &App) -> Vec<ui::form::Control> {
+    let t = &app.sys.privacy.tor;
+    let mut v = vec![];
+    if !t.installed || !helper_installed() {
+        v.push(info(id::TOR_STATUS, "Status", tor_status(app)));
+        v.push(note(
+            0,
+            "eDEX's Tor helper is missing. Reinstall edex-de (it brings tor and the helper).",
+        ));
+        return v;
+    }
+    let on = tor_on(app)
+        || app
+            .pscratch
+            .tor_switching
+            .as_deref()
+            .is_some_and(|m| m != "off");
+    v.push(toggle(id::TOR_ON, "Tor", on));
+    v.push(info(id::TOR_STATUS, "Status", tor_status(app)));
+    if app.pscratch.pending_transparent {
+        v.push(button(
+            id::TOR_CONFIRM,
+            "Transparent mode sends ALL traffic through Tor and blocks what Tor can't carry. Turn it on?",
+            "YES, ALL TRAFFIC",
+        ));
+    }
+    if tor_on(app) && t.running && t.error.is_empty() {
+        if t.bootstrap_pct < 100 {
+            v.push(progress(
                 id::TOR_BOOT,
                 "Bootstrap",
                 t.bootstrap_pct as f32 / 100.0,
                 &format!("{}%", t.bootstrap_pct),
-            ),
-            info(
-                id::TOR_CIRCUIT,
-                "Circuit",
-                if t.circuit_established {
-                    "established"
-                } else {
-                    "not established"
-                },
-            ),
-            button(
-                id::TOR_NEWNYM,
-                "Request a new identity (NEWNYM)",
-                "NEW IDENTITY",
-            ),
-        ]);
-    }
-    if helper {
-        mode.push(toggle(
-            id::TOR_ON_LOGIN,
-            "Restore Tor mode at login",
-            app.config.privacy.tor_mode_on_login,
+            ));
+        }
+        v.push(button(
+            id::TOR_NEWCIRC,
+            "New circuit (rebuild open connections)",
+            "NEW CIRCUIT",
+        ));
+        v.push(button(
+            id::TOR_NEWNYM,
+            "New session (new identity for new connections)",
+            "NEW SESSION",
         ));
     }
-    Form::default()
-        .section("Tor", mode)
-        .section("Bridges", vec![
-            choice(id::TOR_BRIDGES, "Pluggable transport", &BRIDGES, s.bridges),
-            text(id::TOR_OBFS4, "obfs4 bridge lines (separate with ;)", &s.obfs4, "obfs4 1.2.3.4:443 FINGERPRINT cert=… iat-mode=0"),
-            button(id::TOR_APPLY_BRIDGES, "Write bridges and reload tor", "APPLY"),
-            note(0, "socks5: apps configured for 127.0.0.1:9050 use Tor.\ntransparent: everything except Tailscale and the LAN is redirected through Tor; the firewall fails closed."),
-        ])
+    v
+}
+
+fn tor_quick(app: &App) -> Form {
+    Form::default().section("Tor", tor_switch(app))
+}
+
+fn tor(app: &App) -> Form {
+    let t = &app.sys.privacy.tor;
+    let s = &app.pscratch;
+    let mut form = Form::default().section("Tor", tor_switch(app));
+    if !t.installed || !helper_installed() {
+        return form;
+    }
+    let mode = app.config.privacy.tor_mode.as_str();
+    form = form.section(
+        "Options",
+        vec![
+            choice(
+                id::TOR_MODE,
+                "Mode when on",
+                &ON_MODES,
+                ON_MODES.iter().position(|m| *m == mode).unwrap_or(0),
+            ),
+            note(0, "socks5: only apps you point at the proxy 127.0.0.1:9050 (a browser's proxy setting, torsocks) use Tor; everything else is unchanged.\ntransparent: works like a VPN. All TCP and DNS goes through Tor and anything Tor can't carry is blocked, so nothing leaks if Tor drops. LAN and Tailscale stay direct."),
+            toggle(
+                id::TOR_ON_LOGIN,
+                "Turn Tor back on at login if it was on",
+                app.config.privacy.tor_mode_on_login,
+            ),
+            info(
+                0,
+                "Version",
+                if t.version.is_empty() { "-".into() } else { t.version.clone() },
+            ),
+        ],
+    );
+    form.section("Bridges", vec![
+        choice(id::TOR_BRIDGES, "Pluggable transport", &BRIDGES, s.bridges),
+        text(id::TOR_OBFS4, "obfs4 bridge lines (separate with ;)", &s.obfs4, "obfs4 1.2.3.4:443 FINGERPRINT cert=… iat-mode=0"),
+        button(id::TOR_APPLY_BRIDGES, "Write bridges and reload tor", "APPLY"),
+        note(0, "Bridges hide that you use Tor from your network. Leave this at none unless Tor is blocked where you are."),
+    ])
+}
+
+/// Turn Tor on in `mode` (transparent asks first) or off.
+fn tor_set(app: &mut App, mode: &str) {
+    if mode == "transparent" {
+        app.pscratch.pending_transparent = true;
+        return;
+    }
+    app.pscratch.pending_transparent = false;
+    app.pscratch.tor_switching = Some(mode.to_string());
+    app.state.privacy.status = None;
+    app.system.send(SysRequest::TorMode(mode.into()));
 }
 
 /// Only the buttons that make sense in the current backend state.
@@ -339,6 +413,93 @@ fn tailscale(app: &App) -> Form {
         )
 }
 
+fn ts_exits(app: &App) -> (Vec<String>, usize) {
+    let t = &app.sys.privacy.tailscale;
+    let mut exits = vec!["none".to_string()];
+    exits.extend(
+        t.peers
+            .iter()
+            .filter(|p| p.exit_node_option)
+            .map(|p| p.name.clone()),
+    );
+    let sel = t
+        .exit_node
+        .as_ref()
+        .and_then(|e| exits.iter().position(|x| x == e))
+        .unwrap_or(0);
+    (exits, sel)
+}
+
+fn tailscale_quick(app: &App) -> Form {
+    let t = &app.sys.privacy.tailscale;
+    if !t.installed {
+        return Form::default().section("Tailscale", ts_buttons(app));
+    }
+    let mut v = vec![];
+    match t.backend_state.as_str() {
+        "NeedsLogin" | "NoState" | "" => {
+            v.push(info(id::TS_STATE, "Status", "logged out"));
+            v.push(button(id::TS_LOGIN, "Log in (opens the browser)", "LOGIN"));
+        }
+        st => {
+            let running = st == "Running";
+            v.push(toggle(id::TS_ON, "Tailscale", running));
+            if running {
+                let (exits, sel) = ts_exits(app);
+                v.push(choice_owned(id::TS_EXIT, "Exit node", exits, sel));
+            } else {
+                v.push(info(id::TS_STATE, "Status", st.to_lowercase()));
+            }
+        }
+    }
+    Form::default().section("Tailscale", v)
+}
+
+/// Every saved VPN tunnel (WireGuard and NetworkManager VPNs), sorted by name.
+fn all_vpns(app: &App) -> Vec<&system::network::Connection> {
+    app.sys.network.vpn_connections.iter().collect()
+}
+
+/// The tunnel the VPN switch uses: the connected one, else the last picked one.
+fn vpn_selected(app: &App) -> usize {
+    let vpns = all_vpns(app);
+    vpns.iter()
+        .position(|c| c.active)
+        .or_else(|| {
+            vpns.iter()
+                .position(|c| c.name == app.config.privacy.vpn_last)
+        })
+        .unwrap_or(0)
+}
+
+fn vpn_quick(app: &App) -> Form {
+    let vpns = all_vpns(app);
+    if vpns.is_empty() {
+        return Form::default().section(
+            "VPN",
+            vec![note(
+                0,
+                "No VPN tunnels yet. Add or import one under All privacy settings.",
+            )],
+        );
+    }
+    let on = vpns.iter().any(|c| c.active);
+    let names = vpns.iter().map(|c| c.name.clone()).collect();
+    let mut v = vec![
+        toggle(id::VPN_ON, "VPN", on),
+        choice_owned(id::VPN_PICK, "Server", names, vpn_selected(app)),
+    ];
+    v.push(info(
+        0,
+        "Status",
+        match vpns.iter().find(|c| c.active) {
+            Some(c) => format!("connected to {}", c.name),
+            None => "off".into(),
+        },
+    ));
+    Form::default().section("VPN", v)
+}
+
 fn wireguard_tunnels(app: &App) -> Vec<&system::network::Connection> {
     app.sys
         .network
@@ -401,6 +562,19 @@ fn vpn(app: &App) -> Form {
                     "Public key of the highlighted tunnel (add it on the server)",
                     public_key,
                 ));
+                let auto = selected.is_some_and(|c| c.autoconnect);
+                v.push(toggle(
+                    id::VPN_AUTO,
+                    "Connect automatically (at boot and whenever the network comes up)",
+                    auto,
+                ));
+                if app.pscratch.vpn_auto_pending.as_deref() == Some(name.as_str()) {
+                    v.push(button(
+                        id::VPN_AUTO_CONFIRM,
+                        &format!("{name} will connect by itself on every boot and may carry all traffic. Turn autoconnect on?"),
+                        "YES, AUTOCONNECT",
+                    ));
+                }
                 v.push(button(id::WG_DELETE, &format!("Delete {name}"), "DELETE"));
             }
             v
@@ -458,6 +632,7 @@ fn vpn(app: &App) -> Form {
                     "/path/to/config.ovpn or wg0.conf",
                 ),
                 button(id::VPN_IMPORT, "Import OpenVPN / WireGuard file", "IMPORT"),
+                note(0, "Imported tunnels start disconnected with autoconnect off. Long file names are kept as the display name; the interface gets a shortened one (Linux allows 15 characters)."),
             ];
             let others = other_vpns(app);
             if let Some(c) = others.get(app.state.privacy.form_state.list_cursor(id::VPN_LIST)) {
@@ -563,25 +738,111 @@ fn devices(app: &App) -> Form {
 
 pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: Change) {
     match id {
+        id::TOR_ON => {
+            if let Change::Toggle(v) = ch {
+                if v {
+                    let mode = match app.config.privacy.tor_mode.as_str() {
+                        "transparent" => "transparent",
+                        _ => "socks5",
+                    };
+                    tor_set(app, mode);
+                } else {
+                    tor_set(app, "off");
+                }
+            }
+        }
         id::TOR_MODE => {
             if let Change::Choice(i) = ch {
-                let mode = MODES[i.min(2)];
-                if mode == "transparent" {
-                    app.pscratch.pending_transparent = true;
+                let mode = ON_MODES[i.min(1)];
+                app.config.privacy.tor_mode = mode.into();
+                app.commit_config(platform, false);
+                // Switch now only if Tor is on; otherwise it's the mode the switch will use.
+                if tor_on(app) && !app.sys.privacy.tor.mode.starts_with(mode) {
+                    tor_set(app, mode);
                 } else {
                     app.pscratch.pending_transparent = false;
-                    app.state.privacy.status = Some(format!("switching Tor to {mode}…"));
-                    app.system.send(SysRequest::TorMode(mode.into()));
                 }
             }
         }
         id::TOR_CONFIRM => {
             app.pscratch.pending_transparent = false;
-            app.state.privacy.status =
-                Some("enabling transparent mode (waits for bootstrap)…".into());
+            app.config.privacy.tor_mode = "transparent".into();
+            app.commit_config(platform, false);
+            app.pscratch.tor_switching = Some("transparent".into());
             app.system.send(SysRequest::TorMode("transparent".into()));
         }
         id::TOR_NEWNYM => app.system.send(SysRequest::TorNewnym),
+        id::TOR_NEWCIRC => app.system.send(SysRequest::TorNewCircuits),
+        id::TS_ON => {
+            if let Change::Toggle(v) = ch {
+                app.system.send(if v {
+                    SysRequest::TailscaleUp
+                } else {
+                    SysRequest::TailscaleDown
+                });
+            }
+        }
+        id::VPN_ON => {
+            if let Change::Toggle(v) = ch {
+                let vpns = all_vpns(app);
+                if v {
+                    if let Some(c) = vpns.get(vpn_selected(app)) {
+                        app.system.send(SysRequest::ConnectionUp(c.name.clone()));
+                    }
+                } else {
+                    let active: Vec<String> = vpns
+                        .iter()
+                        .filter(|c| c.active)
+                        .map(|c| c.name.clone())
+                        .collect();
+                    for n in active {
+                        app.system.send(SysRequest::ConnectionDown(n));
+                    }
+                }
+            }
+        }
+        id::VPN_PICK => {
+            if let Change::Choice(i) = ch {
+                let vpns = all_vpns(app);
+                if let Some(pick) = vpns.get(i).map(|c| c.name.clone()) {
+                    let active: Vec<String> = vpns
+                        .iter()
+                        .filter(|c| c.active && c.name != pick)
+                        .map(|c| c.name.clone())
+                        .collect();
+                    // While on, picking another server moves the tunnel there.
+                    if !active.is_empty() {
+                        for n in active {
+                            app.system.send(SysRequest::ConnectionDown(n));
+                        }
+                        app.system.send(SysRequest::ConnectionUp(pick.clone()));
+                    }
+                    app.config.privacy.vpn_last = pick;
+                    app.commit_config(platform, false);
+                }
+            }
+        }
+        id::VPN_AUTO => {
+            if let Change::Toggle(v) = ch {
+                let tunnels = wireguard_tunnels(app);
+                let cur = app.state.privacy.form_state.list_cursor(id::WG_LIST);
+                if let Some(name) = tunnels.get(cur).map(|c| c.name.clone()) {
+                    if v {
+                        app.pscratch.vpn_auto_pending = Some(name);
+                    } else {
+                        app.pscratch.vpn_auto_pending = None;
+                        app.system
+                            .send(SysRequest::ConnectionAutoconnect(name, false));
+                    }
+                }
+            }
+        }
+        id::VPN_AUTO_CONFIRM => {
+            if let Some(name) = app.pscratch.vpn_auto_pending.take() {
+                app.system
+                    .send(SysRequest::ConnectionAutoconnect(name, true));
+            }
+        }
         id::TOR_ON_LOGIN => {
             if let Change::Toggle(v) = ch {
                 app.config.privacy.tor_mode_on_login = v;
@@ -629,18 +890,8 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         id::TS_EXIT => {
             if let Change::Choice(i) = ch {
-                let t = &app.sys.privacy.tailscale;
-                let exits: Vec<String> = t
-                    .peers
-                    .iter()
-                    .filter(|p| p.exit_node_option)
-                    .map(|p| p.name.clone())
-                    .collect();
-                let node = if i == 0 {
-                    None
-                } else {
-                    exits.get(i - 1).cloned()
-                };
+                let (exits, _) = ts_exits(app);
+                let node = if i == 0 { None } else { exits.get(i).cloned() };
                 app.config.privacy.tailscale_exit_node = node.clone().unwrap_or_default();
                 app.commit_config(platform, false);
                 app.system.send(SysRequest::TailscaleExitNode(node));

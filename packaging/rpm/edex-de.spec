@@ -86,6 +86,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sat Dec 19 2026 eDEX-OS <edex-de@github.com> - 4.7.4-1
+- Tor helper shipped in the AUR package
+
 * Sat Dec 19 2026 eDEX-OS <edex-de@github.com> - 4.7.3-1
 - Notification Open fix; smooth panel resizing
 
