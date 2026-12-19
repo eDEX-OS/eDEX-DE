@@ -546,10 +546,10 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
                     app.state.ae.stream_text.clear();
                 }
             }
-            // Deliveries (urgency set) and replies while the chat isn't visible become notices.
-            let visible = current && chat_in_view(app);
-            let urgent = d.get("urgency").is_some();
-            if live && role == "assistant" && (urgent || !visible) && !app.store.dnd {
+            // Replies and deliveries become notices only while no chat is on screen: with the
+            // chat visible (any thread) the owner is reading it, and deliveries (urgency set)
+            // used to toast regardless, which doubled every message.
+            if live && role == "assistant" && !chat_in_view(app) && !app.store.dnd {
                 notify(app, platform, &e.thread, &text, None);
             }
         }
@@ -636,7 +636,7 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
                 });
             }
             // Questions arrive in the project thread and in main: notify once (from main).
-            if live && e.thread == "main" && !(current && chat_in_view(app)) {
+            if live && e.thread == "main" && !chat_in_view(app) {
                 let project = str_of(d, "project");
                 notify(
                     app,
@@ -671,7 +671,12 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
                 });
             }
             let urgency = str_of(d, "urgency");
-            if live && str_of(d, "source") == "worker_note" && urgency != "low" && !app.store.dnd {
+            if live
+                && str_of(d, "source") == "worker_note"
+                && urgency != "low"
+                && !app.store.dnd
+                && !chat_in_view(app)
+            {
                 notify(app, platform, &e.thread, &text, None);
             }
         }

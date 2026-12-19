@@ -248,8 +248,7 @@ pub fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                     }
                     ControlKind::Button(text) => {
                         draw_label(ctx, label_rect, &control.label, fg);
-                        let w =
-                            (text.chars().count() as f32 * ctx.metrics.cell_w * 0.9).round() + 28.0;
+                        let w = (text.chars().count() as f32 * ctx.metrics.cell_w).round() + 28.0;
                         ctx.button(
                             Rect::new(
                                 value_x,
@@ -445,7 +444,8 @@ pub fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
 }
 
 fn chip_width(option: &str, cell_w: f32) -> f32 {
-    (option.chars().count() as f32 * cell_w * 0.9).round() + 18.0
+    // Full cell width: with a monospace UI font 0.9 cut every label short ("ProtonVPN-…").
+    (option.chars().count() as f32 * cell_w).round() + 18.0
 }
 
 /// Rows a choice control's chips wrap onto, using the same flow as the drawing code.
