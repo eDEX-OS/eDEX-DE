@@ -6,6 +6,7 @@ mod aetheris_ui;
 mod app;
 mod brave;
 mod desktop;
+mod dnd;
 mod events;
 mod forms;
 mod hotkeys;

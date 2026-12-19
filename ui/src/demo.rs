@@ -443,6 +443,8 @@ fn filesystem() -> FilesystemPanel {
         ],
         selected: 0,
         scroll_offset: 0,
+        marked: Default::default(),
+        drop_target: None,
         show_dotfiles: false,
         max_visible: 30,
         error: None,

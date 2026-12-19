@@ -103,6 +103,11 @@ pub fn draw_in(ctx: &mut Ctx, rect: Rect, inner: Rect, state: &ShellState) {
         return;
     }
 
+    if fs.drop_target == Some(None) {
+        // Dropping here copies into the folder shown.
+        ctx.scene.fill(list, with_alpha(t.accent, 0.08));
+        ctx.scene.stroke(list, t.accent, 2.0);
+    }
     let selected_visible = fs.selected_visible_index();
     let mut y = list.y;
     for (i, entry) in fs.visible_entries().iter().enumerate() {
@@ -111,6 +116,16 @@ pub fn draw_in(ctx: &mut Ctx, rect: Rect, inner: Rect, state: &ShellState) {
         }
         let r = Rect::new(list.x, y, list.w, row_h);
         let selected = selected_visible == Some(i);
+        if fs.marked.contains(&entry.path) {
+            ctx.scene.fill(r, with_alpha(t.accent, 0.16));
+            ctx.scene
+                .fill(Rect::new(r.right() - 3.0, r.y, 3.0, r.h), t.accent);
+        }
+        if fs.drop_target == Some(Some(i)) {
+            // Files dragged onto this folder land inside it.
+            ctx.scene.fill(r, with_alpha(t.accent, 0.3));
+            ctx.scene.stroke(r, t.accent, 1.0);
+        }
         if selected {
             ctx.scene
                 .fill(r, with_alpha(t.border, if focused { 0.28 } else { 0.14 }));

@@ -153,6 +153,10 @@ pub struct App {
     /// Last key, click, wheel or pointer motion on any eDEX surface (the owner is here).
     pub last_activity: Instant,
     pub updates: crate::updater::Updates,
+    /// A press on a file-panel entry that may become a drag.
+    pub fs_press: Option<crate::dnd::Press>,
+    /// A dropped copy/move waiting for the overwrite answer.
+    pub dnd_pending: Option<crate::dnd::PendingOp>,
     /// Last drawn cursor visibility and pulse level: animation ticks redraw only on change.
     last_cursor_visible: bool,
     last_pulse: f32,
@@ -370,6 +374,8 @@ impl App {
             last_input: Instant::now(),
             last_activity: Instant::now(),
             updates: Default::default(),
+            fs_press: None,
+            dnd_pending: None,
             last_cursor_visible: true,
             focus_grab: None,
             last_pulse: -1.0,
@@ -2081,6 +2087,20 @@ impl App {
                     self.close_overlay(platform);
                 }
             }
+            PlatformEvent::DragMotion { surface, x, y } => {
+                crate::dnd::drag_motion(self, surface, x, y)
+            }
+            PlatformEvent::DragLeft { .. } => crate::dnd::drag_left(self),
+            PlatformEvent::Drop {
+                surface,
+                x,
+                y,
+                paths,
+                moved,
+            } => crate::dnd::dropped(self, platform, surface, x, y, paths, moved),
+            PlatformEvent::DragEnded { dropped, moved } => {
+                crate::dnd::drag_ended(self, dropped, moved)
+            }
             PlatformEvent::Paste { text, primary: _ } => {
                 if self.state.overlay.is_some() {
                     crate::overlays::paste(self, &text);
@@ -2146,6 +2166,7 @@ impl App {
             AppEvent::Wallpaper(img) => crate::desktop::on_wallpaper(self, platform, img),
             AppEvent::Ae(ev) => crate::aetheris::on_event(self, platform, ev),
             AppEvent::Update(ev) => crate::updater::on_event(self, platform, ev),
+            AppEvent::FileOp(done) => crate::dnd::op_done(self, platform, done),
             AppEvent::LaunchFailed(f) => {
                 let (summary, body) = launch_failure_text(&f);
                 crate::status::push_local_notification(self, platform, &summary, &body);

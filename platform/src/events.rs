@@ -117,6 +117,29 @@ pub enum PlatformEvent<E> {
     Closed {
         surface: SurfaceId,
     },
+    /// Files dragged from another app (or from us) are over `surface`.
+    DragMotion {
+        surface: SurfaceId,
+        x: f64,
+        y: f64,
+    },
+    /// The drag left `surface` (or was dropped on it).
+    DragLeft {
+        surface: SurfaceId,
+    },
+    /// Files were dropped on `surface`; `moved` when the user asked for a move.
+    Drop {
+        surface: SurfaceId,
+        x: f64,
+        y: f64,
+        paths: Vec<std::path::PathBuf>,
+        moved: bool,
+    },
+    /// A drag started with `start_drag` ended (`moved`: the target took the files as a move).
+    DragEnded {
+        dropped: bool,
+        moved: bool,
+    },
     /// Clipboard contents arrived in response to `request_paste`.
     Paste {
         text: String,

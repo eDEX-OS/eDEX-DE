@@ -371,6 +371,10 @@ fn onscreen_key(app: &mut App, platform: &mut Platform<AppEvent>, row: usize, co
 
 // ─── Pointer ────────────────────────────────────────────────────────────────
 
+pub fn hit_at(app: &App, surface: SurfaceId, x: f64, y: f64) -> HitTarget {
+    hit(app, surface, x, y)
+}
+
 fn hit(app: &App, surface: SurfaceId, x: f64, y: f64) -> HitTarget {
     app.hits
         .get(&surface)
@@ -456,6 +460,9 @@ pub fn pointer_motion(
     y: f64,
 ) {
     let role = platform.surface_role(surface);
+    if app.fs_press.is_some() {
+        crate::dnd::motion(app, platform, surface, x, y);
+    }
     update_hover(app, surface, x, y);
     // Resize handles live on their own Top-layer surfaces: drag in output coordinates.
     if role == Some(SurfaceRole::Strip) && app.handle_of(surface).is_some() {
@@ -537,6 +544,7 @@ pub fn pointer_button(
     if !pressed {
         if btn == button::LEFT {
             app.button_held = false;
+            crate::dnd::release(app);
             if let Some(h) = app.state.resize.dragging.take() {
                 // Apply the last position, then let the handle surfaces follow.
                 if let Some((handle, gx)) = app.pending_split.take() {
@@ -634,6 +642,9 @@ pub fn toast_action(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, i
                 }
             }
             "restart" => crate::updater::restart(),
+            "dnd-overwrite" => crate::dnd::answer(app, "overwrite"),
+            "dnd-skip" => crate::dnd::answer(app, "skip"),
+            "dnd-cancel" => crate::dnd::answer(app, "cancel"),
             _ => {}
         }
         return true;
@@ -801,8 +812,36 @@ fn canvas_click(
         }
         HitTarget::FsEntry(i) => {
             app.state.focus = PanelFocus::Filesystem;
+            let mods = platform.modifiers();
             let fs = &mut app.state.filesystem;
+            let before = fs.selected;
             fs.select_visible(i);
+            if btn == button::LEFT {
+                let path = fs.entries.get(fs.selected).map(|e| e.path.clone());
+                if mods.ctrl {
+                    // Ctrl+click picks or drops one entry; Shift+click a range.
+                    if let Some(p) = &path {
+                        if !fs.marked.remove(p) {
+                            fs.marked.insert(p.clone());
+                        }
+                    }
+                    return;
+                } else if mods.shift {
+                    let (a, b) = (before.min(fs.selected), before.max(fs.selected));
+                    let range: Vec<_> = fs.entries[a..=b.min(fs.entries.len() - 1)]
+                        .iter()
+                        .map(|e| e.path.clone())
+                        .collect();
+                    fs.marked.extend(range);
+                    return;
+                } else if path.as_ref().is_some_and(|p| !fs.marked.contains(p)) {
+                    fs.marked.clear();
+                }
+                if let Some(p) = path {
+                    crate::dnd::press(app, surface, x, y, p);
+                }
+            }
+            let fs = &mut app.state.filesystem;
             if btn == button::RIGHT {
                 let cwd = fs
                     .entries

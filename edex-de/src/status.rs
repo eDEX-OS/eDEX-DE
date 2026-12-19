@@ -173,9 +173,14 @@ pub fn push_local_notification_with(
         icon: String::new(),
         summary: summary.into(),
         body: body.into(),
+        // A notice with buttons asks something: it stays until answered.
+        urgency: if actions.is_empty() {
+            Urgency::Normal
+        } else {
+            Urgency::Critical
+        },
+        timeout_ms: if actions.is_empty() { None } else { Some(0) },
         actions,
-        urgency: Urgency::Normal,
-        timeout_ms: None,
         progress: None,
         transient: false,
         desktop_entry: None,
