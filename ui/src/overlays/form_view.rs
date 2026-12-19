@@ -120,7 +120,7 @@ pub fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
             y += line * 1.6;
         }
         for control in &section.controls {
-            let height = control_height(control, line, row_h, value_w, ctx.metrics.cell_w);
+            let height = control_height(control, line, row_h, value_w, chip_unit(ctx.metrics));
             let r = Rect::new(area.x, y, area.w, height);
             // Only rows that fit entirely: a half-scrolled row would spill over the window frame.
             let list = matches!(control.kind, ControlKind::List { .. });
@@ -222,7 +222,7 @@ pub fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                         let cy = r.y + (row_h - line * 1.3) / 2.0;
                         let mut wrapped = 0.0;
                         for (i, opt) in options.iter().enumerate() {
-                            let w = chip_width(opt, ctx.metrics.cell_w);
+                            let w = chip_width(opt, chip_unit(ctx.metrics));
                             if cx + w > value_x + value_w && cx > value_x {
                                 cx = value_x;
                                 wrapped += line * 1.5;
@@ -441,6 +441,13 @@ pub fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
         }
         y += line * 0.5;
     }
+}
+
+/// Width of one character of a choice chip's label: the UI font's (measured), never less than
+/// the terminal cell. Sizing chips by the terminal cell cut labels short ("transpare…") because
+/// the UI font is larger.
+pub fn chip_unit(m: &crate::layout::Metrics) -> f32 {
+    m.cell_w.max(m.ui_upper_w).max(m.ui_lower_w)
 }
 
 fn chip_width(option: &str, cell_w: f32) -> f32 {

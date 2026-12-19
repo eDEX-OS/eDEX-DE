@@ -65,7 +65,7 @@ pub fn max_scroll(app: &App, which: Which) -> f32 {
         forms(app, which),
         line,
         value_w,
-        app.state.metrics.cell_w,
+        ui::overlays::form_view::chip_unit(&app.state.metrics),
     );
     (total - area.h + line).max(0.0)
 }

@@ -683,7 +683,7 @@ pub fn open_system_section(app: &mut App, platform: &mut Platform<AppEvent>) {
         "System panel",
         line,
         value_w,
-        app.state.metrics.cell_w,
+        ui::overlays::form_view::chip_unit(&app.state.metrics),
     ) {
         app.state.settings.form_state.scroll_target = Some((y - line * 2.0).max(0.0));
     }

@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.8.2 — 2026-12-19
+
+* **No grip bars on the panel edges.** The small bright bars on either side of the terminal
+  are gone; the edges still drag (the cursor shows where).
+* **Choice buttons fit their labels.** Their width was estimated from the terminal font's
+  character width, smaller than the UI font's, so longer labels were cut ("transpare…").
+* **Tor, switched off, no longer reads like an error** when the system's own tor service is
+  running: the status says "off" and a note explains that service is separate, instead of a
+  control-cookie "permission denied" message.
+
 ## 4.8.1 — 2026-12-19
 
 * **System panel keeps its layout.** Sections are kept in order until one doesn't fit, and

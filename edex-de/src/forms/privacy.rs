@@ -161,11 +161,7 @@ fn tor_status(app: &App) -> String {
         };
     }
     if !tor_on(app) {
-        return if t.running && !t.error.is_empty() {
-            "off (the system tor service is running)".into()
-        } else {
-            "off".into()
-        };
+        return "off".into();
     }
     let what = if t.mode.starts_with("transparent") {
         "all traffic"
@@ -202,8 +198,15 @@ fn tor_switch(app: &App) -> Vec<ui::form::Control> {
             .is_some_and(|m| m != "off");
     v.push(toggle(id::TOR_ON, "Tor", on));
     v.push(info(id::TOR_STATUS, "Status", tor_status(app)));
-    // The long explanations wrap as notes (the status value is one line).
-    if !t.error.is_empty() && t.running {
+    // The long explanations wrap as notes (the status value is one line). With the switch off
+    // a tor that eDEX didn't start is just information, not an error: say so plainly (it used
+    // to print the control-cookie failure, which read like something was broken).
+    if !tor_on(app) && t.running {
+        v.push(note(
+            0,
+            "Your system's own tor service is running; it is separate from this switch. Turning Tor on here starts eDEX's Tor in its place.",
+        ));
+    } else if !t.error.is_empty() && t.running {
         v.push(note(0, &t.error));
     } else if tor_on(app) && t.running && t.bootstrap_pct >= 100 {
         v.push(note(
