@@ -412,7 +412,12 @@ fn hoverable(t: HitTarget) -> bool {
 }
 
 /// Move a panel boundary to output x `gx` while a resize handle is dragged.
-fn resize_drag(app: &mut App, platform: &mut Platform<AppEvent>, handle: ResizeHandle, gx: f32) {
+pub fn resize_drag(
+    app: &mut App,
+    platform: &mut Platform<AppEvent>,
+    handle: ResizeHandle,
+    gx: f32,
+) {
     let Some(layout) = app.primary().and_then(|o| o.layout.as_ref()) else {
         return;
     };
@@ -437,9 +442,9 @@ pub fn pointer_motion(
     update_hover(app, surface, x, y);
     // Resize handles live on their own Top-layer surfaces: drag in output coordinates.
     if role == Some(SurfaceRole::Strip) && app.handle_of(surface).is_some() {
-        let (ox, _) = app.surface_origin(surface);
         if let Some(handle) = app.state.resize.dragging {
-            resize_drag(app, platform, handle, ox + x as f32);
+            // Coalesced: applied once per frame (see `App::step_resize`).
+            app.pending_split = Some((handle, app.drag_origin_x + x as f32));
         } else {
             let h = app.handle_of(surface);
             if app.state.resize.hover != h {
@@ -461,7 +466,7 @@ pub fn pointer_motion(
     }
     // Resize drag in progress.
     if let Some(handle) = app.state.resize.dragging {
-        resize_drag(app, platform, handle, x as f32);
+        app.pending_split = Some((handle, app.drag_origin_x + x as f32));
         return;
     }
     let target = hit(app, surface, x, y);
@@ -515,7 +520,13 @@ pub fn pointer_button(
     if !pressed {
         if btn == button::LEFT {
             app.button_held = false;
-            if app.state.resize.dragging.take().is_some() {
+            if let Some(h) = app.state.resize.dragging.take() {
+                // Apply the last position, then let the handle surfaces follow.
+                if let Some((handle, gx)) = app.pending_split.take() {
+                    resize_drag(app, platform, handle, gx);
+                }
+                tracing::info!(handle = ?h, "panel resize: end");
+                app.relayout(platform);
                 app.commit_config(platform, false);
                 return;
             }
@@ -619,9 +630,10 @@ fn toast_click(app: &mut App, platform: &mut Platform<AppEvent>, target: HitTarg
                 }
             }
         }
-        HitTarget::ToastAction(code) => {
-            let (id, idx) = (code / 8, (code % 8) as usize);
-            if toast_action(app, platform, id, idx) {
+        HitTarget::ToastAction(id, idx) => {
+            // (The old id*8+index packing overflowed for Aetheris notification ids, so the
+            // Open button resolved to no notification and did nothing.)
+            if toast_action(app, platform, id, idx as usize) {
                 return;
             }
         }
@@ -788,7 +800,12 @@ fn canvas_click(
         HitTarget::KeyboardKey(r, c) => onscreen_key(app, platform, r, c),
         HitTarget::ResizeHandle(h) => {
             if btn == button::LEFT {
+                // The pointer is the source of truth for the whole drag: remember where the
+                // grabbed surface sits (it does not move until release).
+                let (ox, _) = app.surface_origin(surface);
+                app.drag_origin_x = ox;
                 app.state.resize.dragging = Some(h);
+                tracing::info!(handle = ?h, x = ox + x as f32, "panel resize: start");
             }
         }
         HitTarget::Workspace(id) => {
@@ -867,7 +884,7 @@ fn canvas_click(
         | HitTarget::FormArea
         | HitTarget::OverlayPanel
         | HitTarget::Toast(_)
-        | HitTarget::ToastAction(_) => {}
+        | HitTarget::ToastAction(..) => {}
     }
     app.mark_canvas_dirty();
 }

@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.7.3 — 2026-12-19
+
+* **"Open" on Aetheris notifications works.** The buttons of a toast were identified by
+  packing the notification id and button number into one number (`id × 8 + button`). Aetheris
+  notifications use large ids, the multiplication overflowed, and the click looked up a
+  notification that did not exist, so the toast just closed. Buttons are now identified by
+  (id, button). Open also takes exactly the SUPER+A path (the left panel on its Aetheris tab)
+  instead of a separate one.
+* **Smooth, reliable panel resizing.** While dragging a panel edge, the grabbed handle no
+  longer moves under the pointer (moving it mid-drag shifted the pointer coordinates and made
+  the edge jitter and sometimes stop following); the pointer position is the source of truth,
+  the new layout (and the apps' reflow) is applied once per frame, and the handles move to the
+  new edge on release. Drags are logged (`panel resize: start/end`).
+
 ## 4.7.2 — 2026-12-19
 
 * **Works with Hyprland 0.57.2.** Hyprland 0.57.2 no longer gives special workspaces (such as
