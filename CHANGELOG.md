@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.7.5 — 2026-12-19
+
+* **Really no laptop toasts while you're in the chat.** Messages Aetheris *delivers* to you
+  (notices, answers to worker events, digests: the ones with an urgency) toasted even with the
+  chat open, and so did worker milestone notes and questions shown in another thread. Now no
+  Aetheris toast appears while any chat is on screen; the message is in the chat.
+* **Tor:** turning Tor off in eDEX starts the system's tor.service again when eDEX's Tor had
+  stopped it. The top-bar status lines are short (they were cut off); the explanations wrap
+  below them.
+* **Choices no longer cut their labels short** with a monospace UI font ("ProtonVPN-…" in the
+  VPN picker); the VPN status says "connected" (the picker shows which tunnel).
+
 ## 4.7.4 — 2026-12-19
 
 * **No double notifications while you're in the chat.** The chat counted as "on screen"

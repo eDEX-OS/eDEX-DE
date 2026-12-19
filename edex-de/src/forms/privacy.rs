@@ -162,24 +162,24 @@ fn tor_status(app: &App) -> String {
     }
     if !tor_on(app) {
         return if t.running && !t.error.is_empty() {
-            format!("off. Note: {}", t.error)
+            "off (the system tor service is running)".into()
         } else {
-            "off: no traffic goes through Tor".into()
+            "off".into()
         };
     }
     let what = if t.mode.starts_with("transparent") {
-        "all traffic goes through Tor"
+        "all traffic"
     } else {
-        "apps set to use the proxy 127.0.0.1:9050 go through Tor"
+        "socks5 proxy"
     };
     if !t.running {
-        "error: Tor is switched on but not running (see journalctl -u edex-tor)".into()
+        "error: not running".into()
     } else if !t.error.is_empty() {
-        format!("error: {}", t.error)
+        "error (see below)".into()
     } else if t.bootstrap_pct < 100 {
         format!("connecting… {}%", t.bootstrap_pct)
     } else {
-        format!("connected: {what}")
+        format!("connected ({what})")
     }
 }
 
@@ -202,6 +202,24 @@ fn tor_switch(app: &App) -> Vec<ui::form::Control> {
             .is_some_and(|m| m != "off");
     v.push(toggle(id::TOR_ON, "Tor", on));
     v.push(info(id::TOR_STATUS, "Status", tor_status(app)));
+    // The long explanations wrap as notes (the status value is one line).
+    if !t.error.is_empty() && t.running {
+        v.push(note(0, &t.error));
+    } else if tor_on(app) && t.running && t.bootstrap_pct >= 100 {
+        v.push(note(
+            0,
+            if t.mode.starts_with("transparent") {
+                "All of this machine's traffic goes through Tor (LAN and Tailscale stay direct)."
+            } else {
+                "Apps set to use the proxy 127.0.0.1:9050 (or run with torsocks) go through Tor."
+            },
+        ));
+    } else if tor_on(app) && !t.running {
+        v.push(note(
+            0,
+            "Tor is switched on but not running: see journalctl -u edex-tor.",
+        ));
+    }
     if app.pscratch.pending_transparent {
         v.push(button(
             id::TOR_CONFIRM,
@@ -493,7 +511,8 @@ fn vpn_quick(app: &App) -> Form {
         0,
         "Status",
         match vpns.iter().find(|c| c.active) {
-            Some(c) => format!("connected to {}", c.name),
+            // The picker shows which one; the value column is one line.
+            Some(_) => "connected".to_string(),
             None => "off".into(),
         },
     ));

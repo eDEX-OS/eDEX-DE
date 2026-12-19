@@ -131,6 +131,8 @@ tor_up() {
     if systemctl is-active --quiet tor.service; then
         log "stopping tor.service (eDEX runs its own tor while a Tor mode is on)"
         systemctl stop tor.service || true
+        # Remember it, so turning Tor off here gives the system its tor back.
+        touch /run/edex-tor-stopped-system-tor
     fi
     systemctl enable --quiet edex-tor-mode.service 2>/dev/null || true
     if systemctl is-active --quiet "$SERVICE"; then
@@ -146,6 +148,11 @@ mode_off() {
     rm -f "$TRANSPARENT_CONF"
     systemctl stop "$SERVICE" 2>/dev/null || true
     persist off
+    if [ -e /run/edex-tor-stopped-system-tor ]; then
+        rm -f /run/edex-tor-stopped-system-tor
+        log "starting tor.service again (it was running before eDEX's Tor)"
+        systemctl start tor.service || true
+    fi
     log "tor off"
 }
 
