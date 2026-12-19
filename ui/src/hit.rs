@@ -113,6 +113,10 @@ pub enum PanelItem {
     SystemUp(usize),
     SystemDown(usize),
     SystemRemove(usize),
+    /// Add a hidden section below System widget `i` (opens the add menu).
+    SystemAdd(usize),
+    /// Open Settings → Look → System panel.
+    SystemSettings,
 }
 
 /// What a pointer position resolves to.

@@ -37,6 +37,7 @@ pub fn refresh_sysinfo(app: &mut App) {
         .iter()
         .map(|g| ui::state::GpuDisplay {
             name: g.name.clone(),
+            shared_memory: g.shared_memory,
             busy_pct: g.busy_pct,
             vram_used_bytes: g.vram_used_bytes,
             vram_total_bytes: g.vram_total_bytes,
@@ -59,6 +60,14 @@ pub fn refresh_sysinfo(app: &mut App) {
         .iter()
         .map(|d| DiskDisplay {
             mount: d.mount.clone(),
+            drive: format!(
+                "{} {}",
+                d.device,
+                d.model.split_whitespace().next().unwrap_or_default()
+            )
+            .trim()
+            .to_string(),
+            mounted: !d.mount.is_empty(),
             used_pct: if d.total_bytes > 0 {
                 d.used_bytes as f32 / d.total_bytes as f32
             } else {

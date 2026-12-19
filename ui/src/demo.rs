@@ -201,6 +201,7 @@ fn sysinfo() -> SysInfo {
         ram_cached_kb: 6_100_000,
         gpus: vec![GpuDisplay {
             name: "Radeon 780M".into(),
+            shared_memory: false,
             busy_pct: Some(18.0),
             vram_used_bytes: Some(1_300_000_000),
             vram_total_bytes: Some(4_294_967_296),
@@ -224,12 +225,16 @@ fn sysinfo() -> SysInfo {
         net_ip: "192.168.1.42".into(),
         disks: vec![
             DiskDisplay {
+                drive: String::new(),
+                mounted: true,
                 mount: "/".into(),
                 used_pct: 0.46,
                 used_str: "430G".into(),
                 total_str: "931G".into(),
             },
             DiskDisplay {
+                drive: String::new(),
+                mounted: true,
                 mount: "/boot".into(),
                 used_pct: 0.22,
                 used_str: "220M".into(),

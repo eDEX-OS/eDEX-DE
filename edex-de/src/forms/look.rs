@@ -72,7 +72,7 @@ fn system_widget_info(id: &str) -> (&'static str, &'static str) {
         "gpu" => ("GPU", "load, VRAM, clock, power per card"),
         "temperatures" => ("TEMPERATURES", "hottest sensors"),
         "network" => ("NETWORK", "interface, address, traffic graphs"),
-        "storage" => ("STORAGE", "mounted disks"),
+        "storage" => ("STORAGE", "every drive, mounted or not"),
         "processes" => ("PROCESSES", "top processes; fills the space left"),
         _ => ("?", ""),
     }
@@ -466,7 +466,7 @@ fn system_panel(app: &App) -> Vec<ui::form::Control> {
         ),
         note(
             0,
-            "Classic layout. Right click a section header in the panel to move or remove it there.",
+            "Classic layout. In the panel, right click a section header: ▲ ▼ move it, + adds a section below it, ✕ removes it, ⚙ opens these settings.",
         ),
     ]
 }
@@ -661,6 +661,31 @@ fn shellexpand(p: &str) -> String {
             .map(|h| format!("{h}/{rest}"))
             .unwrap_or_else(|_| p.to_string()),
         None => p.to_string(),
+    }
+}
+
+/// Settings → Look, scrolled to the System panel section (from the panel's ⚙ button).
+pub fn open_system_section(app: &mut App, platform: &mut Platform<AppEvent>) {
+    app.open_overlay(platform, ui::state::OverlayKind::Settings);
+    crate::forms::settings::select_tab(app, crate::forms::settings::TAB_APPEARANCE);
+    // The form area of the last frame gives the value column width; before the first frame of
+    // the overlay a typical width is close enough to land on the heading.
+    let line = app.state.metrics.line;
+    let width = app
+        .hits
+        .values()
+        .find_map(|h| h.rect_of(ui::hit::HitTarget::FormArea))
+        .map(|a| a.w)
+        .unwrap_or(900.0);
+    let value_w = width - (width * 0.42).round() - 16.0;
+    if let Some(y) = ui::overlays::form_view::section_y(
+        &app.state.settings,
+        "System panel",
+        line,
+        value_w,
+        app.state.metrics.cell_w,
+    ) {
+        app.state.settings.form_state.scroll_target = Some((y - line * 2.0).max(0.0));
     }
 }
 

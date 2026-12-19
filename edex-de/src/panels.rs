@@ -144,6 +144,7 @@ pub fn click(app: &mut App, platform: &mut Platform<AppEvent>, item: PanelItem, 
                 None
             } else {
                 Some(PanelMenu {
+                    system_insert: None,
                     side,
                     items: app
                         .desktop
@@ -160,7 +161,10 @@ pub fn click(app: &mut App, platform: &mut Platform<AppEvent>, item: PanelItem, 
         }
         PanelItem::MenuItem(i) => {
             if let Some(menu) = app.state.panel_menu.take() {
-                if let Some(id) = menu.items.get(i) {
+                if let (Some(after), Some(id)) = (menu.system_insert, menu.items.get(i)) {
+                    let id = id.clone();
+                    edit_layout(app, platform, |l| l.insert_system_widget(&id, after));
+                } else if let Some(id) = menu.items.get(i) {
                     let id = id.clone();
                     edit_layout(app, platform, |l| l.add_panel(menu.side.is_left(), &id));
                     if id == "notifications" {
@@ -191,6 +195,31 @@ pub fn click(app: &mut App, platform: &mut Platform<AppEvent>, item: PanelItem, 
         PanelItem::SystemRemove(i) => {
             app.state.system_edit = None;
             edit_layout(app, platform, |l| l.remove_system_widget(i));
+        }
+        PanelItem::SystemAdd(i) => {
+            app.state.system_edit = None;
+            let side = if app.state.look.active_panel(true) == "system" {
+                PanelSide::Left
+            } else {
+                PanelSide::Right
+            };
+            app.state.panel_menu = Some(PanelMenu {
+                system_insert: Some(i),
+                side,
+                items: app
+                    .desktop
+                    .preset
+                    .layout
+                    .hidden_system_widgets()
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            });
+            app.focus_canvas(platform);
+        }
+        PanelItem::SystemSettings => {
+            app.state.system_edit = None;
+            crate::forms::look::open_system_section(app, platform);
         }
     }
     if !chat_shown(app) {

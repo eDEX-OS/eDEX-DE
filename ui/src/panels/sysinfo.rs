@@ -49,7 +49,9 @@ fn section(ctx: &mut Ctx, rect: &mut Rect, hdr: Header, title: &str, height: f32
         let buttons = [
             ("▲", PanelItem::SystemUp(i)),
             ("▼", PanelItem::SystemDown(i)),
+            ("+", PanelItem::SystemAdd(i)),
             ("✕", PanelItem::SystemRemove(i)),
+            ("⚙", PanelItem::SystemSettings),
         ];
         let mut x = head.right() - buttons.len() as f32 * (bw + 3.0);
         for (glyph, item) in buttons {
@@ -104,11 +106,49 @@ fn widget_height(ctx: &Ctx, state: &ShellState, id: &str, w: f32) -> f32 {
         }
         "temperatures" if !si.temps.is_empty() => si.temps.len().min(6).div_ceil(2) as f32 * line,
         "network" => line * 2.0 + 24.0 * 2.0 + 8.0,
-        "storage" if !si.disks.is_empty() => si.disks.len().min(4) as f32 * (line + BAR_H + 2.0),
-        "processes" => 0.0,
+        "storage" if !si.disks.is_empty() => {
+            si.disks.len().min(MAX_DISKS) as f32 * (line + BAR_H + 2.0)
+        }
+        // At least a few rows; it grows into whatever room is left (see `plan`).
+        "processes" if !si.processes.is_empty() => {
+            si.processes.len().min(MIN_PROC_ROWS) as f32 * line
+        }
         _ => return 0.0,
     };
     line + 3.0 + body + 8.0
+}
+
+/// Drives listed in STORAGE.
+const MAX_DISKS: usize = 8;
+/// PROCESSES always shows at least this many rows (when it is shown at all).
+const MIN_PROC_ROWS: usize = 3;
+
+/// Which widgets are drawn and how many process rows. Widgets are kept in order until one
+/// doesn't fit; it and everything after it are left out, so a smaller panel only ever loses
+/// sections from the bottom (the bottom section used to flip between PROCESSES and STORAGE
+/// as the height changed by a pixel). PROCESSES takes its minimum first and then the room
+/// that is left over.
+fn plan(ctx: &Ctx, state: &ShellState, h: f32, w: f32) -> (usize, usize) {
+    let line = ctx.line();
+    let widgets = &state.look.system_widgets;
+    let mut used = 0.0;
+    let mut shown = 0;
+    for id in widgets {
+        let wh = widget_height(ctx, state, id, w);
+        if used + wh > h {
+            break;
+        }
+        used += wh;
+        shown += 1;
+    }
+    let procs = state.sysinfo.processes.len();
+    let proc_rows = if widgets[..shown].iter().any(|w| w == "processes") {
+        let extra = ((h - used) / line).floor().max(0.0) as usize;
+        (procs.min(MIN_PROC_ROWS) + extra).min(procs)
+    } else {
+        0
+    };
+    (shown, proc_rows)
 }
 
 /// eDEX-UI's memory grid: 40 × 11 points.
@@ -174,7 +214,8 @@ pub fn draw_body(ctx: &mut Ctx, area: Rect, state: &ShellState, editable: bool) 
     let cw = ctx.metrics.cell_w * 0.9;
     let bar_h = BAR_H;
     let widgets = &state.look.system_widgets;
-    for (wi, id) in widgets.iter().enumerate() {
+    let (shown, proc_rows) = plan(ctx, state, area.h, area.w);
+    for (wi, id) in widgets.iter().enumerate().take(shown) {
         let hdr = Header {
             index: wi,
             editable,
@@ -376,18 +417,21 @@ pub fn draw_body(ctx: &mut Ctx, area: Rect, state: &ShellState, editable: bool) 
                                      frac: f32,
                                      value: String| {
                         ctx.label_small(Rect::new(body.x, y, 44.0, line), label, t.text_secondary);
+                        // The value's measured width decides where the meter ends (a fixed
+                        // 88 px cut "1.3 GiB/11.9 GiB" under the meter).
+                        let vw = (ctx.text_w(&value, small) + 6.0).min(body.w * 0.5);
                         ctx.meter(
                             Rect::new(
                                 body.x + 46.0,
                                 y + (line - bar_h) / 2.0,
-                                body.w - 46.0 - 90.0,
+                                (body.w - 46.0 - vw - 6.0).max(10.0),
                                 bar_h,
                             ),
                             frac,
                             t.border,
                         );
                         ctx.scene.text_aligned(
-                            Rect::new(body.right() - 88.0, y, 88.0, line),
+                            Rect::new(body.right() - vw, y, vw, line),
                             small,
                             t.text_secondary,
                             Align::Right,
@@ -403,7 +447,8 @@ pub fn draw_body(ctx: &mut Ctx, area: Rect, state: &ShellState, editable: bool) 
                         meter_row(
                             ctx,
                             y,
-                            "VRAM",
+                            // Integrated GPUs: dedicated carve-out plus shared system memory.
+                            if g.shared_memory { "MEM" } else { "VRAM" },
                             frac,
                             format!("{}/{}", fmt_gib(used / 1024), fmt_gib(total / 1024)),
                         );
@@ -530,8 +575,8 @@ pub fn draw_body(ctx: &mut Ctx, area: Rect, state: &ShellState, editable: bool) 
                 }
             }
             "storage" => {
-                // Disks
-                let disks = si.disks.len().min(4);
+                // One row per physical drive (all of them, mounted or not).
+                let disks = si.disks.len().min(MAX_DISKS);
                 if disks > 0 {
                     if let Some(body) = section(
                         ctx,
@@ -542,74 +587,74 @@ pub fn draw_body(ctx: &mut Ctx, area: Rect, state: &ShellState, editable: bool) 
                     ) {
                         for (i, d) in si.disks.iter().take(disks).enumerate() {
                             let y = body.y + i as f32 * (line + bar_h + 2.0);
-                            let mount: String = d.mount.chars().take(18).collect();
-                            ctx.label_small(
-                                Rect::new(body.x, y, body.w * 0.5, line),
-                                &mount,
-                                t.text_primary,
-                            );
+                            let (left, right, color) = if d.mounted {
+                                (
+                                    d.mount.clone(),
+                                    format!("{} / {}", d.used_str, d.total_str),
+                                    t.text_primary,
+                                )
+                            } else {
+                                (
+                                    format!("{} (not mounted)", d.drive),
+                                    d.total_str.clone(),
+                                    t.text_dim,
+                                )
+                            };
+                            let rw = (ctx.text_w(&right, small) + 6.0).min(body.w * 0.5);
+                            let left = ctx.fit_text(&left, body.w - rw - 6.0, small);
+                            ctx.label_small(Rect::new(body.x, y, body.w - rw, line), &left, color);
                             ctx.scene.text_aligned(
-                                Rect::new(body.x + body.w * 0.5, y, body.w * 0.5, line),
+                                Rect::new(body.right() - rw, y, rw, line),
                                 small,
                                 t.text_secondary,
                                 Align::Right,
-                                format!("{} / {}", d.used_str, d.total_str),
+                                right,
                             );
                             ctx.meter(
                                 Rect::new(body.x, y + line, body.w, bar_h),
-                                d.used_pct,
-                                t.border,
+                                if d.mounted { d.used_pct } else { 0.0 },
+                                if d.mounted { t.border } else { t.text_dim },
                             );
                         }
                     }
                 }
             }
-            "processes" => {
-                // Processes: fill remaining space
-                // Leave room for the sections below this one.
-                let below: f32 = widgets[wi + 1..]
-                    .iter()
-                    .map(|w| widget_height(ctx, state, w, area.w))
-                    .sum();
-                let remaining = area.h - below - line - 12.0;
-                let proc_rows =
-                    ((remaining / line).floor().max(0.0) as usize).min(si.processes.len());
-                if proc_rows > 0 {
-                    if let Some(body) =
-                        section(ctx, &mut area, hdr, "PROCESSES", proc_rows as f32 * line)
-                    {
-                        for (i, p) in si.processes.iter().take(proc_rows).enumerate() {
-                            let y = body.y + i as f32 * line;
-                            let name: String = p
-                                .name
-                                .chars()
-                                .take(((body.w - 110.0) / cw).max(4.0) as usize)
-                                .collect();
-                            ctx.label_small(
-                                Rect::new(body.x, y, 56.0, line),
-                                &p.pid.to_string(),
-                                t.text_dim,
-                            );
-                            ctx.label_small(
-                                Rect::new(body.x + 56.0, y, body.w - 166.0, line),
-                                &name,
-                                t.text_primary,
-                            );
-                            ctx.scene.text_aligned(
-                                Rect::new(body.right() - 110.0, y, 50.0, line),
-                                small,
-                                t.text_secondary,
-                                Align::Right,
-                                format!("{:.0}%", p.cpu_pct),
-                            );
-                            ctx.scene.text_aligned(
-                                Rect::new(body.right() - 56.0, y, 56.0, line),
-                                small,
-                                t.text_secondary,
-                                Align::Right,
-                                p.mem_str.clone(),
-                            );
-                        }
+            // Processes: its share of the room comes from `plan`.
+            "processes" if proc_rows > 0 => {
+                if let Some(body) =
+                    section(ctx, &mut area, hdr, "PROCESSES", proc_rows as f32 * line)
+                {
+                    for (i, p) in si.processes.iter().take(proc_rows).enumerate() {
+                        let y = body.y + i as f32 * line;
+                        let name: String = p
+                            .name
+                            .chars()
+                            .take(((body.w - 110.0) / cw).max(4.0) as usize)
+                            .collect();
+                        ctx.label_small(
+                            Rect::new(body.x, y, 56.0, line),
+                            &p.pid.to_string(),
+                            t.text_dim,
+                        );
+                        ctx.label_small(
+                            Rect::new(body.x + 56.0, y, body.w - 166.0, line),
+                            &name,
+                            t.text_primary,
+                        );
+                        ctx.scene.text_aligned(
+                            Rect::new(body.right() - 110.0, y, 50.0, line),
+                            small,
+                            t.text_secondary,
+                            Align::Right,
+                            format!("{:.0}%", p.cpu_pct),
+                        );
+                        ctx.scene.text_aligned(
+                            Rect::new(body.right() - 56.0, y, 56.0, line),
+                            small,
+                            t.text_secondary,
+                            Align::Right,
+                            p.mem_str.clone(),
+                        );
                     }
                 }
             }

@@ -43,7 +43,12 @@ pub struct SysSnapshot {
 
 #[derive(Clone, Debug, Default)]
 pub struct DiskInfo {
+    /// Where the drive's main filesystem is mounted; empty when nothing on it is mounted.
     pub mount: String,
+    /// Kernel name of the physical drive ("nvme1n1"), when known.
+    pub device: String,
+    /// Drive model ("KINGSTON SKC3000D2048G"), when the kernel reports it.
+    pub model: String,
     pub used_bytes: u64,
     pub total_bytes: u64,
     pub fs_type: String,
@@ -160,7 +165,7 @@ impl SysmonCollector {
 
         let (net_iface, net_ip) = primary_interface(&self.networks);
 
-        let mut disks: Vec<DiskInfo> = self
+        let mounted: Vec<(String, DiskInfo)> = self
             .disks
             .list()
             .iter()
@@ -171,23 +176,21 @@ impl SysmonCollector {
                     && !mp.starts_with("/snap")
                     && d.total_space() > 0
             })
-            .map(|d| DiskInfo {
-                mount: d.mount_point().display().to_string(),
-                used_bytes: d.total_space().saturating_sub(d.available_space()),
-                total_bytes: d.total_space(),
-                fs_type: d.file_system().to_string_lossy().to_string(),
+            .map(|d| {
+                (
+                    d.name().to_string_lossy().to_string(),
+                    DiskInfo {
+                        mount: d.mount_point().display().to_string(),
+                        device: String::new(),
+                        model: String::new(),
+                        used_bytes: d.total_space().saturating_sub(d.available_space()),
+                        total_bytes: d.total_space(),
+                        fs_type: d.file_system().to_string_lossy().to_string(),
+                    },
+                )
             })
             .collect();
-        disks.sort_by(|a, b| {
-            a.mount
-                .len()
-                .cmp(&b.mount.len())
-                .then_with(|| a.mount.cmp(&b.mount))
-        });
-        disks.dedup_by(|a, b| {
-            a.total_bytes == b.total_bytes && a.used_bytes == b.used_bytes && a.fs_type == b.fs_type
-        });
-
+        let disks = physical_disks(mounted);
         let mut processes: Vec<ProcInfo> = self
             .system
             .processes()
@@ -211,7 +214,7 @@ impl SysmonCollector {
         let mut temps: Vec<(String, f32)> = self
             .components
             .iter()
-            .filter_map(|c| Some((short_sensor_label(c.label()), c.temperature()?)))
+            .filter_map(|c| Some((short_sensor_label(c.label())?, c.temperature()?)))
             .filter(|(_, t)| *t > 0.0 && *t < 150.0)
             .collect();
         temps.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -276,8 +279,11 @@ impl Default for SysmonCollector {
     }
 }
 
-/// "amdgpu edge" → "GPU edge", "k10temp Tctl" → "CPU Tctl", "nvme Composite" → "NVMe".
-fn short_sensor_label(label: &str) -> String {
+/// "amdgpu edge" → "GPU edge", "k10temp Tctl" → "CPU Tctl", "nvme Composite KINGSTON …" →
+/// "NVMe KINGSTON". `None` for sensors not worth showing: an NVMe drive's extra "Sensor 1/2"
+/// read the controller, which runs hot by design (80 °C+) and alarmed for nothing; the drive's
+/// Composite temperature is the one its health thresholds refer to.
+fn short_sensor_label(label: &str) -> Option<String> {
     let mut words = label.split_whitespace();
     let chip = words.next().unwrap_or("").to_ascii_lowercase();
     let rest: Vec<&str> = words.collect();
@@ -291,11 +297,154 @@ fn short_sensor_label(label: &str) -> String {
     };
     let rest = rest.join(" ");
     let rest = rest.trim_start_matches("Package id 0").trim();
-    match (kind, rest) {
-        ("", _) => label.to_string(),
-        ("NVMe", "Composite") | (_, "") => kind.to_string(),
-        (k, r) => format!("{k} {r}"),
+    if kind == "NVMe" {
+        if rest.starts_with("Sensor") {
+            return None;
+        }
+        // "Composite KINGSTON SKC3000D2048G" → "NVMe KINGSTON"
+        let model = rest
+            .trim_start_matches("Composite")
+            .split_whitespace()
+            .next();
+        return Some(match model {
+            Some(m) => format!("NVMe {m}"),
+            None => "NVMe".to_string(),
+        });
     }
+    Some(match (kind, rest) {
+        ("", _) => label.to_string(),
+        (_, "") => kind.to_string(),
+        (k, r) => format!("{k} {r}"),
+    })
+}
+
+/// One row per physical drive: its main mounted filesystem (btrfs subvolumes and other
+/// mounts of the same filesystem collapse into the shortest mount point), or the drive's size
+/// when nothing on it is mounted. Mounted filesystems on no known drive (network, LVM) follow.
+fn physical_disks(mounted: Vec<(String, DiskInfo)>) -> Vec<DiskInfo> {
+    let sys = std::path::Path::new("/sys/block");
+    let mut drives: Vec<String> = std::fs::read_dir(sys)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| {
+                    !["loop", "ram", "zram", "sr", "dm-", "md", "fd", "nbd"]
+                        .iter()
+                        .any(|p| n.starts_with(p))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    drives.sort();
+    let mut used = vec![false; mounted.len()];
+    let mut out = Vec::new();
+    for drive in &drives {
+        let size = std::fs::read_to_string(sys.join(drive).join("size"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+            * 512;
+        if size == 0 {
+            continue;
+        }
+        let model = std::fs::read_to_string(sys.join(drive).join("device/model"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        // The biggest filesystem on this drive, shown at its shortest mount point.
+        let mut best: Option<DiskInfo> = None;
+        for (i, (dev, info)) in mounted.iter().enumerate() {
+            if drive_of(dev).as_deref() != Some(drive.as_str()) {
+                continue;
+            }
+            used[i] = true;
+            let better = match &best {
+                None => true,
+                Some(b) => {
+                    info.total_bytes > b.total_bytes
+                        || (info.total_bytes == b.total_bytes && info.mount.len() < b.mount.len())
+                }
+            };
+            if better {
+                best = Some(info.clone());
+            }
+        }
+        out.push(match best {
+            Some(mut d) => {
+                d.device = drive.clone();
+                d.model = model;
+                d
+            }
+            None => DiskInfo {
+                mount: String::new(),
+                device: drive.clone(),
+                model,
+                used_bytes: 0,
+                total_bytes: size,
+                fs_type: String::new(),
+            },
+        });
+    }
+    // Mounted elsewhere (network shares, LVM without a resolvable drive): one row per filesystem.
+    let mut rest: Vec<DiskInfo> = mounted
+        .into_iter()
+        .zip(used)
+        .filter(|(_, u)| !u)
+        .map(|((_, d), _)| d)
+        .collect();
+    rest.sort_by(|a, b| {
+        a.mount
+            .len()
+            .cmp(&b.mount.len())
+            .then_with(|| a.mount.cmp(&b.mount))
+    });
+    rest.dedup_by(|a, b| {
+        a.total_bytes == b.total_bytes && a.used_bytes == b.used_bytes && a.fs_type == b.fs_type
+    });
+    // The drive holding / first.
+    out.sort_by_key(|d| (d.mount != "/", d.mount.is_empty()));
+    out.extend(rest);
+    out
+}
+
+/// The physical drive under block device `dev` ("/dev/nvme0n1p2" → "nvme0n1"; device-mapper
+/// devices resolve through their slaves).
+fn drive_of(dev: &str) -> Option<String> {
+    let name = dev.rsplit('/').next()?;
+    let mut name = name.to_string();
+    if dev.starts_with("/dev/mapper/") {
+        // /dev/mapper/foo → dm-N
+        let target = std::fs::read_link(dev).ok()?;
+        name = target.file_name()?.to_string_lossy().to_string();
+    }
+    for _ in 0..4 {
+        if std::path::Path::new("/sys/block")
+            .join(&name)
+            .join("device")
+            .exists()
+        {
+            return Some(name);
+        }
+        let class = std::path::Path::new("/sys/class/block").join(&name);
+        if name.starts_with("dm-") {
+            let slave = std::fs::read_dir(class.join("slaves"))
+                .ok()?
+                .flatten()
+                .next()?
+                .file_name()
+                .to_string_lossy()
+                .to_string();
+            name = slave;
+            continue;
+        }
+        // A partition: its sysfs directory sits inside the drive's.
+        let real = std::fs::canonicalize(&class).ok()?;
+        let parent = real.parent()?.file_name()?.to_string_lossy().to_string();
+        if parent == "block" {
+            return None;
+        }
+        name = parent;
+    }
+    None
 }
 
 fn push_history(history: &mut VecDeque<f32>, value: f32, max_len: usize) {
