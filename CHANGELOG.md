@@ -18,6 +18,25 @@
     switched on), the transparent-mode firewall template, and `tor`, `nftables` and `acl` as
     dependencies.
 
+* **One Tor switch.** The Privacy panel and the top-bar TOR menu now have a single on/off
+  switch. Off means no Tor routing; on starts eDEX's Tor in the chosen mode (socks5 by default,
+  which changes nothing system-wide; transparent, the VPN-like mode, asks first). Mode and
+  bridges are secondary options below it, with NEW CIRCUIT (rebuild open connections) and NEW
+  SESSION (new identity) buttons. The status line says off, starting, connecting N%, connected
+  or what is wrong in plain words; a running tor whose control port eDEX can't use (the
+  distribution's tor.service, cookie permission denied) is reported instead of failing silently.
+* **Simpler top-bar VPN, Tor and Tailscale menus.** Each is an on/off switch with a picker:
+  VPN lists the saved tunnels (pick a server, flip it on; picking another while connected moves
+  there), Tailscale has its exit node (including none). Creating and importing tunnels stays in
+  Privacy settings. The separate WG indicator is merged into VPN, which lights up for any
+  WireGuard or NetworkManager tunnel (no longer for Tailscale, which has its own). CAM now sits
+  next to MIC.
+* **Safer VPN import.** Imported WireGuard and OpenVPN profiles start disconnected with
+  autoconnect off (a full-tunnel profile used to connect at once and on every boot); turning
+  autoconnect on asks first. A file name longer than Linux's 15-character interface limit
+  ("ProtonVPN-Seattle.conf") is kept as the display name and the interface gets a shortened
+  one. The tunnel list is sorted by name, so it no longer reorders when a tunnel connects.
+
 ## 4.7.3 — 2026-12-19
 
 * **"Open" on Aetheris notifications works.** The buttons of a toast were identified by

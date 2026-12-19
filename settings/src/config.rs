@@ -296,6 +296,10 @@ impl Default for Power {
 #[serde(default)]
 pub struct Privacy {
     pub tor_mode_on_login: bool,
+    /// The mode the top-bar Tor switch turns on ("socks5" or "transparent").
+    pub tor_mode: String,
+    /// The VPN tunnel last picked in the top-bar VPN menu.
+    pub vpn_last: String,
     pub tailscale_exit_node: String,
     pub fingerprint_login: bool,
 }
@@ -304,6 +308,8 @@ impl Default for Privacy {
     fn default() -> Self {
         Self {
             tor_mode_on_login: false,
+            tor_mode: "socks5".into(),
+            vpn_last: String::new(),
             tailscale_exit_node: String::new(),
             fingerprint_login: true,
         }

@@ -75,7 +75,8 @@ impl PrivacyProbe {
             tor_active,
             tailscale_connected: tailscale,
             wireguard_active: wireguard,
-            vpn_active: tailscale || wireguard || nm_vpn,
+            // Tailscale has its own indicator; VPN means a WireGuard or NetworkManager tunnel.
+            vpn_active: wireguard || nm_vpn,
             fprintd_active: fprintd_running,
             mic_active: self.mic,
             camera_active: self.camera,

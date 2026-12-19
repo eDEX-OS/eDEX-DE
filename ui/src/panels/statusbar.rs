@@ -39,15 +39,11 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
             color: on(s.tailscale_active),
             item: StatusItem::Tailscale,
         },
+        // One VPN entry for WireGuard and NetworkManager tunnels; its menu shows which.
         Indicator {
             text: "VPN".into(),
-            color: on(s.vpn_active),
+            color: on(s.vpn_active || s.wireguard_active),
             item: StatusItem::Vpn,
-        },
-        Indicator {
-            text: "WG".into(),
-            color: on(s.wireguard_active),
-            item: StatusItem::WireGuard,
         },
         Indicator {
             text: "FPR".into(),
@@ -65,6 +61,15 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
         item: StatusItem::Microphone,
     });
     left.push(Indicator {
+        text: if s.camera_active {
+            "CAM ●".into()
+        } else {
+            "CAM".into()
+        },
+        color: if s.camera_active { t.error } else { t.text_dim },
+        item: StatusItem::Camera,
+    });
+    left.push(Indicator {
         text: "SHOT".into(),
         color: t.text_secondary,
         item: StatusItem::Capture,
@@ -73,15 +78,6 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
         text: "CLIP".into(),
         color: t.text_secondary,
         item: StatusItem::Clipboard,
-    });
-    left.push(Indicator {
-        text: if s.camera_active {
-            "CAM ●".into()
-        } else {
-            "CAM".into()
-        },
-        color: if s.camera_active { t.error } else { t.text_dim },
-        item: StatusItem::Camera,
     });
 
     let mut x = rect.x + 12.0;
