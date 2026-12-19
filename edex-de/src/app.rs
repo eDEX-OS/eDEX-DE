@@ -155,6 +155,8 @@ pub struct App {
     pub updates: crate::updater::Updates,
     /// A press on a file-panel entry that may become a drag.
     pub fs_press: Option<crate::dnd::Press>,
+    /// Frames drawn per surface role (`edex-de ipc state`), to see what keeps redrawing.
+    pub frames_by_role: std::collections::BTreeMap<String, u64>,
     /// A dropped copy/move waiting for the overwrite answer.
     pub dnd_pending: Option<crate::dnd::PendingOp>,
     /// Last drawn cursor visibility and pulse level: animation ticks redraw only on change.
@@ -375,6 +377,7 @@ impl App {
             last_activity: Instant::now(),
             updates: Default::default(),
             fs_press: None,
+            frames_by_role: Default::default(),
             dnd_pending: None,
             last_cursor_visible: true,
             focus_grab: None,
@@ -1287,7 +1290,7 @@ impl App {
         let (wf, hf) = (w as f32, h as f32);
         let rendered = match role {
             SurfaceRole::Canvas => {
-                let cursor_visible = self.cursor_visible();
+                let cursor_visible = self.last_cursor_visible;
                 let focused =
                     self.state.shell_focused && self.state.focus == ui::state::PanelFocus::Terminal;
                 let palette = terminal::Palette::from_theme(&self.state.theme);
@@ -1311,7 +1314,7 @@ impl App {
                 {
                     let palette = terminal::Palette::from_theme(&self.state.theme);
                     let focused = self.state.overlay == Some(OverlayKind::Terminal);
-                    let cursor_visible = self.cursor_visible();
+                    let cursor_visible = self.last_cursor_visible;
                     self.state.terminal.frame =
                         self.terminal
                             .frame(&palette, cursor_visible, focused, self.state.now);
@@ -1371,6 +1374,8 @@ impl App {
         match renderer.render(&mut self.gpu, &rendered.scene) {
             Ok(true) => {
                 self.frames += 1;
+                let role = format!("{:?}", platform.surface_role(id));
+                *self.frames_by_role.entry(role).or_default() += 1;
                 self.dirty.remove(&id);
             }
             Ok(false) => {
@@ -1871,7 +1876,11 @@ impl App {
                     dirty = true;
                 }
                 let mut pulse_changed = false;
-                if self.state.animations {
+                // The border pulse repaints every shell surface ~8 times a second. Nobody is
+                // looking at it while eDEX gets no input, so it pauses after 30 s: at rest eDEX
+                // only redraws for the clock, the monitors and real changes.
+                let resting = now.duration_since(self.last_activity) > Duration::from_secs(30);
+                if self.state.animations && !resting {
                     let pulse = self.state.pulse();
                     if pulse != self.last_pulse {
                         self.last_pulse = pulse;
@@ -1879,10 +1888,14 @@ impl App {
                         dirty = true;
                     }
                 }
-                let cursor = self.cursor_visible();
+                // At rest the terminal cursor stays solid instead of blinking; a blink only
+                // repaints the canvas (the terminal), not the bar and handle surfaces.
+                let cursor = resting || self.cursor_visible();
                 if cursor != self.last_cursor_visible {
                     self.last_cursor_visible = cursor;
-                    dirty = true;
+                    for shell in &self.outputs {
+                        self.dirty.insert(shell.canvas);
+                    }
                 }
                 if dirty {
                     self.mark_canvas_dirty();

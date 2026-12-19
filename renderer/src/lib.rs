@@ -34,10 +34,46 @@ pub struct GpuContext {
 
 impl GpuContext {
     pub fn new(font_family: Option<String>) -> Self {
+        // On a hybrid laptop eDEX draws on the integrated GPU, but creating the Vulkan and EGL
+        // instances opened the NVIDIA driver too (a context on the discrete GPU that keeps it
+        // awake and shows eDEX in nvidia-smi). Hide NVIDIA's drivers from the loaders while
+        // the instance is created, unless the discrete GPU was chosen; the variables are
+        // restored right after, so terminals and apps started from eDEX still see every GPU.
+        let hide = power_preference() == wgpu::PowerPreference::LowPower && hybrid_with_nvidia();
+        let saved: Vec<(&str, Option<std::ffi::OsString>)> = if hide {
+            let vars = [
+                ("VK_LOADER_DRIVERS_DISABLE", "*nvidia*"),
+                (
+                    "__EGL_VENDOR_LIBRARY_FILENAMES",
+                    "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
+                ),
+            ];
+            vars.iter()
+                .filter(|(k, v)| {
+                    *k != "__EGL_VENDOR_LIBRARY_FILENAMES" || std::path::Path::new(v).exists()
+                })
+                .map(|(k, v)| {
+                    let old = std::env::var_os(k);
+                    std::env::set_var(k, v);
+                    (*k, old)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
+        for (k, old) in saved {
+            match old {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+        if hide {
+            info!("hybrid GPUs: the NVIDIA driver is kept out of eDEX's own renderer");
+        }
         let font_system = FontSystem::new();
         if let Some(fam) = &font_family {
             let available = font_system
@@ -218,6 +254,23 @@ fn device_rank(kind: wgpu::DeviceType, pref: wgpu::PowerPreference) -> u8 {
         (VirtualGpu, _) => 3,
         (Cpu, _) => 4,
     }
+}
+
+/// An NVIDIA GPU next to an AMD or Intel one (PCI vendor ids under /sys/class/drm).
+fn hybrid_with_nvidia() -> bool {
+    let vendors: Vec<String> = std::fs::read_dir("/sys/class/drm")
+        .map(|d| {
+            d.flatten()
+                .filter(|e| {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    n.starts_with("card") && !n.contains('-')
+                })
+                .filter_map(|e| std::fs::read_to_string(e.path().join("device/vendor")).ok())
+                .map(|v| v.trim().to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    vendors.iter().any(|v| v == "0x10de") && vendors.iter().any(|v| v == "0x1002" || v == "0x8086")
 }
 
 /// Adapter preference from the session's GPU choice (`EDEX_GPU`, set by `edex-session` from

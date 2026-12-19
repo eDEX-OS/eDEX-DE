@@ -22,6 +22,14 @@
 * **Tailscale exit node:** the top-bar menu says when no exit nodes are advertised in the
   tailnet (and how to add one) instead of a picker with only "none".
 * The Aetheris message box has more room above the button row.
+* **Less GPU and power at rest.** The border pulse repainted every shell surface about eight
+  times a second, forever (about 40 surface redraws a second at idle). It now pauses after 30
+  seconds without input on eDEX, and the terminal cursor stops blinking then; at rest eDEX
+  redraws about once a second (clock and monitors), roughly 85% fewer frames. On hybrid laptops
+  eDEX no longer opens the NVIDIA driver for its own renderer (it draws on the integrated GPU),
+  so it doesn't hold a context on the discrete GPU or show up in nvidia-smi, unless the
+  discrete GPU is chosen in Settings → Display. `edex-de ipc state` reports frames per
+  surface type.
 * **Tailscale UP no longer fails with a wrong "not its operator" error.** After DOWN, Tailscale
   asks for its non-default flags to be repeated and suggests a command that already contains
   `--timeout`; eDEX added its own, Tailscale rejected the doubled flag and printed its usage

@@ -371,6 +371,7 @@ pub fn state_json(app: &App, platform: &Platform<AppEvent>) -> serde_json::Value
         "version": app.state.version,
         "uptime_secs": app.started.elapsed().as_secs(),
         "frames": app.frames,
+        "frames_by_role": app.frames_by_role,
         "gpu": app.gpu.adapter_info(),
         "outputs": outputs,
         "hyprland": {"connected": app.hypr_state.connected, "version": app.hypr_state.version, "workspaces": app.state.workspaces.len(), "active_window": app.state.active_window},
