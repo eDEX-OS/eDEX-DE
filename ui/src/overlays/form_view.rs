@@ -542,6 +542,31 @@ pub fn control_height(
 }
 
 /// Total form height, used for scroll clamping.
+/// Scroll offset of the section titled `title` (its heading at the top of the area).
+pub fn section_y(
+    forms: &TabbedForms,
+    title: &str,
+    line: f32,
+    value_w: f32,
+    cell_w: f32,
+) -> Option<f32> {
+    let row_h = line * 1.9;
+    let mut h = 0.0;
+    for section in &forms.form.sections {
+        if section.title == title {
+            return Some(h);
+        }
+        if !section.title.is_empty() {
+            h += line * 1.6;
+        }
+        for c in &section.controls {
+            h += control_height(c, line, row_h, value_w, cell_w);
+        }
+        h += line * 0.5;
+    }
+    None
+}
+
 pub fn form_height(forms: &TabbedForms, line: f32, value_w: f32, cell_w: f32) -> f32 {
     let row_h = line * 1.9;
     let mut h = 0.0;

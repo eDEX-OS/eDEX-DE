@@ -417,7 +417,7 @@ pub fn update_hover(app: &mut App, surface: SurfaceId, x: f64, y: f64) {
     }
 }
 
-fn hoverable(t: HitTarget) -> bool {
+pub(crate) fn hoverable(t: HitTarget) -> bool {
     !matches!(
         t,
         HitTarget::None
@@ -715,6 +715,8 @@ fn canvas_click(
                 | PanelItem::SystemUp(_)
                 | PanelItem::SystemDown(_)
                 | PanelItem::SystemRemove(_)
+                | PanelItem::SystemAdd(_)
+                | PanelItem::SystemSettings
         )
     );
     if (app.state.panel_menu.is_some() && !on_menu) || (app.state.system_edit.is_some() && !on_edit)
@@ -877,6 +879,8 @@ fn canvas_click(
                 app.drag_origin_x = ox;
                 app.state.resize.dragging = Some(h);
                 tracing::info!(handle = ?h, x = ox + x as f32, "panel resize: start");
+                // Redraw the handle surfaces now: the grabbed one hides its grip.
+                app.mark_canvas_dirty();
             }
         }
         HitTarget::Workspace(id) => {

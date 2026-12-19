@@ -20,6 +20,8 @@ pub struct GpuInfo {
     pub temp_c: Option<f32>,
     pub power_w: Option<f32>,
     pub clock_mhz: Option<u32>,
+    /// Integrated GPU: `vram_*` include the shared system memory it may use (GTT).
+    pub shared_memory: bool,
 }
 
 struct Card {
@@ -200,6 +202,20 @@ fn sample_card(c: &Card, nvidia: &HashMap<String, GpuInfo>) -> GpuInfo {
     g.busy_pct = read_u64(d.join("gpu_busy_percent")).map(|v| v as f32);
     g.vram_used_bytes = read_u64(d.join("mem_info_vram_used"));
     g.vram_total_bytes = read_u64(d.join("mem_info_vram_total"));
+    // An APU's "VRAM" is a small BIOS carve-out (often 512 MiB) that is always nearly full;
+    // the GPU really draws from shared system memory (GTT). Count both, so the meter isn't a
+    // permanently red bar. A discrete card's GTT is not its memory, so only for small VRAM.
+    if let (Some(vt), Some(gt), Some(gu)) = (
+        g.vram_total_bytes,
+        read_u64(d.join("mem_info_gtt_total")),
+        read_u64(d.join("mem_info_gtt_used")),
+    ) {
+        if vt <= 2 << 30 {
+            g.vram_total_bytes = Some(vt + gt);
+            g.vram_used_bytes = g.vram_used_bytes.map(|u| u + gu);
+            g.shared_memory = true;
+        }
+    }
     g.clock_mhz = read(d.join("pp_dpm_sclk")).and_then(|s| active_dpm_clock(&s));
     // i915 / xe
     if g.clock_mhz.is_none() {
@@ -258,6 +274,7 @@ pub(crate) fn parse_nvidia_smi(s: &str) -> HashMap<String, GpuInfo> {
                     temp_c: num(f[5]),
                     power_w: num(f[6]),
                     clock_mhz: num(f[7]).map(|c| c as u32),
+                    shared_memory: false,
                 },
             ))
         })

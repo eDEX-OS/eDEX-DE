@@ -395,6 +395,16 @@ impl PresetLayout {
         true
     }
 
+    /// Add a hidden System widget right after widget `after` (at the end when out of range).
+    pub fn insert_system_widget(&mut self, id: &str, after: usize) -> bool {
+        if !self.hidden_system_widgets().contains(&id) {
+            return false;
+        }
+        let at = (after + 1).min(self.system_widgets.len());
+        self.system_widgets.insert(at, id.to_string());
+        true
+    }
+
     /// Add a hidden System widget at the end.
     pub fn add_system_widget(&mut self, id: &str) -> bool {
         if !self.hidden_system_widgets().contains(&id) {

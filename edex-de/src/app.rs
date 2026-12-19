@@ -1365,6 +1365,31 @@ impl App {
             return;
         };
         let mut rendered = rendered;
+        // The hover tint follows this frame's layout: things move without the pointer moving
+        // (the Aetheris message box grows upward as you type), and a tint kept at the old
+        // rectangle showed as a stray lighter band across the box.
+        if let Some((s, _, since)) = self.hover {
+            if s == id {
+                self.hover = self
+                    .pointer
+                    .get(&id)
+                    .and_then(|(x, y)| rendered.hits.resolve_rect(*x as f32, *y as f32))
+                    .filter(|(r, t)| crate::input::hoverable(*t) && r.w * r.h < 400.0 * 300.0)
+                    .map(|(r, _)| (id, r, since));
+            }
+        }
+        // A fading-out tint only stays while its element is still where it was.
+        if let Some((s, r, _)) = self.hover_out {
+            if s == id
+                && rendered
+                    .hits
+                    .resolve_rect(r.x + r.w / 2.0, r.y + r.h / 2.0)
+                    .map(|(nr, _)| nr)
+                    != Some(r)
+            {
+                self.hover_out = None;
+            }
+        }
         self.draw_hover(id, &mut rendered.scene);
         self.hits.insert(id, rendered.hits);
         if !platform.request_frame(id) {

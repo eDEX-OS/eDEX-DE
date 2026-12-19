@@ -41,6 +41,15 @@ pub fn menu_label(id: &str) -> &'static str {
         "media" => "Media player",
         "quick-toggles" => "Quick toggles and sliders",
         "notes" => "Quick notes",
+        // System panel sections
+        "host" => "HOST: name, uptime, kernel, load",
+        "cpu" => "CPU: model, frequency, per-core load",
+        "memory" => "MEMORY: point grid and swap",
+        "gpu" => "GPU: load, memory, clock, power",
+        "temperatures" => "TEMPERATURES: hottest sensors",
+        "network" => "NETWORK: interface and traffic",
+        "storage" => "STORAGE: every drive",
+        "processes" => "PROCESSES: top processes",
         _ => "?",
     }
 }
@@ -90,7 +99,7 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState, side: PanelSide) {
 
     draw_tabs(ctx, bar, state, side, tabs, active, &active_id);
     if let (Some(m), Some(r)) = (menu, menu_rect) {
-        draw_menu(ctx, r, &m.items);
+        draw_menu(ctx, r, &m.items, m.system_insert.is_some());
     }
 }
 
@@ -216,7 +225,7 @@ fn draw_tabs(
     ctx.hits.push(p, HitTarget::Panel(PanelItem::Add(side)));
 }
 
-fn draw_menu(ctx: &mut Ctx, r: Rect, items: &[String]) {
+fn draw_menu(ctx: &mut Ctx, r: Rect, items: &[String], sections: bool) {
     let t = ctx.theme;
     let line = ctx.line();
     let small = ctx.small();
@@ -233,13 +242,21 @@ fn draw_menu(ctx: &mut Ctx, r: Rect, items: &[String]) {
         small,
         t.border,
         Align::Left,
-        "ADD A PANEL  //  Esc closes",
+        if sections {
+            "ADD A SECTION  //  Esc closes"
+        } else {
+            "ADD A PANEL  //  Esc closes"
+        },
     );
     let mut y = r.y + 4.0 + row_h;
     if items.is_empty() {
         ctx.label_small(
             Rect::new(r.x + 8.0, y + (row_h - line) / 2.0, r.w - 16.0, line),
-            "every panel is already shown",
+            if sections {
+                "every section is already shown"
+            } else {
+                "every panel is already shown"
+            },
             t.text_dim,
         );
         return;
@@ -386,6 +403,7 @@ mod tests {
         let (_, plain) = render(&s, PanelSide::Right);
         let row = |h: &HitMap| h.rect_of(HitTarget::Panel(PanelItem::Agent(0))).unwrap();
         s.panel_menu = Some(PanelMenu {
+            system_insert: None,
             side: PanelSide::Right,
             items: vec!["aetheris".into(), "calendar".into()],
         });

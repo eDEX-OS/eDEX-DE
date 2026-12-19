@@ -1,5 +1,28 @@
 # Changelog
 
+## 4.8.1 — 2026-12-19
+
+* **System panel keeps its layout.** Sections are kept in order until one doesn't fit, and
+  only sections at the bottom are left out; the bottom section no longer flips between
+  PROCESSES and STORAGE when the panel height changes by a pixel. PROCESSES always lists at
+  least three processes and grows into the room left (it showed one).
+* **STORAGE lists every drive.** One row per physical drive, with its main filesystem (btrfs
+  subvolumes and other mounts of the same filesystem count once), and drives with nothing
+  mounted shown dimmed with their size ("nvme1n1 KINGSTON (not mounted)  1.9 TB").
+* **Add, remove, reorder sections from the panel.** Right click a section header: ▲ ▼ move it,
+  + adds a hidden section below it, ✕ removes it, ⚙ opens Settings → Look → System panel
+  (which lists every section with REMOVE, MOVE UP / DOWN, and the hidden ones to ADD).
+* **Integrated GPU memory** counts the shared system memory it uses (MEM), not only the
+  512 MiB carve-out that is always nearly full and drew a permanently red bar.
+* **NVMe temperatures** show each drive's Composite reading as "NVMe <maker>"; the extra
+  controller sensors, which run hot by design (80 °C+), are left out.
+* GPU and storage figures are no longer cut off by their meters (widths are measured).
+* **No stuck bright bar while resizing a panel.** The grabbed resize handle stays where the
+  drag began (that keeps the drag smooth) but kept drawing its grip there; the canvas draws
+  the grip at the live edge, so the handle now hides its own while dragged.
+* **No stray band in the Aetheris message box.** The hover highlight stayed where the box was
+  before it grew upward as you typed; highlights now follow each frame's layout.
+
 ## 4.8.0 — 2026-12-19
 
 * **Drag and drop in the file panel.** Drag a file or folder out of the panel into another

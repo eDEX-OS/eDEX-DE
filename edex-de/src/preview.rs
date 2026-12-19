@@ -178,6 +178,7 @@ pub fn run(opts: &PreviewOptions) -> Result<()> {
     state.overlay = opts.overlay;
     if let Some(side) = &opts.panel_menu {
         state.panel_menu = Some(ui::state::PanelMenu {
+            system_insert: None,
             side: if side == "right" {
                 ui::hit::PanelSide::Right
             } else {

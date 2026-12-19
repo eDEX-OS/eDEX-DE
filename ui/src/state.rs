@@ -15,6 +15,9 @@ use crate::{
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DiskDisplay {
     pub mount: String,
+    /// Drive name and short model ("nvme1n1 KINGSTON"), for drives with nothing mounted.
+    pub drive: String,
+    pub mounted: bool,
     pub used_pct: f32,
     pub used_str: String,
     pub total_str: String,
@@ -23,6 +26,8 @@ pub struct DiskDisplay {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GpuDisplay {
     pub name: String,
+    /// Memory is the integrated GPU's carve-out plus shared system memory (GTT).
+    pub shared_memory: bool,
     pub busy_pct: Option<f32>,
     pub vram_used_bytes: Option<u64>,
     pub vram_total_bytes: Option<u64>,
@@ -338,6 +343,9 @@ pub enum PanelFocus {
 pub struct PanelMenu {
     pub side: crate::hit::PanelSide,
     pub items: Vec<String>,
+    /// Adding a System section below section `i` (the items are hidden section ids), not a
+    /// panel tab.
+    pub system_insert: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

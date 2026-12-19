@@ -1,3 +1,9 @@
+edex-de (4.8.1-1) unstable; urgency=medium
+
+  * System panel: stable layout, every drive in STORAGE, add/remove/reorder sections.
+
+ -- eDEX-OS <edex-de@github.com>  Sat, 19 Dec 2026 11:00:00 +0000
+
 edex-de (4.8.0-1) unstable; urgency=medium
 
   * Hotkeys tab: every shortcut editable, custom shortcuts and macros, theme pair.

@@ -197,12 +197,17 @@ pub fn render_handle(
     let mut scene = Scene::new(width, height, [0.0, 0.0, 0.0, 0.0]);
     let mut hits = HitMap::default();
     let t = &state.theme;
-    let active = state.resize.dragging == Some(handle) || state.resize.hover == Some(handle);
-    let grip_h = 56.0f32.min(height);
-    scene.fill(
-        Rect::new(width / 2.0 - 1.5, (height - grip_h) / 2.0, 3.0, grip_h),
-        with_alpha(t.border, if active { 1.0 } else { 0.45 }),
-    );
+    // While this handle is dragged its surface stays where the drag began (moving it under
+    // the pointer made the drag jitter); the canvas draws the grip at the live edge, so the
+    // surface draws nothing, or a stuck bright grip is left behind until the button is released.
+    if state.resize.dragging != Some(handle) {
+        let active = state.resize.hover == Some(handle);
+        let grip_h = 56.0f32.min(height);
+        scene.fill(
+            Rect::new(width / 2.0 - 1.5, (height - grip_h) / 2.0, 3.0, grip_h),
+            with_alpha(t.border, if active { 1.0 } else { 0.45 }),
+        );
+    }
     hits.push(
         Rect::new(0.0, 0.0, width, height),
         HitTarget::ResizeHandle(handle),
