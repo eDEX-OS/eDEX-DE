@@ -986,6 +986,36 @@ pub fn pointer_axis(
         (dy / 20.0).round() as i32
     }
     .clamp(-10, 10);
+    // The chat scrolls by pixels (a wheel click moves a small fixed distance; touchpads glide),
+    // so it gets the raw delta before it is rounded to lines.
+    let px = dy as f32 * (crate::aetheris_ui::WHEEL_PX / 15.0);
+    let role = platform.surface_role(surface);
+    if role == Some(SurfaceRole::Overlay) && crate::aetheris_ui::sidebar_on_chat(app) {
+        crate::aetheris_ui::scroll_chat(&mut app.state.ae, px);
+        app.mark_overlay_dirty();
+        return;
+    }
+    if matches!(role, Some(SurfaceRole::Canvas) | Some(SurfaceRole::Strip)) {
+        let side = app
+            .outputs
+            .iter()
+            .find(|o| o.canvas == surface)
+            .and_then(|o| o.layout.as_ref())
+            .and_then(|l| {
+                if l.filesystem.contains(x as f32, y as f32) {
+                    Some(true)
+                } else if l.sysinfo.contains(x as f32, y as f32) {
+                    Some(false)
+                } else {
+                    None
+                }
+            });
+        if let Some(left) = side {
+            if crate::panels::scroll(app, left, lines, px) {
+                return;
+            }
+        }
+    }
     if lines == 0 {
         return;
     }
@@ -997,26 +1027,6 @@ pub fn pointer_axis(
         }
         // The classic canvas and the desktop bar strip (volume, brightness, workspaces, tray).
         Some(SurfaceRole::Canvas) | Some(SurfaceRole::Strip) => {
-            // Chat, agents and notification tabs of the classic side panels scroll.
-            let side = app
-                .outputs
-                .iter()
-                .find(|o| o.canvas == surface)
-                .and_then(|o| o.layout.as_ref())
-                .and_then(|l| {
-                    if l.filesystem.contains(x as f32, y as f32) {
-                        Some(true)
-                    } else if l.sysinfo.contains(x as f32, y as f32) {
-                        Some(false)
-                    } else {
-                        None
-                    }
-                });
-            if let Some(left) = side {
-                if crate::panels::scroll(app, left, lines) {
-                    return;
-                }
-            }
             match target {
                 HitTarget::TerminalArea => {
                     if let Some((col, row)) = terminal_cell(app, surface, x, y) {

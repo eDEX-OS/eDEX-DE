@@ -2,6 +2,16 @@
 
 ## 4.7.4 — 2026-12-19
 
+* **No double notifications while you're in the chat.** The chat counted as "on screen"
+  only when it was a classic side-panel tab, never when opened with SUPER+A (the sidebar, as
+  on the laptop). So eDEX never told the server it was in use (phone pushes kept coming) and
+  still showed its own toasts. Any visible chat now counts: no toast, sound or badge for the
+  shown conversation, and a presence heartbeat every minute holds the phone's pushes while you
+  are at the machine (any key, click, wheel or pointer movement in eDEX within 5 minutes).
+* **Aetheris chat:** background system inputs (worker events, audits) and the turns answering
+  them are hidden (Settings → Aetheris can show them); the mouse wheel scrolls smoothly by a
+  small fixed distance instead of a whole message; the message box has a flat border without
+  the glow.
 * **Tor modes work out of the box from the AUR package.** The Privacy panel's Tor modes called
   `edex-tor-mode`, a helper that only shipped with eDEX-OS, so on a plain Arch install eDEX said
   the helper was missing; and with the distribution's tor, the control cookie

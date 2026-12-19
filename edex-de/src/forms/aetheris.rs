@@ -20,6 +20,7 @@ mod id {
     pub const ALLOWED: u32 = 3014;
     pub const CLEAR_ALLOWED: u32 = 3015;
     pub const UI: u32 = 3016;
+    pub const SYSTEM: u32 = 3017;
 }
 
 pub fn form(app: &App) -> Form {
@@ -69,6 +70,7 @@ pub fn form(app: &App) -> Form {
             "Chat",
             vec![
                 toggle(id::THINKING, "Show thinking while a turn runs", c.show_thinking),
+                toggle(id::SYSTEM, "Show background system messages (worker events, audits) and their turns", c.show_system),
                 toggle(id::DICTATION, "Push-to-talk dictation (MIC button; audio goes to your instance)", c.dictation),
             ],
         )
@@ -122,6 +124,11 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         (id::THINKING, Change::Toggle(v)) => {
             app.config.aetheris.show_thinking = v;
             app.state.ae.show_thinking = v;
+            app.commit_config(platform, false);
+        }
+        (id::SYSTEM, Change::Toggle(v)) => {
+            app.config.aetheris.show_system = v;
+            app.state.ae.show_system = v;
             app.commit_config(platform, false);
         }
         (id::DICTATION, Change::Toggle(v)) => {

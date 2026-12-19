@@ -53,6 +53,8 @@ pub struct AeState {
     seen: HashSet<u64>,
     /// Tool calls of the open turn per thread (for the expanded summary).
     turn_details: HashMap<String, Vec<String>>,
+    /// Threads whose next (or open) turn answers a background `system` input.
+    background_turn: std::collections::HashSet<String>,
     /// Open questions (qid → thread) across all threads.
     pub open_questions: HashMap<String, String>,
     /// Context attachments chosen for the next message (attachment ids).
@@ -78,18 +80,21 @@ const PRESENCE_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
 /// Heartbeat interval while in use (the server holds pushes for 3 minutes after one).
 const PRESENCE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Whether the Aetheris chat is on screen (a classic panel tab or the desktop sidebar).
-fn chat_visible(app: &App) -> bool {
-    let look = &app.state.look;
-    if look.is_desktop() {
-        app.state.overlay == Some(OverlayKind::LeftSidebar)
-            && look
-                .left_sidebar
-                .get(app.state.left_tab)
-                .is_some_and(|w| w == "aetheris")
-    } else {
-        look.active_panel(true) == "aetheris" || look.active_panel(false) == "aetheris"
-    }
+/// Whether the Aetheris chat is on screen: the SUPER+A sidebar on its Aetheris tab (in any
+/// look, classic included), or a classic side panel showing the Aetheris tab.
+pub fn chat_visible(app: &App) -> bool {
+    let st = &app.state;
+    let sidebar = st.overlay == Some(OverlayKind::LeftSidebar)
+        && st
+            .look
+            .left_sidebar
+            .get(st.left_tab)
+            .is_some_and(|w| w == "aetheris");
+    sidebar
+        || (crate::panels::chat_shown(app)
+            && !st.wide_tab_strip
+            && !st.fullscreen_app
+            && app.exclusive.is_none())
 }
 
 /// The owner used the chat (typed, clicked, sent): start or keep the presence heartbeat.
@@ -118,11 +123,14 @@ pub fn presence_tick(app: &mut App) {
         return;
     }
     let now = std::time::Instant::now();
-    let in_use = chat_visible(app)
-        && app
-            .ae
-            .last_use
-            .is_some_and(|t| now.duration_since(t) < PRESENCE_IDLE);
+    // In use: the chat is on screen and the owner is at this machine (typed, clicked or moved
+    // the pointer on eDEX recently). Reading without touching anything still counts for
+    // PRESENCE_IDLE after the last activity, so a forgotten open panel can't hold the phone's
+    // pushes forever.
+    let recent = app
+        .last_activity
+        .max(app.ae.last_use.unwrap_or(app.last_activity));
+    let in_use = chat_visible(app) && now.duration_since(recent) < PRESENCE_IDLE;
     let due = app
         .ae
         .presence_sent
@@ -141,7 +149,7 @@ pub fn presence_tick(app: &mut App) {
 fn send_presence(app: &App, active: bool) {
     job(app, move |c| {
         match c.presence(active) {
-            Ok(held) => tracing::debug!(active, ?held, "aetheris presence"),
+            Ok(held) => tracing::info!(active, ?held, "aetheris presence"),
             // Older servers have no presence endpoint: nothing to do.
             Err(aetheris_client::Error::NotFound) => {}
             Err(e) => tracing::warn!("aetheris presence: {e}"),
@@ -183,6 +191,7 @@ fn audit(line: &str) {
 /// Start: load the token from the Secret Service (if an instance is configured).
 pub fn start(app: &mut App) {
     app.state.ae.show_thinking = app.config.aetheris.show_thinking;
+    app.state.ae.show_system = app.config.aetheris.show_system;
     app.ae.allow = std::fs::read_to_string(allow_path())
         .map(|s| {
             s.lines()
@@ -198,6 +207,12 @@ pub fn start(app: &mut App) {
     }
     app.state.ae.instance = url.clone();
     let tx = events_sender(app);
+    // Debug builds only: a test token from the environment (a fake instance, no keyring).
+    #[cfg(debug_assertions)]
+    if let Ok(tok) = std::env::var("EDEX_TEST_AETHERIS_TOKEN") {
+        send(&tx, AeEvent::TokenLoaded(Some(tok)));
+        return;
+    }
     std::thread::spawn(move || {
         let tok = aetheris_client::secret::load(&url).unwrap_or_else(|e| {
             warn!("aetheris: cannot read the token from the Secret Service: {e:#}");
@@ -517,6 +532,9 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
                 .and_then(|a| a.as_array())
                 .map(|a| a.iter().map(|x| str_of(x, "name")).collect())
                 .unwrap_or_default();
+            if role == "system" {
+                app.ae.background_turn.insert(e.thread.clone());
+            }
             if current {
                 app.state.ae.items.push(AeItem::Message {
                     role: role.clone(),
@@ -538,6 +556,7 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
         "turn_start" => {
             if current {
                 app.state.ae.turn_open = true;
+                app.state.ae.turn_background = app.ae.background_turn.contains(&e.thread);
                 app.state.ae.stream_text.clear();
                 app.state.ae.stream_thinking.clear();
                 app.state.ae.stream_steps.clear();
@@ -580,8 +599,10 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
         }
         "turn_end" => {
             let details = app.ae.turn_details.remove(&e.thread).unwrap_or_default();
+            let background = app.ae.background_turn.remove(&e.thread);
             if current {
                 app.state.ae.turn_open = false;
+                app.state.ae.turn_background = false;
                 app.state.ae.stream_text.clear();
                 app.state.ae.stream_thinking.clear();
                 app.state.ae.stream_steps.clear();
@@ -589,6 +610,7 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
                     summary: aetheris_client::turn_summary(d),
                     details,
                     expanded: false,
+                    background,
                 });
             }
         }
@@ -744,24 +766,11 @@ pub fn test_notify(app: &mut App, platform: &mut Platform<AppEvent>) {
     );
 }
 
-/// The chat is on screen and being looked at: the desktop sidebar on its Aetheris tab, or a
-/// classic side panel showing it while eDEX has the keyboard (not under a fullscreen app or with
-/// the panels given to windows). Replies then arrive in the chat only: no toast, sound or badge.
+/// The chat is on screen (see [`chat_visible`]). Replies then arrive in the chat only: no toast,
+/// sound or badge.
 pub fn chat_in_view(app: &App) -> bool {
-    let st = &app.state;
-    if st.look.is_desktop() {
-        return st.overlay == Some(OverlayKind::LeftSidebar)
-            && st
-                .look
-                .left_sidebar
-                .get(st.left_tab)
-                .is_some_and(|w| w == "aetheris");
-    }
-    crate::panels::chat_shown(app)
-        && !st.wide_tab_strip
-        && !st.fullscreen_app
-        && app.exclusive.is_none()
-        && (st.shell_focused || st.focus == ui::state::PanelFocus::Aetheris)
+    // Any visible chat counts: the owner reads it there, a toast on top is noise.
+    chat_visible(app)
 }
 
 /// Show the chat on `thread`: exactly what SUPER+A does (`edex-de ipc show sidebar-left`), on
@@ -769,7 +778,7 @@ pub fn chat_in_view(app: &App) -> bool {
 pub fn open_thread(app: &mut App, platform: &mut Platform<AppEvent>, thread: &str) {
     if app.state.ae.thread != thread {
         app.state.ae.thread = thread.to_string();
-        app.state.ae.scroll = 0;
+        app.state.ae.scroll = 0.0;
         load_history(app);
     }
     if let Some(i) = app
@@ -803,7 +812,7 @@ pub fn send_input(app: &mut App) {
     send_text(app, &app.state.ae.thread.clone(), &text);
     app.state.ae.input.clear();
     app.state.ae.pending.clear();
-    app.state.ae.scroll = 0;
+    app.state.ae.scroll = 0.0;
 }
 
 pub fn send_text(app: &mut App, thread: &str, text: &str) {
@@ -863,7 +872,7 @@ pub fn select_thread(app: &mut App, i: usize) {
         let id = t.id.clone();
         if id != app.state.ae.thread {
             app.state.ae.thread = id;
-            app.state.ae.scroll = 0;
+            app.state.ae.scroll = 0.0;
             load_history(app);
         }
     }
