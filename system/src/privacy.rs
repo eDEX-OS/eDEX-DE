@@ -361,8 +361,9 @@ pub fn tailscale_query(r: &dyn CommandRunner) -> TailscaleState {
 fn tailscale_hint(e: anyhow::Error) -> anyhow::Error {
     let text = format!("{e:#}");
     let lower = text.to_ascii_lowercase();
-    if lower.contains("access denied") || lower.contains("operator") || lower.contains("permission")
-    {
+    // Only Tailscale's own refusal: the command line and the usage text it prints on a flag
+    // error both mention "--operator", which once turned a flag error into this hint.
+    if lower.contains("access denied") || lower.contains("must be root") {
         anyhow!("Tailscale refused this user (not its operator). Run once in a terminal: sudo tailscale set --operator=$USER")
     } else if lower.contains("requires mentioning all") {
         anyhow!("Tailscale wants all of its existing flags repeated for `up`; run `sudo tailscale up` in a terminal and follow its message")
@@ -376,8 +377,29 @@ fn tailscale_hint(e: anyhow::Error) -> anyhow::Error {
     }
 }
 
+/// How long `tailscale up` waits for Running. On a slow link (a phone hotspot) the relay (DERP)
+/// connection can take most of a minute; tailscaled keeps connecting after the CLI stops
+/// waiting, so a timeout counts as "connecting" (the panel shows the state as it changes) and
+/// the system worker is not held up.
+const UP_TIMEOUT: &str = "8s";
+
+/// `tailscale up` gave up waiting although the node is still connecting: not an error.
+fn still_connecting(e: &anyhow::Error) -> bool {
+    format!("{e:#}")
+        .to_ascii_lowercase()
+        .contains("timeout waiting for tailscale")
+}
+
 pub fn tailscale_up(r: &dyn CommandRunner) -> Result<()> {
-    match r.run_ok("tailscale", &["up", "--timeout", "10s"]) {
+    let res = tailscale_up_inner(r);
+    match res {
+        Err(e) if still_connecting(&e) => Ok(()),
+        other => other,
+    }
+}
+
+fn tailscale_up_inner(r: &dyn CommandRunner) -> Result<()> {
+    match r.run_ok("tailscale", &["up", "--timeout", UP_TIMEOUT]) {
         Ok(_) => Ok(()),
         Err(e) => {
             // After `tailscale down`, a plain `up` is refused when the node has non-default
@@ -387,10 +409,14 @@ pub fn tailscale_up(r: &dyn CommandRunner) -> Result<()> {
             match keep_settings_command(&text) {
                 Some(args) => {
                     let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
-                    argv.extend(["--timeout", "10s"]);
-                    r.run_ok("tailscale", &argv)
-                        .map(|_| ())
-                        .map_err(tailscale_hint)
+                    argv.extend(["--timeout", UP_TIMEOUT]);
+                    r.run_ok("tailscale", &argv).map(|_| ()).map_err(|e| {
+                        if still_connecting(&e) {
+                            e
+                        } else {
+                            tailscale_hint(e)
+                        }
+                    })
                 }
                 None => Err(tailscale_hint(e)),
             }
@@ -408,7 +434,20 @@ pub fn keep_settings_command(text: &str) -> Option<Vec<String>> {
         .lines()
         .map(str::trim)
         .rfind(|l| l.starts_with("tailscale up") && l.contains("--") && !l.contains("Error"))?;
-    let args: Vec<String> = line.split_whitespace().skip(1).map(String::from).collect();
+    // Tailscale repeats the flags of the failed command, `--timeout` included; the caller adds
+    // its own, and a flag given twice is rejected ("flag provided multiple times").
+    let mut args: Vec<String> = Vec::new();
+    let mut words = line.split_whitespace().skip(1);
+    while let Some(w) = words.next() {
+        if w == "--timeout" || w == "-timeout" {
+            words.next();
+            continue;
+        }
+        if w.starts_with("--timeout=") || w.starts_with("-timeout=") {
+            continue;
+        }
+        args.push(w.to_string());
+    }
     (args.first().map(String::as_str) == Some("up")).then_some(args)
 }
 
@@ -505,6 +544,30 @@ mod tailscale_tests {
             ["up", "--accept-routes", "--operator=aric", "--ssh"]
         );
         assert!(keep_settings_command("some other error").is_none());
+        // Tailscale echoes our --timeout in its suggestion; it must not be passed twice.
+        let err = "Error: changing settings via 'tailscale up' requires mentioning all\nnon-default flags.\n\n\ttailscale up --timeout=60s --accept-dns=false\n";
+        assert_eq!(
+            keep_settings_command(err).unwrap(),
+            ["up", "--accept-dns=false"]
+        );
+    }
+
+    #[test]
+    fn flag_errors_are_not_reported_as_operator_problems() {
+        let usage = anyhow!("tailscale up --accept-dns=false --timeout 60s: invalid value \"60s\" for flag -timeout: flag provided multiple times\n  --operator string\n    Unix username to allow to operate on tailscaled without sudo");
+        assert!(!format!("{}", tailscale_hint(usage)).contains("not its operator"));
+        let denied = anyhow!("tailscale down: Access denied: prefs write access denied");
+        assert!(format!("{}", tailscale_hint(denied)).contains("not its operator"));
+    }
+
+    #[test]
+    fn slow_relay_warm_up_is_not_an_error() {
+        use crate::runner::FakeRunner;
+        let r = FakeRunner::default().with_status("tailscale", 1, "");
+        // FakeRunner puts nothing in stderr; emulate the CLI's timeout message instead.
+        let e = anyhow!("tailscale up --timeout 60s: timeout waiting for Tailscale service to enter a Running state; check health with \"tailscale status\"");
+        assert!(still_connecting(&e));
+        assert!(tailscale_up(&r).is_err());
     }
 }
 

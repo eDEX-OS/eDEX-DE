@@ -461,10 +461,13 @@ fn tailscale_quick(app: &App) -> Form {
         }
         st => {
             let running = st == "Running";
-            v.push(toggle(id::TS_ON, "Tailscale", running));
+            // Starting: switched on, still reaching a relay (slow on a phone hotspot).
+            v.push(toggle(id::TS_ON, "Tailscale", running || st == "Starting"));
             if running {
                 let (exits, sel) = ts_exits(app);
                 v.push(choice_owned(id::TS_EXIT, "Exit node", exits, sel));
+            } else if st == "Starting" {
+                v.push(info(id::TS_STATE, "Status", "connecting…"));
             } else {
                 v.push(info(id::TS_STATE, "Status", st.to_lowercase()));
             }

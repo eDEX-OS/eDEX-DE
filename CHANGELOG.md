@@ -12,6 +12,13 @@
   paths. This is the standard Wayland drag and drop with `text/uri-list` (`file://` URIs), so it
   works with Chromium/Brave, Firefox, GTK and Qt apps.
 * Notices that ask something (replace files, update, restart) stay until answered.
+* **Tailscale UP no longer fails with a wrong "not its operator" error.** After DOWN, Tailscale
+  asks for its non-default flags to be repeated and suggests a command that already contains
+  `--timeout`; eDEX added its own, Tailscale rejected the doubled flag and printed its usage
+  text, and eDEX mistook the `--operator` line in it for a permission problem. The suggested
+  flags are now used without the duplicate, the permission hint only appears for a real
+  refusal, and a slow relay warm-up (a phone hotspot can take most of a minute) shows as
+  "connecting…" instead of an error.
 * **Hotkeys tab (Settings → Hotkeys).** Every shortcut in one list: the Hyprland key bindings
   (SUPER+…) and eDEX's own terminal shortcuts (CTRL+SHIFT+C/V/T/W, CTRL+Tab, …). Click one to
   change its keys or action, or REMOVE it (eDEX ones go back to their default). NEW adds your
