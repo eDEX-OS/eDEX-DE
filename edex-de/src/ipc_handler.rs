@@ -238,6 +238,10 @@ pub(crate) fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Requ
                 crate::aetheris::open_thread(app, platform, "main");
                 Response::ok()
             }
+            "update-installed" => {
+                crate::updater::installed(app, platform);
+                Response::ok()
+            }
             "aetheris-dictate" => {
                 crate::aetheris::toggle_dictation(app, platform);
                 Response::ok()
@@ -300,6 +304,17 @@ pub(crate) fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Requ
                     None => Response::err("no notification with an Open button"),
                 }
             }
+            "theme-pair" => {
+                crate::desktop::toggle_theme_pair(app, platform);
+                Response::ok()
+            }
+            m if m.starts_with("macro:") => match m[6..].parse::<usize>() {
+                Ok(i) => {
+                    crate::hotkeys::run_macro(app, i);
+                    Response::ok()
+                }
+                Err(_) => Response::err("macro: expected an index"),
+            },
             "exclusive" => {
                 app.toggle_exclusive(platform);
                 Response::ok()
@@ -356,6 +371,7 @@ pub fn state_json(app: &App, platform: &Platform<AppEvent>) -> serde_json::Value
         "version": app.state.version,
         "uptime_secs": app.started.elapsed().as_secs(),
         "frames": app.frames,
+        "frames_by_role": app.frames_by_role,
         "gpu": app.gpu.adapter_info(),
         "outputs": outputs,
         "hyprland": {"connected": app.hypr_state.connected, "version": app.hypr_state.version, "workspaces": app.state.workspaces.len(), "active_window": app.state.active_window},

@@ -1,5 +1,59 @@
 # Changelog
 
+## 4.8.0 — 2026-12-19
+
+* **Drag and drop in the file panel.** Drag a file or folder out of the panel into another
+  app: a browser upload page, a chat, a file manager (it offers copy or move), a terminal (it
+  types the path). Ctrl+click picks several files and Shift+click a range; dragging one of them
+  takes them all, and the drag shows the file's icon with a count. Files dragged in from other
+  apps land in the folder row under the pointer (it lights up) or in the folder shown; Shift
+  while dropping moves instead of copying, and when a name already exists eDEX asks first
+  (Replace, Skip existing or Cancel). Files dropped on the eDEX terminal type their quoted
+  paths. This is the standard Wayland drag and drop with `text/uri-list` (`file://` URIs), so it
+  works with Chromium/Brave, Firefox, GTK and Qt apps.
+* Notices that ask something (replace files, update, restart) stay until answered.
+* **Open on Aetheris notices from a project thread works.** Thread ids contain a colon
+  (`project:edex-de`), and the Open button's action was split on every colon, so for project
+  threads it matched nothing and did nothing (main-thread notices worked, which is what the
+  earlier test covered). It now opens the SUPER+A panel on that thread.
+* **Fewer Aetheris toasts.** Only Aetheris's own messages in the main conversation, questions
+  and worker milestone notes notify; a worker's running commentary in a project thread no
+  longer toasts every few minutes. None of them toast while a chat is on screen.
+* **Tailscale exit node:** the top-bar menu says when no exit nodes are advertised in the
+  tailnet (and how to add one) instead of a picker with only "none".
+* The Aetheris message box has more room above the button row.
+* **Less GPU and power at rest.** The border pulse repainted every shell surface about eight
+  times a second, forever (about 40 surface redraws a second at idle). It now pauses after 30
+  seconds without input on eDEX, and the terminal cursor stops blinking then; at rest eDEX
+  redraws about once a second (clock and monitors), roughly 85% fewer frames. On hybrid laptops
+  eDEX no longer opens the NVIDIA driver for its own renderer (it draws on the integrated GPU),
+  so it doesn't hold a context on the discrete GPU or show up in nvidia-smi, unless the
+  discrete GPU is chosen in Settings → Display. `edex-de ipc state` reports frames per
+  surface type.
+* **Tailscale UP no longer fails with a wrong "not its operator" error.** After DOWN, Tailscale
+  asks for its non-default flags to be repeated and suggests a command that already contains
+  `--timeout`; eDEX added its own, Tailscale rejected the doubled flag and printed its usage
+  text, and eDEX mistook the `--operator` line in it for a permission problem. The suggested
+  flags are now used without the duplicate, the permission hint only appears for a real
+  refusal, and a slow relay warm-up (reaching a DERP relay can take most of a minute on some networks)
+  shows as "connecting…" instead of an error.
+* **Hotkeys tab (Settings → Hotkeys).** Every shortcut in one list: the Hyprland key bindings
+  (SUPER+…) and eDEX's own terminal shortcuts (CTRL+SHIFT+C/V/T/W, CTRL+Tab, …). Click one to
+  change its keys or action, or REMOVE it (eDEX ones go back to their default). NEW adds your
+  own: pick a kind (open a panel, looks & modes, window, command / macro, eDEX terminal), then
+  the action. Macros run several steps in order (`run:` a program, `edex:` an eDEX command,
+  `wait:` milliseconds). Your shortcuts are written into the Hyprland config and apply at once.
+* **SUPER+S opens Settings** (as SUPER+comma did), alongside SUPER+P (Privacy), SUPER+N
+  (Notifications), SUPER+A (Aetheris), SUPER+grave (drop-down terminal). The scratchpad moved
+  to SUPER+Z.
+* **SUPER+Left Alt switches between two looks.** The pair is set in the Hotkeys tab (default:
+  classic eDEX and hybrid; your customised version of a look is used when you have one).
+* **Updates (Settings → About).** Shows the running and the latest AUR version, checks every
+  6 hours when enabled (and says when there is a new one), CHECK NOW, and UPDATE, which runs
+  paru (or yay) in an eDEX terminal tab where it can ask for your password. When it is done,
+  eDEX offers a restart (RESTART EDEX, or the button on the notice); it never restarts by
+  itself, since that closes its terminal tabs.
+
 ## 4.7.5 — 2026-12-19
 
 * **Really no laptop toasts while you're in the chat.** Messages Aetheris *delivers* to you

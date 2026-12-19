@@ -10,6 +10,10 @@ end
 hl.bind(mod .. " + Super_L", ipc("toggle launcher"), { release = true, description = "Launcher (tap Super)" })
 hl.bind(mod .. " + space", ipc("toggle launcher"), { description = "Launcher" })
 hl.bind(mod .. " + comma", ipc("toggle settings"), { description = "Settings" })
+hl.bind(mod .. " + S", ipc("toggle settings"), { description = "Settings" })
+-- SUPER + Left Alt (tapped, fires on release so SUPER+ALT+key combinations are unaffected):
+-- switch between the two themes chosen in Settings → Hotkeys.
+hl.bind(mod .. " + Alt_L", ipc("action theme-pair"), { release = true, description = "Switch between the two themes" })
 hl.bind(mod .. " + P", ipc("toggle privacy"), { description = "Privacy panel" })
 hl.bind(mod .. " + N", ipc("toggle notifications"), { description = "Notifications" })
 -- Desktop mode (Hybrid/Modern/Minimal presets): sidebars, drop-down terminal, cheatsheet.
@@ -76,7 +80,7 @@ for i = 1, 10 do
     hl.bind(mod .. " + SHIFT + " .. key, hl.dsp.window.move({ workspace = i }), { description = "Send window to workspace " .. i })
     hl.bind(mod .. " + CTRL + " .. key, hl.dsp.window.move({ workspace = i, follow = true }), { description = "Move window to workspace " .. i })
 end
-hl.bind(mod .. " + S", hl.dsp.workspace.toggle_special("scratch"), { description = "Scratchpad" })
+hl.bind(mod .. " + Z", hl.dsp.workspace.toggle_special("scratch"), { description = "Scratchpad" })
 -- (SUPER+SHIFT+S is the region screenshot.)
 hl.bind(mod .. " + ALT + S", hl.dsp.window.move({ workspace = "special:scratch" }), { description = "Move window to the scratchpad" })
 hl.bind(mod .. " + mouse_down", hl.dsp.focus({ workspace = "e+1" }), { description = "Next workspace" })

@@ -26,6 +26,11 @@ pub struct FilesystemPanel {
     pub show_dotfiles: bool,
     pub max_visible: usize,
     pub error: Option<String>,
+    /// Entries picked with Ctrl/Shift+click (a drag takes all of them).
+    pub marked: std::collections::BTreeSet<PathBuf>,
+    /// While files are dragged over the panel: `Some(Some(i))` onto folder row `i` (visible
+    /// index), `Some(None)` into the current folder.
+    pub drop_target: Option<Option<usize>>,
 }
 
 impl Default for FilesystemPanel {
@@ -51,12 +56,17 @@ impl FilesystemPanel {
             show_dotfiles: false,
             max_visible: 30,
             error: None,
+            marked: Default::default(),
+            drop_target: None,
         };
         panel.refresh();
         panel
     }
 
     pub fn refresh(&mut self) {
+        let cwd = self.cwd.clone();
+        self.marked
+            .retain(|p| p.parent() == Some(cwd.as_path()) && p.exists());
         let read = match fs::read_dir(&self.cwd) {
             Ok(r) => r,
             Err(e) => {

@@ -247,7 +247,45 @@ struct SeatEntry {
 }
 
 enum Internal {
-    Paste { text: String, primary: bool },
+    Paste {
+        text: String,
+        primary: bool,
+    },
+    /// The `text/uri-list` of a drop on one of our surfaces arrived.
+    Drop {
+        text: String,
+    },
+}
+
+/// MIME type of file drags (RFC 2483 URI list, `file://` URIs, CRLF separated).
+pub const URI_LIST_MIME: &str = "text/uri-list";
+
+/// What a drag carries and how it looks.
+pub struct DragRequest {
+    /// Local paths to offer (as `file://` URIs and as plain text).
+    pub paths: Vec<std::path::PathBuf>,
+    /// Drag icon: straight RGBA8, `w`×`h` pixels, drawn at buffer `scale`.
+    pub icon: Option<(Vec<u8>, u32, u32, i32)>,
+}
+
+/// A drag we started.
+struct OutgoingDrag {
+    source: smithay_client_toolkit::data_device_manager::data_source::DragSource,
+    uri_list: String,
+    plain: String,
+    icon: Option<(
+        wl_surface::WlSurface,
+        smithay_client_toolkit::shm::slot::Buffer,
+    )>,
+    action: DndAction,
+}
+
+/// A drop on our surface whose data is still being read.
+struct IncomingDrop {
+    offer: DragOffer,
+    surface: SurfaceId,
+    x: f64,
+    y: f64,
 }
 
 /// The Wayland platform state. `E` is the application's own event type, delivered through
@@ -278,6 +316,10 @@ pub struct Platform<E: 'static> {
     modifiers: Modifiers,
     copy_source: Option<CopyPasteSource>,
     copy_text: String,
+    drag_out: Option<OutgoingDrag>,
+    drop_in: Option<IncomingDrop>,
+    /// Surface and position of a drag currently over one of our surfaces.
+    drag_over: Option<(SurfaceId, f64, f64)>,
     internal_tx: channel::Sender<Internal>,
     events: VecDeque<PlatformEvent<E>>,
     exit: bool,
@@ -310,12 +352,12 @@ impl<E: 'static> Platform<E> {
 
         let (internal_tx, internal_rx) = channel::channel::<Internal>();
         loop_handle
-            .insert_source(internal_rx, |event, _, state: &mut Self| {
-                if let channel::Event::Msg(Internal::Paste { text, primary }) = event {
-                    state
-                        .events
-                        .push_back(PlatformEvent::Paste { text, primary });
-                }
+            .insert_source(internal_rx, |event, _, state: &mut Self| match event {
+                channel::Event::Msg(Internal::Paste { text, primary }) => state
+                    .events
+                    .push_back(PlatformEvent::Paste { text, primary }),
+                channel::Event::Msg(Internal::Drop { text }) => state.finish_drop(text),
+                _ => {}
             })
             .map_err(|e| anyhow!("failed to insert internal channel: {e}"))?;
 
@@ -354,6 +396,9 @@ impl<E: 'static> Platform<E> {
             modifiers: Modifiers::default(),
             copy_source: None,
             copy_text: String::new(),
+            drag_out: None,
+            drop_in: None,
+            drag_over: None,
             internal_tx,
             events: VecDeque::new(),
             exit: false,
@@ -847,6 +892,126 @@ impl<E: 'static> Platform<E> {
 
     pub fn keyboard_focus(&self) -> Option<SurfaceId> {
         self.keyboard_focus
+    }
+
+    /// Start dragging files out of `origin` (call while the pointer button is held; uses the
+    /// press serial). Offers `text/uri-list` (`file://` URIs) and plain text paths, with copy and
+    /// move actions; the compositor picks one from the modifier keys. True when started.
+    pub fn start_drag(&mut self, origin: SurfaceId, req: DragRequest) -> bool {
+        let Some(manager) = &self.data_device_manager else {
+            return false;
+        };
+        let Some(origin) = self.surfaces.get(&origin).map(|e| e.wl_surface.clone()) else {
+            return false;
+        };
+        if req.paths.is_empty() {
+            return false;
+        }
+        let uri_list: String = req
+            .paths
+            .iter()
+            .map(|p| format!("{}\r\n", file_uri(p)))
+            .collect();
+        let plain = req
+            .paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let source = manager.create_drag_and_drop_source(
+            &self.qh,
+            [URI_LIST_MIME, TEXT_MIME, TEXT_MIME_PLAIN],
+            DndAction::Copy | DndAction::Move,
+        );
+        let icon = req.icon.and_then(|(rgba, w, h, scale)| {
+            let (buffer, canvas) = self
+                .pool
+                .create_buffer(w as i32, h as i32, (w * 4) as i32, wl_shm::Format::Argb8888)
+                .ok()?;
+            // Straight RGBA → premultiplied BGRA (wl_shm ARGB8888 is little-endian BGRA).
+            for (dst, src) in canvas
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(rgba.as_chunks::<4>().0)
+            {
+                let a = src[3] as u32;
+                dst[0] = ((src[2] as u32 * a) / 255) as u8;
+                dst[1] = ((src[1] as u32 * a) / 255) as u8;
+                dst[2] = ((src[0] as u32 * a) / 255) as u8;
+                dst[3] = src[3];
+            }
+            let surface = self.compositor.create_surface(&self.qh);
+            surface.set_buffer_scale(scale.max(1));
+            buffer.attach_to(&surface).ok()?;
+            surface.damage_buffer(0, 0, w as i32, h as i32);
+            surface.commit();
+            Some((surface, buffer))
+        });
+        let mut started = false;
+        for seat in &self.seats {
+            if let Some(device) = &seat.data_device {
+                source.start_drag(
+                    device,
+                    &origin,
+                    icon.as_ref().map(|(s, _)| s),
+                    seat.last_serial,
+                );
+                started = true;
+                break;
+            }
+        }
+        if started {
+            self.drag_out = Some(OutgoingDrag {
+                source,
+                uri_list,
+                plain,
+                icon,
+                action: DndAction::empty(),
+            });
+            let _ = self.conn.flush();
+        }
+        started
+    }
+
+    /// Whether a drag started here is in progress.
+    pub fn dragging(&self) -> bool {
+        self.drag_out.is_some()
+    }
+
+    fn end_drag(&mut self, dropped: bool) {
+        if let Some(d) = self.drag_out.take() {
+            let moved = dropped && d.action.contains(DndAction::Move);
+            if let Some((surface, _)) = d.icon {
+                surface.destroy();
+            }
+            self.events
+                .push_back(PlatformEvent::DragEnded { dropped, moved });
+        }
+    }
+
+    /// The drop's URI list arrived: deliver it and tell the source we are done.
+    fn finish_drop(&mut self, text: String) {
+        let Some(d) = self.drop_in.take() else {
+            return;
+        };
+        let paths: Vec<std::path::PathBuf> = parse_uri_list(&text);
+        let action = self.drop_action_of(&d.offer);
+        d.offer.finish();
+        d.offer.destroy();
+        if !paths.is_empty() {
+            self.events.push_back(PlatformEvent::Drop {
+                surface: d.surface,
+                x: d.x,
+                y: d.y,
+                paths,
+                moved: action,
+            });
+        }
+    }
+
+    fn drop_action_of(&self, offer: &DragOffer) -> bool {
+        offer.selected_action.contains(DndAction::Move)
     }
 
     /// Offer `text` as the clipboard selection.
@@ -1487,29 +1652,84 @@ impl<E: 'static> ShmHandler for Platform<E> {
     }
 }
 
+fn drag_offer_of(device: &WlDataDevice) -> Option<DragOffer> {
+    device
+        .data::<smithay_client_toolkit::data_device_manager::data_device::DataDeviceData>()?
+        .drag_offer()
+}
+
 impl<E: 'static> DataDeviceHandler for Platform<E> {
     fn enter(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlDataDevice,
-        _x: f64,
-        _y: f64,
-        _: &wl_surface::WlSurface,
+        device: &WlDataDevice,
+        x: f64,
+        y: f64,
+        surface: &wl_surface::WlSurface,
     ) {
+        let Some(offer) = drag_offer_of(device) else {
+            return;
+        };
+        let files = offer.with_mime_types(|m| m.iter().any(|t| t == URI_LIST_MIME));
+        if files {
+            offer.accept_mime_type(offer.serial, Some(URI_LIST_MIME.to_string()));
+            // Copy unless the user asks for a move (the compositor maps Shift to move).
+            offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy);
+        } else {
+            offer.accept_mime_type(offer.serial, None);
+            offer.set_actions(DndAction::empty(), DndAction::empty());
+        }
+        if let Some(id) = self.surface_id(surface) {
+            if files {
+                self.drag_over = Some((id, x, y));
+                self.events
+                    .push_back(PlatformEvent::DragMotion { surface: id, x, y });
+            }
+        }
     }
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
-    fn motion(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlDataDevice,
-        _x: f64,
-        _y: f64,
-    ) {
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
+        if let Some((surface, _, _)) = self.drag_over.take() {
+            self.events.push_back(PlatformEvent::DragLeft { surface });
+        }
+    }
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, x: f64, y: f64) {
+        if let Some((surface, _, _)) = self.drag_over {
+            self.drag_over = Some((surface, x, y));
+            self.events
+                .push_back(PlatformEvent::DragMotion { surface, x, y });
+        }
     }
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
-    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
+        let Some((surface, x, y)) = self.drag_over.take() else {
+            return;
+        };
+        self.events.push_back(PlatformEvent::DragLeft { surface });
+        let Some(offer) = drag_offer_of(device) else {
+            return;
+        };
+        match offer.receive(URI_LIST_MIME.to_string()) {
+            Ok(mut pipe) => {
+                let tx = self.internal_tx.clone();
+                let _ = self.conn.flush();
+                std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let _ = pipe.read_to_end(&mut buf);
+                    let _ = tx.send(Internal::Drop {
+                        text: String::from_utf8_lossy(&buf).into_owned(),
+                    });
+                });
+                self.drop_in = Some(IncomingDrop {
+                    offer,
+                    surface,
+                    x,
+                    y,
+                });
+            }
+            Err(e) => warn!("drop: cannot read the URI list: {e}"),
+        }
+    }
 }
 
 impl<E: 'static> DataOfferHandler for Platform<E> {
@@ -1546,9 +1766,25 @@ impl<E: 'static> DataSourceHandler for Platform<E> {
         _: &Connection,
         _: &QueueHandle<Self>,
         source: &WlDataSource,
-        _mime: String,
+        mime: String,
         mut fd: WritePipe,
     ) {
+        if let Some(d) = self
+            .drag_out
+            .as_ref()
+            .filter(|d| d.source.inner() == source)
+        {
+            let data = if mime == URI_LIST_MIME {
+                d.uri_list.clone()
+            } else {
+                d.plain.clone()
+            };
+            std::thread::spawn(move || {
+                let _ = fd.write_all(data.as_bytes());
+                let _ = fd.flush();
+            });
+            return;
+        }
         if self
             .copy_source
             .as_ref()
@@ -1565,6 +1801,14 @@ impl<E: 'static> DataSourceHandler for Platform<E> {
 
     fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
         if self
+            .drag_out
+            .as_ref()
+            .is_some_and(|d| d.source.inner() == source)
+        {
+            self.end_drag(false);
+            return;
+        }
+        if self
             .copy_source
             .as_ref()
             .map(|s| s.inner() == source)
@@ -1576,8 +1820,78 @@ impl<E: 'static> DataSourceHandler for Platform<E> {
     }
 
     fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
-    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
-    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        if self
+            .drag_out
+            .as_ref()
+            .is_some_and(|d| d.source.inner() == source)
+        {
+            self.end_drag(true);
+        }
+    }
+    fn action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        source: &WlDataSource,
+        action: DndAction,
+    ) {
+        if let Some(d) = self
+            .drag_out
+            .as_mut()
+            .filter(|d| d.source.inner() == source)
+        {
+            d.action = action;
+        }
+    }
+}
+
+/// `file://` URI of a local path (RFC 8089), percent-encoding everything but unreserved
+/// characters and `/`.
+pub fn file_uri(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Local paths of a `text/uri-list` (comments and non-`file:` URIs skipped).
+pub fn parse_uri_list(text: &str) -> Vec<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let rest = l.strip_prefix("file://")?;
+            // file://host/path: keep the path (the host is this machine or empty).
+            let path = if rest.starts_with('/') {
+                rest
+            } else {
+                &rest[rest.find('/')?..]
+            };
+            let bytes = path.as_bytes();
+            let mut out = Vec::with_capacity(bytes.len());
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'%' && i + 2 < bytes.len() {
+                    if let Ok(v) = u8::from_str_radix(&path[i + 1..i + 3], 16) {
+                        out.push(v);
+                        i += 3;
+                        continue;
+                    }
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+            Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(out)))
+        })
+        .collect()
 }
 
 delegate_registry!(@<E: 'static> Platform<E>);
@@ -1594,6 +1908,19 @@ smithay_client_toolkit::delegate_dispatch2!(@<E: 'static> Platform<E>);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_uris_round_trip() {
+        let p = std::path::Path::new("/home/a b/Résumé #1.pdf");
+        let uri = file_uri(p);
+        assert_eq!(uri, "file:///home/a%20b/R%C3%A9sum%C3%A9%20%231.pdf");
+        let list =
+            format!("# comment\r\n{uri}\r\nhttps://example.com\r\nfile://localhost/tmp/x\r\n");
+        assert_eq!(
+            parse_uri_list(&list),
+            vec![p.to_path_buf(), std::path::PathBuf::from("/tmp/x")]
+        );
+    }
 
     #[test]
     fn reserver_specs_anchor_correct_edges() {

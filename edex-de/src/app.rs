@@ -152,6 +152,13 @@ pub struct App {
     pub last_input: Instant,
     /// Last key, click, wheel or pointer motion on any eDEX surface (the owner is here).
     pub last_activity: Instant,
+    pub updates: crate::updater::Updates,
+    /// A press on a file-panel entry that may become a drag.
+    pub fs_press: Option<crate::dnd::Press>,
+    /// Frames drawn per surface role (`edex-de ipc state`), to see what keeps redrawing.
+    pub frames_by_role: std::collections::BTreeMap<String, u64>,
+    /// A dropped copy/move waiting for the overwrite answer.
+    pub dnd_pending: Option<crate::dnd::PendingOp>,
     /// Last drawn cursor visibility and pulse level: animation ticks redraw only on change.
     last_cursor_visible: bool,
     last_pulse: f32,
@@ -168,6 +175,7 @@ pub struct App {
     pub smoke_toasts_seen: usize,
     pub scratch: crate::forms::settings::SettingsScratch,
     pub pscratch: crate::forms::privacy::PrivacyScratch,
+    pub hkscratch: crate::forms::hotkeys::HotkeyScratch,
     /// logind `handle-lid-switch` inhibitor, held while the lid action is not "suspend".
     pub lid_inhibitor: Option<std::os::fd::OwnedFd>,
     /// Look presets, battery saver and desktop-mode extras.
@@ -367,6 +375,10 @@ impl App {
             button_held: false,
             last_input: Instant::now(),
             last_activity: Instant::now(),
+            updates: Default::default(),
+            fs_press: None,
+            frames_by_role: Default::default(),
+            dnd_pending: None,
             last_cursor_visible: true,
             focus_grab: None,
             last_pulse: -1.0,
@@ -380,6 +392,7 @@ impl App {
             smoke_toasts_seen: 0,
             scratch: Default::default(),
             pscratch: Default::default(),
+            hkscratch: Default::default(),
             lid_inhibitor: None,
             desktop: Default::default(),
             bus: None,
@@ -1277,7 +1290,7 @@ impl App {
         let (wf, hf) = (w as f32, h as f32);
         let rendered = match role {
             SurfaceRole::Canvas => {
-                let cursor_visible = self.cursor_visible();
+                let cursor_visible = self.last_cursor_visible;
                 let focused =
                     self.state.shell_focused && self.state.focus == ui::state::PanelFocus::Terminal;
                 let palette = terminal::Palette::from_theme(&self.state.theme);
@@ -1301,7 +1314,7 @@ impl App {
                 {
                     let palette = terminal::Palette::from_theme(&self.state.theme);
                     let focused = self.state.overlay == Some(OverlayKind::Terminal);
-                    let cursor_visible = self.cursor_visible();
+                    let cursor_visible = self.last_cursor_visible;
                     self.state.terminal.frame =
                         self.terminal
                             .frame(&palette, cursor_visible, focused, self.state.now);
@@ -1361,6 +1374,8 @@ impl App {
         match renderer.render(&mut self.gpu, &rendered.scene) {
             Ok(true) => {
                 self.frames += 1;
+                let role = format!("{:?}", platform.surface_role(id));
+                *self.frames_by_role.entry(role).or_default() += 1;
                 self.dirty.remove(&id);
             }
             Ok(false) => {
@@ -1796,6 +1811,7 @@ impl App {
                 }
                 self.tick_clock();
                 crate::aetheris::presence_tick(self);
+                crate::updater::tick(self);
                 crate::aetheris::retry_tick(self);
                 crate::notes::autosave(self, false);
                 crate::overlays::dnd_tick(self, platform);
@@ -1860,7 +1876,11 @@ impl App {
                     dirty = true;
                 }
                 let mut pulse_changed = false;
-                if self.state.animations {
+                // The border pulse repaints every shell surface ~8 times a second. Nobody is
+                // looking at it while eDEX gets no input, so it pauses after 30 s: at rest eDEX
+                // only redraws for the clock, the monitors and real changes.
+                let resting = now.duration_since(self.last_activity) > Duration::from_secs(30);
+                if self.state.animations && !resting {
                     let pulse = self.state.pulse();
                     if pulse != self.last_pulse {
                         self.last_pulse = pulse;
@@ -1868,10 +1888,14 @@ impl App {
                         dirty = true;
                     }
                 }
-                let cursor = self.cursor_visible();
+                // At rest the terminal cursor stays solid instead of blinking; a blink only
+                // repaints the canvas (the terminal), not the bar and handle surfaces.
+                let cursor = resting || self.cursor_visible();
                 if cursor != self.last_cursor_visible {
                     self.last_cursor_visible = cursor;
-                    dirty = true;
+                    for shell in &self.outputs {
+                        self.dirty.insert(shell.canvas);
+                    }
                 }
                 if dirty {
                     self.mark_canvas_dirty();
@@ -2076,6 +2100,20 @@ impl App {
                     self.close_overlay(platform);
                 }
             }
+            PlatformEvent::DragMotion { surface, x, y } => {
+                crate::dnd::drag_motion(self, surface, x, y)
+            }
+            PlatformEvent::DragLeft { .. } => crate::dnd::drag_left(self),
+            PlatformEvent::Drop {
+                surface,
+                x,
+                y,
+                paths,
+                moved,
+            } => crate::dnd::dropped(self, platform, surface, x, y, paths, moved),
+            PlatformEvent::DragEnded { dropped, moved } => {
+                crate::dnd::drag_ended(self, dropped, moved)
+            }
             PlatformEvent::Paste { text, primary: _ } => {
                 if self.state.overlay.is_some() {
                     crate::overlays::paste(self, &text);
@@ -2140,6 +2178,8 @@ impl App {
             }
             AppEvent::Wallpaper(img) => crate::desktop::on_wallpaper(self, platform, img),
             AppEvent::Ae(ev) => crate::aetheris::on_event(self, platform, ev),
+            AppEvent::Update(ev) => crate::updater::on_event(self, platform, ev),
+            AppEvent::FileOp(done) => crate::dnd::op_done(self, platform, done),
             AppEvent::LaunchFailed(f) => {
                 let (summary, body) = launch_failure_text(&f);
                 crate::status::push_local_notification(self, platform, &summary, &body);

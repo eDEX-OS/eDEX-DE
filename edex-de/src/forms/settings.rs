@@ -19,11 +19,12 @@ pub const TAB_USERS: usize = 8;
 pub const TAB_NOTIFICATIONS: usize = 9;
 pub const TAB_SERVICES: usize = 10;
 pub const TAB_WM: usize = 11;
-pub const TAB_TERMINAL: usize = 12;
-pub const TAB_AETHERIS: usize = 13;
-pub const TAB_ABOUT: usize = 14;
+pub const TAB_HOTKEYS: usize = 12;
+pub const TAB_TERMINAL: usize = 13;
+pub const TAB_AETHERIS: usize = 14;
+pub const TAB_ABOUT: usize = 15;
 
-const TABS: [&str; 15] = [
+const TABS: [&str; 16] = [
     "Look",
     "Display",
     "Input",
@@ -36,6 +37,7 @@ const TABS: [&str; 15] = [
     "Notifications",
     "Services",
     "Window Manager",
+    "Hotkeys",
     "Terminal",
     "Aetheris",
     "About",
@@ -84,6 +86,10 @@ mod id {
     pub const GPU: u32 = 110;
     pub const DGPU_APPS: u32 = 111;
     pub const THEME_GSETTINGS: u32 = 1302;
+    pub const UPD_AUTO: u32 = 1400;
+    pub const UPD_CHECK: u32 = 1401;
+    pub const UPD_INSTALL: u32 = 1402;
+    pub const UPD_RESTART: u32 = 1403;
     pub const VOLUME: u32 = 301;
     pub const MUTE: u32 = 302;
     pub const MIC_MUTE: u32 = 303;
@@ -252,6 +258,7 @@ pub fn rebuild(app: &mut App) {
         TAB_NOTIFICATIONS => notifications(app),
         TAB_SERVICES => services(app),
         TAB_WM => wm(app),
+        TAB_HOTKEYS => crate::forms::hotkeys::form(app),
         TAB_TERMINAL => terminal(app),
         TAB_AETHERIS => crate::forms::aetheris::form(app),
         _ => about(app),
@@ -1361,7 +1368,7 @@ fn wm(app: &App) -> Form {
         .section("Key bindings", vec![note(id::BINDS, &binds)])
 }
 
-fn modmask_name(mask: u32) -> String {
+pub(crate) fn modmask_name(mask: u32) -> String {
     let mut parts = Vec::new();
     if mask & 64 != 0 {
         parts.push("SUPER");
@@ -1431,10 +1438,55 @@ fn terminal(app: &App) -> Form {
     )
 }
 
+fn updates(app: &App) -> Vec<ui::form::Control> {
+    let u = &app.updates;
+    let running = crate::updater::running();
+    let latest = if u.checking {
+        "checking…".to_string()
+    } else if let Some(e) = &u.error {
+        format!("unknown ({e})")
+    } else {
+        u.latest.clone().unwrap_or_else(|| "not checked yet".into())
+    };
+    let mut v = vec![
+        info(0, "Running", running.to_string()),
+        info(0, "Latest on the AUR", latest),
+        toggle(
+            id::UPD_AUTO,
+            "Check for updates automatically (every 6 hours; installing always asks)",
+            app.config.updates.auto_check,
+        ),
+        button(id::UPD_CHECK, "Check now", "CHECK NOW"),
+    ];
+    let have = u.installed.as_deref().unwrap_or(running);
+    if let Some(l) = u
+        .latest
+        .as_deref()
+        .filter(|l| crate::updater::newer(l, have))
+    {
+        v.push(match crate::updater::helper() {
+            Some(h) => button(
+                id::UPD_INSTALL,
+                &format!("Install {l} with {h} (opens a terminal tab; it asks for your password)"),
+                "UPDATE",
+            ),
+            None => note(0, "Install paru or yay to update from eDEX."),
+        });
+    }
+    if let Some(i) = &u.installed {
+        v.push(button(
+            id::UPD_RESTART,
+            &format!("{i} is installed. Restart eDEX to use it (closes eDEX's terminal tabs)"),
+            "RESTART EDEX",
+        ));
+    }
+    v
+}
+
 fn about(app: &App) -> Form {
     let a = &app.sys.about;
     let up = a.uptime_secs;
-    Form::default().section(
+    Form::default().section("Updates", updates(app)).section(
         "About this system",
         vec![
             info(0, "OS", format!("{} {}", a.os_name, a.os_version)),
@@ -1495,6 +1547,37 @@ fn f_text(c: &Change) -> Option<String> {
 }
 
 pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: Change) {
+    match (id, &ch) {
+        (id::UPD_AUTO, Change::Toggle(v)) => {
+            app.config.updates.auto_check = *v;
+            app.commit_config(platform, false);
+            rebuild(app);
+            return;
+        }
+        (id::UPD_CHECK, _) => {
+            crate::updater::check(app);
+            rebuild(app);
+            return;
+        }
+        (id::UPD_INSTALL, _) => {
+            if let Err(e) = crate::updater::install(app, platform) {
+                app.state.settings.status = Some(e);
+            } else {
+                app.close_overlay(platform);
+            }
+            return;
+        }
+        (id::UPD_RESTART, _) => {
+            crate::updater::restart();
+            return;
+        }
+        _ => {}
+    }
+    if id >= crate::forms::hotkeys::FIRST_ID {
+        crate::forms::hotkeys::on_change(app, platform, id, ch);
+        rebuild(app);
+        return;
+    }
     if id >= crate::forms::aetheris::FIRST_ID {
         crate::forms::aetheris::on_change(app, platform, id, ch);
         rebuild(app);

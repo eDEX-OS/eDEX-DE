@@ -6,8 +6,10 @@ mod aetheris_ui;
 mod app;
 mod brave;
 mod desktop;
+mod dnd;
 mod events;
 mod forms;
+mod hotkeys;
 mod icons;
 mod input;
 mod ipc_handler;
@@ -19,6 +21,7 @@ mod preview;
 mod status;
 mod textedit;
 mod toolkits;
+mod updater;
 
 use std::{path::PathBuf, time::Duration};
 

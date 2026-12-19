@@ -574,7 +574,8 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
     };
     let btn_rows = 6 / cols;
     let btn_y = bottom - btn_rows as f32 * (btn_h + gap) + gap;
-    let input_y = btn_y - 4.0 - input_h;
+    // Clear air between the message box and the buttons (4 px crowded them).
+    let input_y = btn_y - 10.0 - input_h;
     let pend_y = input_y
         - if ae.pending.is_empty() {
             0.0
