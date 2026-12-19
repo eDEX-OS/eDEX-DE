@@ -60,7 +60,12 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
         (Some(f), _) => {
             let w = WIDTH - 24.0;
             let label_w = (w * 0.42).round();
-            form_height(f, line, w - label_w - 16.0, ctx.metrics.cell_w)
+            form_height(
+                f,
+                line,
+                w - label_w - 16.0,
+                crate::overlays::form_view::chip_unit(ctx.metrics),
+            )
         }
         (None, PopoverSource::System) => line * 44.0,
         (None, PopoverSource::Media) => line * 4.2,
