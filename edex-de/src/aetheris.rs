@@ -127,10 +127,18 @@ pub fn presence_tick(app: &mut App) {
     // the pointer on eDEX recently). Reading without touching anything still counts for
     // PRESENCE_IDLE after the last activity, so a forgotten open panel can't hold the phone's
     // pushes forever.
-    let recent = app
-        .last_activity
-        .max(app.ae.last_use.unwrap_or(app.last_activity));
-    let in_use = chat_visible(app) && now.duration_since(recent) < PRESENCE_IDLE;
+    // With the compositor's idle watch, any input to any app counts (reading the chat while
+    // working in a browser next to it is being at the machine); without it, only input on
+    // eDEX's own surfaces does.
+    let present = if app.idle_watching {
+        !app.session_idle
+    } else {
+        let recent = app
+            .last_activity
+            .max(app.ae.last_use.unwrap_or(app.last_activity));
+        now.duration_since(recent) < PRESENCE_IDLE
+    };
+    let in_use = chat_visible(app) && present;
     let due = app
         .ae
         .presence_sent

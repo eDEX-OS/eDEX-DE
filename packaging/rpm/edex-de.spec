@@ -86,6 +86,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sat Dec 19 2026 eDEX-OS <edex-de@github.com> - 4.8.3-1
+- Presence uses session idle; network actions use UUIDs
+
 * Sat Dec 19 2026 eDEX-OS <edex-de@github.com> - 4.8.2-1
 - No grip bars; choice chips fit labels; calmer Tor-off status
 

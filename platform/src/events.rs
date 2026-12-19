@@ -140,6 +140,8 @@ pub enum PlatformEvent<E> {
         dropped: bool,
         moved: bool,
     },
+    /// The session went idle (true) or input resumed (false), see `Platform::watch_idle`.
+    UserIdle(bool),
     /// Clipboard contents arrived in response to `request_paste`.
     Paste {
         text: String,

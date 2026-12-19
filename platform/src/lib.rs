@@ -304,6 +304,12 @@ pub struct Platform<E: 'static> {
     xdg_shell: Option<XdgShell>,
     viewporter: Option<WpViewporter>,
     fractional_manager: Option<WpFractionalScaleManagerV1>,
+    idle_notifier: Option<
+        wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1,
+    >,
+    idle_watch: Option<
+        wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::ExtIdleNotificationV1,
+    >,
     data_device_manager: Option<DataDeviceManagerState>,
     surfaces: HashMap<SurfaceId, SurfaceEntry>,
     by_wl: HashMap<wayland_client::backend::ObjectId, SurfaceId>,
@@ -348,6 +354,7 @@ impl<E: 'static> Platform<E> {
         let viewporter = bind_optional::<WpViewporter, Self>(&globals, &qh, 1..=1);
         let fractional_manager =
             bind_optional::<WpFractionalScaleManagerV1, Self>(&globals, &qh, 1..=1);
+        let idle_notifier = bind_optional(&globals, &qh, 1..=1);
         let data_device_manager = DataDeviceManagerState::bind(&globals, &qh).ok();
 
         let (internal_tx, internal_rx) = channel::channel::<Internal>();
@@ -384,6 +391,8 @@ impl<E: 'static> Platform<E> {
             xdg_shell,
             viewporter,
             fractional_manager,
+            idle_notifier,
+            idle_watch: None,
             data_device_manager,
             surfaces: HashMap::new(),
             by_wl: HashMap::new(),
@@ -425,6 +434,33 @@ pub struct NoEvents;
 
 impl<I: Proxy, D> Dispatch2<I, D> for NoEvents {
     fn event(&self, _: &mut D, _: &I, _: <I as Proxy>::Event, _: &Connection, _: &QueueHandle<D>) {}
+}
+
+/// User data of the session idle watch (ext-idle-notify): no input anywhere for its timeout.
+#[derive(Debug, Clone, Copy)]
+pub struct IdleWatch;
+
+impl<E: 'static>
+    Dispatch2<
+        wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::ExtIdleNotificationV1,
+        Platform<E>,
+    > for IdleWatch
+{
+    fn event(
+        &self,
+        state: &mut Platform<E>,
+        _: &wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::ExtIdleNotificationV1,
+        event: wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<Platform<E>>,
+    ) {
+        use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::Event;
+        match event {
+            Event::Idled => state.events.push_back(PlatformEvent::UserIdle(true)),
+            Event::Resumed => state.events.push_back(PlatformEvent::UserIdle(false)),
+            _ => {}
+        }
+    }
 }
 
 /// User data of a `wp_fractional_scale_v1` object: the surface it belongs to.
@@ -1012,6 +1048,21 @@ impl<E: 'static> Platform<E> {
 
     fn drop_action_of(&self, offer: &DragOffer) -> bool {
         offer.selected_action.contains(DndAction::Move)
+    }
+
+    /// Watch for the whole session going idle (no key or pointer input to any app for
+    /// `timeout_ms`): `PlatformEvent::UserIdle(true)` then `(false)` on the next input. False
+    /// when the compositor lacks ext-idle-notify or there is no seat yet.
+    pub fn watch_idle(&mut self, timeout_ms: u32) -> bool {
+        if self.idle_watch.is_some() {
+            return true;
+        }
+        let (Some(notifier), Some(seat)) = (&self.idle_notifier, self.seats.first()) else {
+            return false;
+        };
+        self.idle_watch =
+            Some(notifier.get_idle_notification(timeout_ms, &seat.seat, &self.qh, IdleWatch));
+        true
     }
 
     /// Offer `text` as the clipboard selection.
