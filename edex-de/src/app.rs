@@ -152,6 +152,10 @@ pub struct App {
     pub last_input: Instant,
     /// Last key, click, wheel or pointer motion on any eDEX surface (the owner is here).
     pub last_activity: Instant,
+    /// The compositor reports no input to any app for 5 minutes (ext-idle-notify).
+    pub session_idle: bool,
+    /// The session idle watch is set up (false: fall back to input on eDEX's own surfaces).
+    pub idle_watching: bool,
     pub updates: crate::updater::Updates,
     /// A press on a file-panel entry that may become a drag.
     pub fs_press: Option<crate::dnd::Press>,
@@ -375,6 +379,8 @@ impl App {
             button_held: false,
             last_input: Instant::now(),
             last_activity: Instant::now(),
+            session_idle: false,
+            idle_watching: false,
             updates: Default::default(),
             fs_press: None,
             frames_by_role: Default::default(),
@@ -1835,6 +1841,12 @@ impl App {
                     crate::desktop::sync_media(self);
                 }
                 self.tick_clock();
+                if !self.idle_watching {
+                    self.idle_watching = platform.watch_idle(5 * 60 * 1000);
+                    if self.idle_watching {
+                        info!("session idle watch on (presence counts input to any app)");
+                    }
+                }
                 crate::aetheris::presence_tick(self);
                 crate::updater::tick(self);
                 crate::aetheris::retry_tick(self);
@@ -2129,6 +2141,11 @@ impl App {
                 crate::dnd::drag_motion(self, surface, x, y)
             }
             PlatformEvent::DragLeft { .. } => crate::dnd::drag_left(self),
+            PlatformEvent::UserIdle(idle) => {
+                info!(idle, "session idle");
+                self.session_idle = idle;
+                crate::aetheris::presence_tick(self);
+            }
             PlatformEvent::Drop {
                 surface,
                 x,

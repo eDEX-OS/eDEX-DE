@@ -16,6 +16,8 @@ pub struct WifiNetwork {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Connection {
     pub name: String,
+    /// NetworkManager's id for the profile (names can repeat; the UUID can't).
+    pub uuid: String,
     pub kind: String,
     pub device: String,
     pub active: bool,
@@ -82,22 +84,23 @@ pub fn query(r: &dyn CommandRunner, rescan: bool) -> NetworkState {
         &[
             "-t",
             "-f",
-            "NAME,TYPE,DEVICE,ACTIVE,AUTOCONNECT",
+            "NAME,UUID,TYPE,DEVICE,ACTIVE,AUTOCONNECT",
             "connection",
             "show",
         ],
     ) {
         for line in out.stdout.lines() {
             let f = split_terse(line);
-            if f.len() < 4 {
+            if f.len() < 5 {
                 continue;
             }
             let c = Connection {
                 name: f[0].clone(),
-                kind: f[1].clone(),
-                device: f[2].clone(),
-                active: f[3] == "yes",
-                autoconnect: f.get(4).is_some_and(|a| a == "yes"),
+                uuid: f[1].clone(),
+                kind: f[2].clone(),
+                device: f[3].clone(),
+                active: f[4] == "yes",
+                autoconnect: f.get(5).is_some_and(|a| a == "yes"),
                 wg_public_key: String::new(),
             };
             if c.kind == "vpn" || c.kind == "wireguard" {
@@ -165,18 +168,43 @@ pub fn wifi_connect(r: &dyn CommandRunner, ssid: &str, password: Option<&str>) -
     r.run_ok("nmcli", &args).map(|_| ())
 }
 
-pub fn connection_up(r: &dyn CommandRunner, name: &str) -> Result<()> {
-    r.run_ok("nmcli", &["connection", "up", "id", name])
+impl Connection {
+    /// What to hand nmcli for this profile: the UUID (two profiles may share a name, and
+    /// `nmcli connection down id NAME` then picked the inactive one), else the name.
+    pub fn key(&self) -> String {
+        if self.uuid.is_empty() {
+            self.name.clone()
+        } else {
+            self.uuid.clone()
+        }
+    }
+}
+
+/// `uuid X` for a UUID, `id X` for a name.
+fn selector(key: &str) -> &'static str {
+    let is_uuid = key.len() == 36
+        && key.chars().enumerate().all(|(i, c)| {
+            matches!(i, 8 | 13 | 18 | 23) == (c == '-') && (c == '-' || c.is_ascii_hexdigit())
+        });
+    if is_uuid {
+        "uuid"
+    } else {
+        "id"
+    }
+}
+
+pub fn connection_up(r: &dyn CommandRunner, key: &str) -> Result<()> {
+    r.run_ok("nmcli", &["connection", "up", selector(key), key])
         .map(|_| ())
 }
 
-pub fn connection_down(r: &dyn CommandRunner, name: &str) -> Result<()> {
-    r.run_ok("nmcli", &["connection", "down", "id", name])
+pub fn connection_down(r: &dyn CommandRunner, key: &str) -> Result<()> {
+    r.run_ok("nmcli", &["connection", "down", selector(key), key])
         .map(|_| ())
 }
 
-pub fn connection_delete(r: &dyn CommandRunner, name: &str) -> Result<()> {
-    r.run_ok("nmcli", &["connection", "delete", "id", name])
+pub fn connection_delete(r: &dyn CommandRunner, key: &str) -> Result<()> {
+    r.run_ok("nmcli", &["connection", "delete", selector(key), key])
         .map(|_| ())
 }
 
@@ -536,7 +564,7 @@ mod tests {
     fn parses_nmcli() {
         let r = FakeRunner::default()
             .with("nmcli -t -f STATE,CONNECTIVITY,WIFI-HW,WIFI general", "connected:full:enabled:enabled\n")
-            .with("nmcli -t -f NAME,TYPE,DEVICE,ACTIVE,AUTOCONNECT connection show", "Home\\:5G:802-11-wireless:wlan0:yes:yes\nwg0:wireguard:wg0:yes:no\nWork VPN:vpn::no:no\nWired:802-3-ethernet:eth0:yes:yes\n")
+            .with("nmcli -t -f NAME,UUID,TYPE,DEVICE,ACTIVE,AUTOCONNECT connection show", "Home\\:5G:11111111-2222-3333-4444-555555555555:802-11-wireless:wlan0:yes:yes\nwg0:u2:wireguard:wg0:yes:no\nWork VPN:u3:vpn::no:no\nWired:u4:802-3-ethernet:eth0:yes:yes\n")
             .with("nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY,BSSID device wifi list", "*:Home\\:5G:88:WPA2:AA\\:BB\n :Cafe:40:--:CC\\:DD\n :Home\\:5G:70:WPA2:EE\\:FF\n");
         let s = query(&r, false);
         assert!(s.available && s.wifi_enabled && s.ethernet_connected);

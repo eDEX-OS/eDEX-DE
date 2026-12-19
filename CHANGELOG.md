@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.8.3 — 2026-12-19
+
+* **Phone pushes stay held while you work next to the chat.** The presence heartbeat counted
+  you as present only after input on eDEX itself, so reading the Aetheris chat while typing in
+  a browser beside it let phone pushes through again after five minutes. eDEX now asks the
+  compositor (ext-idle-notify) whether there was any input to any app in the last five
+  minutes; without that protocol it falls back to input on eDEX.
+* **Connecting and disconnecting saved networks with the same name.** Wi-Fi and VPN actions
+  addressed profiles by name, and with two profiles of the same name (a network saved twice)
+  DISCONNECT picked the inactive one ("not an active connection"). They now use the profile's
+  UUID.
+
 ## 4.8.2 — 2026-12-19
 
 * **No grip bars on the panel edges.** The small bright bars on either side of the terminal

@@ -2148,7 +2148,7 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
                         .find(|c| c.active && c.kind.contains("wireless"))
                     {
                         app.state.settings.status = Some(format!("disconnecting from {name}…"));
-                        app.system.send(SysRequest::ConnectionDown(c.name.clone()));
+                        app.system.send(SysRequest::ConnectionDown(c.key()));
                     }
                 } else if let Some(n) = app.sys.network.networks.get(i) {
                     let pw = app.scratch.wifi_password.clone();
@@ -2165,9 +2165,9 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
             if let Change::ListAction(i) = ch {
                 if let Some(c) = user_connections(app).get(i).copied().cloned() {
                     app.system.send(if c.active {
-                        SysRequest::ConnectionDown(c.name.clone())
+                        SysRequest::ConnectionDown(c.key())
                     } else {
-                        SysRequest::ConnectionUp(c.name.clone())
+                        SysRequest::ConnectionUp(c.key())
                     });
                 }
             }
@@ -2175,8 +2175,7 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         id::CONN_DELETE => {
             let cur = app.state.settings.form_state.list_cursor(id::CONNECTIONS);
             if let Some(c) = user_connections(app).get(cur).copied().cloned() {
-                app.system
-                    .send(SysRequest::ConnectionDelete(c.name.clone()));
+                app.system.send(SysRequest::ConnectionDelete(c.key()));
             }
         }
         id::VPN_PATH => {

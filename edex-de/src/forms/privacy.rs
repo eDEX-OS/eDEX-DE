@@ -824,7 +824,7 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
                 let vpns = all_vpns(app);
                 if v {
                     if let Some(c) = vpns.get(vpn_selected(app)) {
-                        app.system.send(SysRequest::ConnectionUp(c.name.clone()));
+                        app.system.send(SysRequest::ConnectionUp(c.key()));
                     }
                 } else {
                     let active: Vec<String> = vpns
@@ -953,9 +953,9 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
                 };
                 if let Some(c) = list.get(i) {
                     let req = if c.active {
-                        SysRequest::ConnectionDown(c.name.clone())
+                        SysRequest::ConnectionDown(c.key())
                     } else {
-                        SysRequest::ConnectionUp(c.name.clone())
+                        SysRequest::ConnectionUp(c.key())
                     };
                     app.system.send(req);
                 }
