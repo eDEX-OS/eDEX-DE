@@ -152,6 +152,7 @@ pub struct App {
     pub last_input: Instant,
     /// Last key, click, wheel or pointer motion on any eDEX surface (the owner is here).
     pub last_activity: Instant,
+    pub updates: crate::updater::Updates,
     /// Last drawn cursor visibility and pulse level: animation ticks redraw only on change.
     last_cursor_visible: bool,
     last_pulse: f32,
@@ -368,6 +369,7 @@ impl App {
             button_held: false,
             last_input: Instant::now(),
             last_activity: Instant::now(),
+            updates: Default::default(),
             last_cursor_visible: true,
             focus_grab: None,
             last_pulse: -1.0,
@@ -1798,6 +1800,7 @@ impl App {
                 }
                 self.tick_clock();
                 crate::aetheris::presence_tick(self);
+                crate::updater::tick(self);
                 crate::aetheris::retry_tick(self);
                 crate::notes::autosave(self, false);
                 crate::overlays::dnd_tick(self, platform);
@@ -2142,6 +2145,7 @@ impl App {
             }
             AppEvent::Wallpaper(img) => crate::desktop::on_wallpaper(self, platform, img),
             AppEvent::Ae(ev) => crate::aetheris::on_event(self, platform, ev),
+            AppEvent::Update(ev) => crate::updater::on_event(self, platform, ev),
             AppEvent::LaunchFailed(f) => {
                 let (summary, body) = launch_failure_text(&f);
                 crate::status::push_local_notification(self, platform, &summary, &body);

@@ -22,6 +22,8 @@ pub enum AppEvent {
     Ae(crate::aetheris::AeEvent),
     /// A launched app exited with an error right after starting.
     LaunchFailed(launcher::runner::LaunchFailure),
+    /// An update check finished.
+    Update(crate::updater::UpdateEvent),
     /// The wallpaper finished loading.
     Wallpaper(Option<std::sync::Arc<ui::scene::ImageData>>),
 }

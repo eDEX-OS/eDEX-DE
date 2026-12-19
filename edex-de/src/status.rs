@@ -155,6 +155,17 @@ pub fn push_local_notification(
     summary: &str,
     body: &str,
 ) {
+    push_local_notification_with(app, platform, summary, body, Vec::new());
+}
+
+/// A local notification with buttons (`edex:` action keys are handled by eDEX itself).
+pub fn push_local_notification_with(
+    app: &mut App,
+    platform: &mut Platform<AppEvent>,
+    summary: &str,
+    body: &str,
+    actions: Vec<(String, String)>,
+) {
     let id = 0x7f00_0000 + (app.store.history.len() as u32 % 0x00ff_ffff);
     let n = Notification {
         id,
@@ -162,7 +173,7 @@ pub fn push_local_notification(
         icon: String::new(),
         summary: summary.into(),
         body: body.into(),
-        actions: Vec::new(),
+        actions,
         urgency: Urgency::Normal,
         timeout_ms: None,
         progress: None,

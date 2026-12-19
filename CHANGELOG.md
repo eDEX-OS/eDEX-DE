@@ -1,5 +1,24 @@
 # Changelog
 
+## 4.8.0 — 2026-12-19
+
+* **Hotkeys tab (Settings → Hotkeys).** Every shortcut in one list: the Hyprland key bindings
+  (SUPER+…) and eDEX's own terminal shortcuts (CTRL+SHIFT+C/V/T/W, CTRL+Tab, …). Click one to
+  change its keys or action, or REMOVE it (eDEX ones go back to their default). NEW adds your
+  own: pick a kind (open a panel, looks & modes, window, command / macro, eDEX terminal), then
+  the action. Macros run several steps in order (`run:` a program, `edex:` an eDEX command,
+  `wait:` milliseconds). Your shortcuts are written into the Hyprland config and apply at once.
+* **SUPER+S opens Settings** (as SUPER+comma did), alongside SUPER+P (Privacy), SUPER+N
+  (Notifications), SUPER+A (Aetheris), SUPER+grave (drop-down terminal). The scratchpad moved
+  to SUPER+Z.
+* **SUPER+Left Alt switches between two looks.** The pair is set in the Hotkeys tab (default:
+  classic eDEX and hybrid; your customised version of a look is used when you have one).
+* **Updates (Settings → About).** Shows the running and the latest AUR version, checks every
+  6 hours when enabled (and says when there is a new one), CHECK NOW, and UPDATE, which runs
+  paru (or yay) in an eDEX terminal tab where it can ask for your password. When it is done,
+  eDEX offers a restart (RESTART EDEX, or the button on the notice); it never restarts by
+  itself, since that closes its terminal tabs.
+
 ## 4.7.5 — 2026-12-19
 
 * **Really no laptop toasts while you're in the chat.** Messages Aetheris *delivers* to you

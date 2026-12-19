@@ -238,6 +238,10 @@ pub(crate) fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Requ
                 crate::aetheris::open_thread(app, platform, "main");
                 Response::ok()
             }
+            "update-installed" => {
+                crate::updater::installed(app, platform);
+                Response::ok()
+            }
             "aetheris-dictate" => {
                 crate::aetheris::toggle_dictation(app, platform);
                 Response::ok()

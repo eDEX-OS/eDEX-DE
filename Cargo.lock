@@ -10,7 +10,11 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aetheris-client"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "anyhow",
  "serde",
@@ -618,7 +622,11 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "desktop-bus"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "anyhow",
  "async-channel",
@@ -671,7 +679,11 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "edex-de"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "aetheris-client",
  "anyhow",
@@ -707,7 +719,11 @@ dependencies = [
 
 [[package]]
 name = "edex-greeter"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "anyhow",
  "calloop",
@@ -1192,7 +1208,11 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hypr"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "anyhow",
  "serde",
@@ -1290,7 +1310,11 @@ dependencies = [
 
 [[package]]
 name = "ipc"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "anyhow",
  "serde",
@@ -1410,7 +1434,11 @@ dependencies = [
 
 [[package]]
 name = "launcher"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "anyhow",
  "fuzzy-matcher",
@@ -1624,7 +1652,11 @@ dependencies = [
 
 [[package]]
 name = "notifications"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "anyhow",
  "serde",
@@ -1868,7 +1900,11 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "platform"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "anyhow",
  "calloop",
@@ -2008,7 +2044,11 @@ checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
 
 [[package]]
 name = "raster"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "anyhow",
  "image",
@@ -2091,7 +2131,11 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "renderer"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2327,7 +2371,11 @@ dependencies = [
 
 [[package]]
 name = "settings"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "anyhow",
  "insta",
@@ -2581,7 +2629,11 @@ dependencies = [
 
 [[package]]
 name = "sysmon"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "libc",
  "sysinfo",
@@ -2590,7 +2642,11 @@ dependencies = [
 
 [[package]]
 name = "system"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "anyhow",
  "async-io",
@@ -2623,7 +2679,11 @@ dependencies = [
 
 [[package]]
 name = "terminal"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -2870,7 +2930,11 @@ dependencies = [
 
 [[package]]
 name = "ui"
+<<<<<<< HEAD
 version = "4.7.5"
+=======
+version = "4.8.0"
+>>>>>>> bd3be3d (4.8.0: updates from Settings (AUR check, install via paru/yay in a terminal tab, restart offer); version bump)
 dependencies = [
  "anyhow",
  "chrono",

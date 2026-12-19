@@ -623,6 +623,21 @@ pub fn toast_action(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, i
     let Some(key) = app.store.active_action(id, idx) else {
         return false;
     };
+    if let Some(what) = key.strip_prefix("edex:") {
+        app.store.dismiss(id);
+        crate::status::sync_toasts(app);
+        app.sync_toast_surface(platform);
+        match what {
+            "update" => {
+                if let Err(e) = crate::updater::install(app, platform) {
+                    crate::status::push_local_notification(app, platform, "Update", &e);
+                }
+            }
+            "restart" => crate::updater::restart(),
+            _ => {}
+        }
+        return true;
+    }
     if key.starts_with("ae:") {
         app.store.dismiss(id);
         crate::aetheris::notification_action(app, platform, &key);

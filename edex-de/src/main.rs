@@ -20,6 +20,7 @@ mod preview;
 mod status;
 mod textedit;
 mod toolkits;
+mod updater;
 
 use std::{path::PathBuf, time::Duration};
 

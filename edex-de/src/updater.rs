@@ -1,0 +1,225 @@
+//! Updates: compare the installed eDEX-DE with the latest AUR release, install it through the
+//! AUR helper in a terminal tab, and offer (never force) a restart afterwards.
+
+use std::time::{Duration, Instant};
+
+use platform::Platform;
+
+use crate::{app::App, events::AppEvent};
+
+/// How often automatic checks run.
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
+const AUR_INFO: &str = "https://aur.archlinux.org/rpc/v5/info?arg[]=edex-de";
+
+#[derive(Debug, Default)]
+pub struct Updates {
+    /// The newest version on the AUR (`4.7.4`, without the pkgrel), once known.
+    pub latest: Option<String>,
+    pub checking: bool,
+    pub last_check: Option<Instant>,
+    pub error: Option<String>,
+    /// A newer version was installed while this eDEX keeps running (restart to use it).
+    pub installed: Option<String>,
+    /// The version the owner was last told about (one notice per version).
+    notified: Option<String>,
+}
+
+/// Result of a background check.
+#[derive(Debug)]
+pub enum UpdateEvent {
+    Checked(Result<String, String>),
+}
+
+pub fn running() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// Whether version `a` is newer than `b` (dotted numbers; anything unparsable compares as 0).
+pub fn newer(a: &str, b: &str) -> bool {
+    let parse = |v: &str| -> Vec<u64> {
+        v.split(['.', '-'])
+            .map(|p| p.parse().unwrap_or(0))
+            .collect()
+    };
+    parse(a) > parse(b)
+}
+
+/// The AUR helper that can install the update, if any.
+pub fn helper() -> Option<&'static str> {
+    ["paru", "yay"]
+        .into_iter()
+        .find(|h| launcher::desktop::executable_exists(h))
+}
+
+/// Start a check in the background.
+pub fn check(app: &mut App) {
+    if app.updates.checking {
+        return;
+    }
+    app.updates.checking = true;
+    app.updates.error = None;
+    let tx = app.tx.clone();
+    std::thread::spawn(move || {
+        let res = fetch_latest();
+        if let Ok(t) = tx.lock() {
+            let _ = t.send(AppEvent::Update(UpdateEvent::Checked(res)));
+        }
+    });
+}
+
+fn fetch_latest() -> Result<String, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(20)))
+        .user_agent(format!("eDEX-DE/{}", running()))
+        .build()
+        .into();
+    let body = agent
+        .get(AUR_INFO)
+        .call()
+        .map_err(|e| format!("cannot reach the AUR: {e}"))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("bad answer from the AUR: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("bad answer from the AUR: {e}"))?;
+    let full = v["results"][0]["Version"]
+        .as_str()
+        .ok_or("edex-de is not on the AUR")?;
+    // "4.7.4-1" → "4.7.4"; an epoch ("1:4.7.4-1") is dropped too.
+    let ver = full.rsplit(':').next().unwrap_or(full);
+    Ok(ver.split('-').next().unwrap_or(ver).to_string())
+}
+
+pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: UpdateEvent) {
+    match ev {
+        UpdateEvent::Checked(res) => {
+            let u = &mut app.updates;
+            u.checking = false;
+            u.last_check = Some(Instant::now());
+            match res {
+                Ok(v) => {
+                    u.latest = Some(v.clone());
+                    let have = u.installed.clone().unwrap_or_else(|| running().to_string());
+                    if newer(&v, &have) && u.notified.as_deref() != Some(v.as_str()) {
+                        u.notified = Some(v.clone());
+                        notify(
+                            app,
+                            platform,
+                            "eDEX-DE update available",
+                            &format!("{v} is out (you have {have})."),
+                            vec![("edex:update".into(), "Update".into())],
+                        );
+                    }
+                }
+                Err(e) => u.error = Some(e),
+            }
+        }
+    }
+    if app.forms_shown() == Some(crate::forms::Which::Settings) {
+        crate::forms::settings::rebuild(app);
+    }
+}
+
+/// Once a minute: the automatic check, when enabled.
+pub fn tick(app: &mut App) {
+    if !app.config.updates.auto_check {
+        return;
+    }
+    let due = app
+        .updates
+        .last_check
+        .is_none_or(|t| t.elapsed() >= CHECK_EVERY);
+    if due && !app.updates.checking {
+        check(app);
+    }
+}
+
+/// Install the latest version with the AUR helper in a terminal tab (the helper asks for the
+/// password there). When it finishes it tells this eDEX, which offers the restart.
+pub fn install(app: &mut App, platform: &mut Platform<AppEvent>) -> Result<(), String> {
+    let Some(h) = helper() else {
+        return Err("no AUR helper found (install paru or yay)".into());
+    };
+    let script = format!(
+        "echo 'Updating eDEX-DE with {h}…'; echo; \
+         if {h} -Sy --needed --noconfirm edex-de; then edex-de ipc action update-installed; \
+         echo; echo 'Done. eDEX keeps running the old version until you restart it (Settings → About).'; \
+         else echo; echo 'The update failed (see above).'; fi; \
+         echo; read -r -p 'Press Enter to close this tab. ' _"
+    );
+    let idx = app
+        .terminal
+        .new_command_tab("sh", vec!["-c".into(), script], None)
+        .map_err(|e| format!("{e:#}"))?;
+    app.terminal.set_label(idx, "Update");
+    app.state.focus = ui::state::PanelFocus::Terminal;
+    app.bring_terminal_forward(platform);
+    Ok(())
+}
+
+/// The installed package changed (called by the update tab through `edex-de ipc`).
+pub fn installed(app: &mut App, platform: &mut Platform<AppEvent>) {
+    let v = installed_version().unwrap_or_else(|| "a new version".into());
+    if v == running() {
+        return;
+    }
+    app.updates.installed = Some(v.clone());
+    notify(
+        app,
+        platform,
+        "eDEX-DE updated",
+        &format!("{v} is installed. Restarting eDEX closes its terminal tabs; restart when it suits you."),
+        vec![("edex:restart".into(), "Restart eDEX".into())],
+    );
+    if app.forms_shown() == Some(crate::forms::Which::Settings) {
+        crate::forms::settings::rebuild(app);
+    }
+}
+
+/// The version of the installed binary (`edex-de --version` → "edex-de 4.7.4").
+fn installed_version() -> Option<String> {
+    let out = std::process::Command::new("edex-de")
+        .arg("--version")
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    s.split_whitespace().last().map(str::to_string)
+}
+
+/// Restart eDEX through its user service (a detached job, so it outlives this process).
+pub fn restart() {
+    let _ = std::process::Command::new("systemd-run")
+        .args([
+            "--user",
+            "--no-block",
+            "--collect",
+            "systemctl",
+            "--user",
+            "restart",
+            "edex-de.service",
+        ])
+        .spawn();
+}
+
+fn notify(
+    app: &mut App,
+    platform: &mut Platform<AppEvent>,
+    summary: &str,
+    body: &str,
+    actions: Vec<(String, String)>,
+) {
+    crate::status::push_local_notification_with(app, platform, summary, body, actions);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_versions() {
+        assert!(newer("4.7.10", "4.7.9"));
+        assert!(newer("4.8.0", "4.7.4"));
+        assert!(!newer("4.7.4", "4.7.4"));
+        assert!(!newer("4.7.3", "4.7.4"));
+    }
+}

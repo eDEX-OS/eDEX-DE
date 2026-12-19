@@ -316,6 +316,20 @@ impl Default for Privacy {
     }
 }
 
+/// eDEX-DE updates from the AUR.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Updates {
+    /// Look for a new release every few hours and say so (installing always asks first).
+    pub auto_check: bool,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self { auto_check: true }
+    }
+}
+
 /// Aetheris integration. The token itself lives in the Secret Service, never here.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -352,6 +366,7 @@ pub struct Config {
     pub privacy: Privacy,
     pub aetheris: Aetheris,
     pub hotkeys: crate::hotkeys::Hotkeys,
+    pub updates: Updates,
 }
 
 impl Config {
