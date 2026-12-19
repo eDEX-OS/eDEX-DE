@@ -120,11 +120,15 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
         .iter()
         .filter_map(|s| segment(s, state, ctx))
         .collect();
-    let center: Vec<Seg> = look
+    let mut center: Vec<Seg> = look
         .bar_center
         .iter()
         .filter_map(|s| segment(s, state, ctx))
         .collect();
+    // Over a fullscreen app (edge reveal) the centre offers exclusive fullscreen.
+    if let Some(seg) = segment("exclusive", state, ctx) {
+        center.push(seg);
+    }
     let mut right: Vec<Seg> = look
         .bar_right
         .iter()
@@ -198,6 +202,15 @@ fn segment(name: &str, state: &ShellState, ctx: &Ctx) -> Option<Seg> {
             Seg {
                 parts: vec![txt(title, t.text_secondary)],
                 target: HitTarget::Bar(BarItem::Window),
+            }
+        }
+        "exclusive" => {
+            if !state.fullscreen_app {
+                return None;
+            }
+            Seg {
+                parts: vec![txt("⛶ EXCLUSIVE".into(), t.accent)],
+                target: HitTarget::Bar(BarItem::Exclusive),
             }
         }
         "clock" => Seg {

@@ -1,5 +1,29 @@
 # Changelog
 
+## 4.7.2 — 2026-12-19
+
+* **Works with Hyprland 0.57.2.** Hyprland 0.57.2 no longer gives special workspaces (such as
+  the one minimized windows live on) an id, and eDEX rejected its whole window and workspace
+  list, so its view of the windows went stale. That broke several things on the rebuilt laptop:
+  - clicking a terminal tab with an app open minimized the app but left an empty middle;
+  - clicking back to an app tab focused it on the hidden "minimized" workspace, which Hyprland
+    shows dimmed over everything else (the "everything except Prism dims" bug).
+  The lists parse again, and app-tab clicks read Hyprland's live state before acting.
+* **Dialogs stay dialogs.** Floating windows (settings dialogs, pickers, pop-ups) no longer
+  become tabs; modal dialogs float centred over their parent and don't knock it out of
+  fullscreen.
+* **Exclusive fullscreen.** While an app is fullscreen, the bars that slide in from the top
+  edge show "⛶ EXCLUSIVE": click it (or press SUPER+SHIFT+X) and the app owns the whole screen,
+  with no top-edge reveal at all, so in-game menus and mouse capture are never disturbed.
+  SUPER+SHIFT+X brings the bars back at any time, and leaving fullscreen ends it. Steam/Proton
+  games and gamescope start in exclusive mode by themselves. The button only appears while
+  something is fullscreen.
+* **No Aetheris toasts for the chat you are reading.** When the Aetheris chat is on screen
+  (classic side panel with eDEX focused, or the desktop sidebar) replies and questions for that
+  conversation only appear in the chat: no toast, sound or unread badge.
+* `edex-de ipc action aetheris-test-notify` / `toast-open` post a test Aetheris notification and
+  press its Open button the way a click does (used to verify Open end to end).
+
 ## 4.7.1 — 2026-12-19
 
 * **Aetheris chat recovers from a network that wasn't ready at login.** The thread list and

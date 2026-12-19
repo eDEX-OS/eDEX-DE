@@ -43,6 +43,8 @@ pub enum BarItem {
     Sysmon,
     Aetheris,
     Window,
+    /// "Exclusive fullscreen" button, shown while a window is fullscreen.
+    Exclusive,
 }
 
 /// Controls inside the sidebars.

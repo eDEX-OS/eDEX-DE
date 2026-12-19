@@ -104,6 +104,10 @@ pub struct App {
     pub reveal_zone: Option<SurfaceId>,
     pub revealed: bool,
     pub reveal_hide_at: Option<Instant>,
+    /// Exclusive fullscreen: the fullscreen window (address) that owns the whole screen, with
+    /// no edge reveal; and the one the user took out of it (not re-enabled automatically).
+    pub exclusive: Option<String>,
+    pub exclusive_declined: Option<String>,
     /// End of a timed do-not-disturb.
     pub dnd_until: Option<chrono::DateTime<chrono::Local>>,
     /// Last quick-notes keystroke (autosave waits for a pause).
@@ -316,6 +320,8 @@ impl App {
             reveal_zone: None,
             revealed: false,
             reveal_hide_at: None,
+            exclusive: None,
+            exclusive_declined: None,
             opts,
             config,
             watcher,
@@ -724,7 +730,34 @@ impl App {
             return;
         };
         let (output, name, width) = (primary.output, primary.name.clone(), primary.size.0);
-        let want = self.hypr_state.fullscreen_on(&name);
+        let fs = self
+            .hypr_state
+            .fullscreen_client_on(&name)
+            .map(|c| (c.address.clone(), c.class.clone()));
+        // Exclusive ends when its window leaves fullscreen; games start in it by themselves.
+        match &fs {
+            None => {
+                self.exclusive = None;
+                self.exclusive_declined = None;
+            }
+            Some((addr, class)) => {
+                if self.exclusive.as_deref().is_some_and(|e| e != addr) {
+                    self.exclusive = None;
+                }
+                if self.exclusive.is_none()
+                    && self.exclusive_declined.as_deref() != Some(addr.as_str())
+                    && exclusive_by_default(class)
+                {
+                    self.exclusive = Some(addr.clone());
+                }
+            }
+        }
+        let fullscreen_app = fs.is_some() && self.exclusive.is_none();
+        if self.state.fullscreen_app != fullscreen_app {
+            self.state.fullscreen_app = fullscreen_app;
+            self.mark_canvas_dirty();
+        }
+        let want = fullscreen_app;
         match (want, self.reveal_zone) {
             (true, None) => {
                 match platform.create_layer_surface(LayerSpec::reveal_zone(output, width)) {
@@ -744,6 +777,38 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Toggle exclusive fullscreen for the fullscreen window on the primary output (keybind,
+    /// the bars' "EXCLUSIVE" button). Always works as a way back out.
+    pub fn toggle_exclusive(&mut self, platform: &mut Platform<AppEvent>) {
+        if let Some(sock) = &self.hypr {
+            self.hypr_state.resync(sock);
+        }
+        let name = self.primary().map(|o| o.name.clone()).unwrap_or_default();
+        let fs = self
+            .hypr_state
+            .fullscreen_client_on(&name)
+            .map(|c| c.address.clone());
+        if let Some(addr) = self.exclusive.take() {
+            self.exclusive_declined = Some(addr);
+            crate::status::push_local_notification(
+                self,
+                platform,
+                "Exclusive fullscreen off",
+                "Touch the top edge to reach the bars again.",
+            );
+        } else if let Some(addr) = fs {
+            self.exclusive = Some(addr);
+            self.set_revealed(platform, false);
+            crate::status::push_local_notification(
+                self,
+                platform,
+                "Exclusive fullscreen",
+                "The app has the whole screen. SUPER+SHIFT+X gives the bars back.",
+            );
+        }
+        self.sync_reveal(platform);
     }
 
     /// Raise the bars (classic status + top bar and tab strip, or the desktop bar) above a
@@ -2306,4 +2371,10 @@ fn sync_one(
         }
         (None, None) => {}
     }
+}
+
+/// Windows that start in exclusive fullscreen: Steam/Proton games and gamescope.
+fn exclusive_by_default(class: &str) -> bool {
+    let c = class.to_ascii_lowercase();
+    c.starts_with("steam_app_") || c == "gamescope" || c.starts_with("steam_proton")
 }

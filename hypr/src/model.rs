@@ -324,7 +324,9 @@ impl HyprState {
         let mut tabs: Vec<_> = self
             .clients
             .iter()
-            .filter(|c| Some(c.workspace_id) == ws && !c.minimized())
+            // Floating windows (dialogs, pop-ups, pickers) float over their app; only normal
+            // top-level windows become tabs.
+            .filter(|c| Some(c.workspace_id) == ws && !c.minimized() && !c.floating)
             .map(tab)
             .collect();
         // Hyprland does not always report focus (e.g. a window opened while the shell held the
@@ -343,6 +345,14 @@ impl HyprState {
         self.clients
             .iter()
             .any(|c| Some(c.workspace_id) == ws && c.fullscreen == 1)
+    }
+
+    /// The truly fullscreen window on this monitor's visible workspace, if any.
+    pub fn fullscreen_client_on(&self, monitor: &str) -> Option<&ClientInfo> {
+        let ws = self.active_workspace_of(Some(monitor));
+        self.clients
+            .iter()
+            .find(|c| Some(c.workspace_id) == ws && c.fullscreen == 2)
     }
 
     /// A window on this monitor's visible workspace is truly fullscreen (it covers the bars).
