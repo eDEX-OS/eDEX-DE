@@ -316,28 +316,35 @@ impl Default for Privacy {
     }
 }
 
-/// Wispr Flow dictation, driven by eDEX: Caps Lock starts and stops it, eDEX draws its own
-/// bubble and Wispr's floating overlay stays hidden.
+/// Wispr Flow dictation. Wispr runs stock (its own hotkey, recording and text insertion); eDEX
+/// hides its floating overlay, draws its own bubble from Wispr's real state, and keeps Caps Lock
+/// from latching when Wispr uses it as its push-to-talk key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Wispr {
-    /// Use the integration when Wispr Flow is installed.
+    /// Show eDEX's bubble for Wispr's dictation when Wispr Flow is installed.
     pub enabled: bool,
-    /// Caps Lock tap that toggles hands-free dictation: `double`, `single` or `off`.
-    pub trigger: String,
-    /// Holding Caps Lock dictates while held (push to talk).
-    pub hold_to_talk: bool,
     /// Keep Wispr's own floating overlay invisible (eDEX shows its bubble instead).
     pub hide_overlay: bool,
+    /// Caps Lock sends its key but never turns capitals on (Hyprland keeps the lock per keyboard,
+    /// so Wispr can't undo the latch after a push-to-talk dictation).
+    pub caps_no_lock: bool,
+    /// Older eDEX (4.10-4.11) drove Wispr from its own Caps Lock bindings; kept so old
+    /// configuration files still load. Unused.
+    #[serde(skip_serializing)]
+    pub trigger: Option<String>,
+    #[serde(skip_serializing)]
+    pub hold_to_talk: Option<bool>,
 }
 
 impl Default for Wispr {
     fn default() -> Self {
         Self {
             enabled: true,
-            trigger: "double".into(),
-            hold_to_talk: true,
             hide_overlay: true,
+            caps_no_lock: true,
+            trigger: None,
+            hold_to_talk: None,
         }
     }
 }
@@ -355,9 +362,9 @@ impl Wispr {
             || std::path::Path::new("/usr/share/applications/ai.wispr.Flow.desktop").exists()
     }
 
-    /// Caps Lock belongs to eDEX's Wispr control.
-    pub fn owns_caps(&self) -> bool {
-        self.enabled && (self.trigger != "off" || self.hold_to_talk) && Self::installed()
+    /// Caps Lock should not latch: Wispr is installed and the option is on.
+    pub fn wants_caps_keymap(&self) -> bool {
+        self.enabled && self.caps_no_lock && Self::installed()
     }
 }
 

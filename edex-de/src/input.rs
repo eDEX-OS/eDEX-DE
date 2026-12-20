@@ -42,6 +42,17 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, surface: SurfaceId,
     if !key.pressed {
         return;
     }
+    // Wispr Flow's paste chord (Ctrl+V, then Ctrl+Shift+V for terminals) while its dictation is
+    // being transcribed: eDEX types that transcript itself (see `wispr`).
+    let m = key.modifiers;
+    if m.ctrl
+        && !m.alt
+        && !m.logo
+        && matches!(key.keysym, ks::KEY_v | ks::KEY_V)
+        && crate::wispr::swallow_paste_chord(app)
+    {
+        return;
+    }
     if platform.surface_role(surface) == Some(SurfaceRole::Overlay) || app.state.overlay.is_some() {
         crate::overlays::key(app, platform, &key);
         app.mark_overlay_dirty();

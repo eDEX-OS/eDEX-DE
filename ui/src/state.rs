@@ -345,21 +345,26 @@ pub enum PanelFocus {
 /// Where a Wispr Flow dictation is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WisprPhase {
-    /// Asked to start, waiting for Wispr.
-    Starting,
+    /// Wispr reports it is dictating (its `Dictating` property).
     Listening,
-    /// Stopped; Wispr is transcribing and typing.
-    Working,
-    /// The text Wispr typed.
-    Result,
+    /// Wispr stopped listening and has not stored the transcript yet.
+    Transcribing,
+    /// The text arrived in eDEX (seen as a paste into eDEX, or typed by eDEX).
+    Typed,
+    /// Wispr transcribed and pasted into another app (`text`; `detail` names the app).
+    Sent,
+    /// Wispr heard nothing, or the dictation was cancelled (`text` says which).
+    Nothing,
     Error,
 }
 
+/// The Wispr Flow bubble.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WisprView {
     pub phase: WisprPhase,
     pub since: std::time::Instant,
     pub text: String,
+    pub detail: String,
 }
 
 /// The "+" menu of a classic side panel: the panels that can be added (ids).
