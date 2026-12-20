@@ -9,6 +9,7 @@
 pub mod frame;
 pub mod messages;
 pub mod pairing;
+pub mod session;
 
 pub use messages::*;
 
