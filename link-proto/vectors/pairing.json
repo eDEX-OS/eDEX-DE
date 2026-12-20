@@ -1,0 +1,68 @@
+{
+  "ble": [
+    {
+      "id_hex": "ecd737b63a8e1062",
+      "pair_id": "be73cd95b0b644903ab3519dd2a29a9bb2b8094a27d74482c4c6c901a41c8c39",
+      "unix_seconds": 0
+    },
+    {
+      "id_hex": "ecd737b63a8e1062",
+      "pair_id": "be73cd95b0b644903ab3519dd2a29a9bb2b8094a27d74482c4c6c901a41c8c39",
+      "unix_seconds": 899
+    },
+    {
+      "id_hex": "48251857e6fc434c",
+      "pair_id": "be73cd95b0b644903ab3519dd2a29a9bb2b8094a27d74482c4c6c901a41c8c39",
+      "unix_seconds": 900
+    },
+    {
+      "id_hex": "a58d8edc2e6573c6",
+      "pair_id": "be73cd95b0b644903ab3519dd2a29a9bb2b8094a27d74482c4c6c901a41c8c39",
+      "unix_seconds": 1797800000
+    }
+  ],
+  "code_from_random": {
+    "code": "28emtz75bh",
+    "random_hex": "00254a6f94b9de03284d7297bce1062b"
+  },
+  "fingerprints": [
+    {
+      "fp": "jrJVCyEpmn5WpFM3JzPnO1lddCRHDHhIn0EaE6JTcBE",
+      "spki_der_hex": "73706b692d6465723a6c6170746f70"
+    },
+    {
+      "fp": "wWC0oP7Pi35G_tBEg_F3Yq31z6wKWYsEG7oOfSaPf9w",
+      "spki_der_hex": "73706b692d6465723a70686f6e65"
+    }
+  ],
+  "pair_id": {
+    "fp_a": "jrJVCyEpmn5WpFM3JzPnO1lddCRHDHhIn0EaE6JTcBE",
+    "fp_b": "wWC0oP7Pi35G_tBEg_F3Yq31z6wKWYsEG7oOfSaPf9w",
+    "pair_id": "be73cd95b0b644903ab3519dd2a29a9bb2b8094a27d74482c4c6c901a41c8c39"
+  },
+  "rendezvous": {
+    "code": "7k3mq9xw2p",
+    "id": "f0fadab65e9853a8b413fbddb29316ad79cad88a7847cd5858d6bcf2ab573483"
+  },
+  "sas": {
+    "code": "7k3mq9xw2p",
+    "fp_laptop": "jrJVCyEpmn5WpFM3JzPnO1lddCRHDHhIn0EaE6JTcBE",
+    "fp_phone": "wWC0oP7Pi35G_tBEg_F3Yq31z6wKWYsEG7oOfSaPf9w",
+    "sas": "522248"
+  },
+  "uri": {
+    "bt": "AA:BB:CC:DD:EE:FF",
+    "code": "7k3mq9xw2p",
+    "device_id": "0123456789abcdef0123456789abcdef",
+    "fp": "jrJVCyEpmn5WpFM3JzPnO1lddCRHDHhIn0EaE6JTcBE",
+    "hosts": [
+      "192.168.25.77",
+      "100.90.62.61",
+      "nullsector.tail1234.ts.net"
+    ],
+    "name": "nullsector (Ari's laptop)",
+    "port": 47820,
+    "relay": "wss://link-relay.aricummings.com/v1",
+    "uri": "edexlink://pair?v=1&id=0123456789abcdef0123456789abcdef&n=nullsector%20%28Ari%27s%20laptop%29&fp=jrJVCyEpmn5WpFM3JzPnO1lddCRHDHhIn0EaE6JTcBE&c=7k3mq9xw2p&p=47820&h=192.168.25.77,100.90.62.61,nullsector.tail1234.ts.net&bt=AA%3ABB%3ACC%3ADD%3AEE%3AFF&r=wss%3A%2F%2Flink-relay.aricummings.com%2Fv1"
+  }
+}

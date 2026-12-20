@@ -1,0 +1,36 @@
+[package]
+name = "link-daemon"
+description = "edex-linkd: the laptop side of eDEX Link (sessions, links, pairing, control socket)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "edex-linkd"
+path = "src/bin/edex-linkd.rs"
+
+[[bin]]
+name = "edex-link"
+path = "src/bin/edex-link.rs"
+
+[[bin]]
+name = "edex-link-fake-phone"
+path = "src/bin/edex-link-fake-phone.rs"
+
+[dependencies]
+link-proto = { path = "../link-proto" }
+link-net = { path = "../link-net" }
+tokio = { version = "1", features = ["full"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+getrandom = "0.2"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake", "connect", "rustls-tls-webpki-roots"] }
+futures-util = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+link-relay = { path = "../link-relay" }

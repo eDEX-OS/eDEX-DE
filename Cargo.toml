@@ -16,11 +16,15 @@ members = [
     "system",
     "desktop-bus",
     "aetheris-client",
+    "link-proto",
+    "link-net",
+    "link-daemon",
+    "link-relay",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "4.12.3"
+version = "4.12.4"
 edition = "2021"
 authors = ["eDEX-OS"]
 license = "GPL-3.0"

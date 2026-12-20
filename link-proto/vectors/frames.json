@@ -1,0 +1,36 @@
+[
+  {
+    "frame_hex": "000000194a7b2274223a2270696e67222c2262223a7b226e223a317d7d",
+    "json": "{\"t\":\"ping\",\"b\":{\"n\":1}}",
+    "kind": "json",
+    "name": "unsequenced ping"
+  },
+  {
+    "frame_hex": "0000001c4a7b2274223a2261636b222c2261636b223a34312c2262223a7b7d7d",
+    "json": "{\"t\":\"ack\",\"ack\":41,\"b\":{}}",
+    "kind": "json",
+    "name": "ack only"
+  },
+  {
+    "frame_hex": "000000524a7b2274223a22636c69702e736574222c22736571223a31322c2261636b223a34302c2262223a7b2274657874223a2268c3a96c6c6f20e29c93222c2274696d65223a313739373830303030303030307d7d",
+    "json": "{\"t\":\"clip.set\",\"seq\":12,\"ack\":40,\"b\":{\"text\":\"héllo ✓\",\"time\":1797800000000}}",
+    "kind": "json",
+    "name": "reliable clip with piggybacked ack"
+  },
+  {
+    "frame_hex": "000000294a7b2274223a226675747572652e7468696e67222c22736571223a332c2262223a7b2278223a317d7d",
+    "json": "{\"t\":\"future.thing\",\"seq\":3,\"b\":{\"x\":1}}",
+    "kind": "json",
+    "name": "unknown type from a newer peer"
+  },
+  {
+    "data_hex": "0001022065444558206368756e6b20ff",
+    "frame_hex": "00000053420000003e7b226f6666736574223a3236323134342c22786665725f6964223a223566306332613965386237643663356534663361326231633064396538663761227d0001022065444558206368756e6b20ff",
+    "header": {
+      "offset": 262144,
+      "xfer_id": "5f0c2a9e8b7d6c5e4f3a2b1c0d9e8f7a"
+    },
+    "kind": "binary",
+    "name": "file chunk"
+  }
+]
