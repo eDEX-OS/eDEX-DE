@@ -14,6 +14,10 @@ path = "src/bin/edex-linkd.rs"
 name = "edex-link"
 path = "src/bin/edex-link.rs"
 
+[[bin]]
+name = "edex-link-fake-phone"
+path = "src/bin/edex-link-fake-phone.rs"
+
 [dependencies]
 link-proto = { path = "../link-proto" }
 link-net = { path = "../link-net" }

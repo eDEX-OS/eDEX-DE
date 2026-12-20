@@ -56,6 +56,7 @@ async fn pair_then_survive_link_failures() {
         relay: None,
         keepalive: Duration::from_secs(25),
         candidates: Some(Default::default()),
+        auto_confirm: false,
     };
     let (mgr, shared, rx) = Manager::new(cfg).unwrap();
     let mut events = shared.events.subscribe();
@@ -209,6 +210,7 @@ async fn relay_only_session() {
         relay: Some(relay_url.clone()),
         keepalive: Duration::from_secs(25),
         candidates: Some(Default::default()),
+        auto_confirm: false,
     };
     let (mgr, shared, rx) = Manager::new(cfg).unwrap();
     let mut events = shared.events.subscribe();

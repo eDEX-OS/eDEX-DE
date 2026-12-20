@@ -18,5 +18,11 @@ async fn main() -> anyhow::Result<()> {
     if let Ok(sock) = std::env::var("EDEX_LINK_SOCKET") {
         cfg.control_socket = sock.into();
     }
+    // EDEX_LINK_RELAY: another relay URL, or empty to stay off the relay.
+    if let Ok(r) = std::env::var("EDEX_LINK_RELAY") {
+        cfg.relay = (!r.is_empty()).then_some(r);
+    }
+    // Interop testing only: accept pairings without the confirmation on the laptop.
+    cfg.auto_confirm = std::env::var("EDEX_LINK_AUTO_CONFIRM").is_ok_and(|v| v == "1");
     link_daemon::run(cfg).await
 }

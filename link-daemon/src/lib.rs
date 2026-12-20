@@ -75,6 +75,8 @@ pub struct Config {
     pub keepalive: Duration,
     /// Address candidates override (tests); `None` = discover from the system.
     pub candidates: Option<LinkCandidates>,
+    /// Confirm pairings without the user (interop testing only; `EDEX_LINK_AUTO_CONFIRM=1`).
+    pub auto_confirm: bool,
 }
 
 impl Config {
@@ -90,6 +92,7 @@ impl Config {
             relay: Some(link_proto::RELAY_URL.to_string()),
             keepalive: Duration::from_secs(link_proto::KEEPALIVE_ACTIVE_S),
             candidates: None,
+            auto_confirm: false,
         }
     }
 }
@@ -358,6 +361,10 @@ impl Manager {
                     sas,
                     reply,
                 });
+                if self.cfg.auto_confirm {
+                    warn!("auto-confirming the pairing (EDEX_LINK_AUTO_CONFIRM)");
+                    let _ = self.control(json!({"cmd": "pair.confirm"})).await;
+                }
             }
             Ev::Control { req, reply } => {
                 let answer = self.control(req).await;

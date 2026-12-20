@@ -1,0 +1,123 @@
+//! `edex-link-fake-phone`: the phone side of eDEX Link from a terminal (interop testing).
+//!
+//!   edex-link-fake-phone pair '<edexlink://pair?… URI>'   pair (state in ~/.cache/edex-link-fake-phone.json)
+//!   edex-link-fake-phone run <host> [port]                connect, send battery + a notification,
+//!                                                          print everything the laptop sends
+
+use std::time::Duration;
+
+use link_daemon::phone::{pair, Phone, PhonePairing};
+use link_proto::{Battery, Message, Notification};
+
+fn state_path() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    std::path::PathBuf::from(home).join(".cache/edex-link-fake-phone.json")
+}
+
+fn save(p: &PhonePairing) -> anyhow::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let v = serde_json::json!({"key": link_proto::b64(&p.identity.key_der), "device_id": p.device_id,
+        "laptop_fp": p.laptop_fp, "session": p.session});
+    let path = state_path();
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(v.to_string().as_bytes())?;
+    Ok(())
+}
+
+fn load() -> anyhow::Result<PhonePairing> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(state_path())?)?;
+    Ok(PhonePairing {
+        identity: link_net::Identity::from_pkcs8(
+            "fake phone",
+            &link_proto::unb64(v["key"].as_str().unwrap_or_default())?,
+        )?,
+        device_id: v["device_id"].as_str().unwrap_or_default().into(),
+        laptop_fp: v["laptop_fp"].as_str().unwrap_or_default().into(),
+        session: v["session"].as_str().unwrap_or_default().into(),
+    })
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("pair") => {
+            let uri = args
+                .get(1)
+                .ok_or_else(|| anyhow::anyhow!("pair needs the URI"))?;
+            let u = link_proto::pairing::PairUri::parse(uri)?;
+            let mut last = None;
+            for host in &u.hosts {
+                match tokio::time::timeout(
+                    Duration::from_secs(5),
+                    tokio::net::TcpStream::connect((host.as_str(), u.port)),
+                )
+                .await
+                {
+                    Ok(Ok(s)) => {
+                        println!("connected to {host}:{}", u.port);
+                        let p = pair(s, uri, "fake phone", |sas| {
+                            println!("SAS {sas} (compare with the laptop)")
+                        })
+                        .await?;
+                        save(&p)?;
+                        println!("paired; session {}", p.session);
+                        return Ok(());
+                    }
+                    other => last = Some(format!("{host}: {other:?}")),
+                }
+            }
+            anyhow::bail!("no host reachable: {last:?}")
+        }
+        Some("run") => {
+            let host = args
+                .get(1)
+                .ok_or_else(|| anyhow::anyhow!("run needs a host"))?;
+            let port: u16 = args
+                .get(2)
+                .map(|p| p.parse())
+                .transpose()?
+                .unwrap_or(link_proto::PORT);
+            let (phone, mut rx) = Phone::new(load()?);
+            let s = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
+            phone.connect(s, "lan").await?;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            phone
+                .send(Message::StatusBattery(Battery {
+                    level: 77,
+                    charging: false,
+                    plugged: "none".into(),
+                }))
+                .await;
+            phone
+                .send(Message::NotifPosted(Notification {
+                    key: "fake|1".into(),
+                    pkg: "dev.fake".into(),
+                    app: "Fake phone".into(),
+                    title: "Hello from the fake phone".into(),
+                    text: "interop test".into(),
+                    time: link_daemon::now_ms(),
+                    group: String::new(),
+                    ongoing: false,
+                    silent: false,
+                    icon: None,
+                    actions: vec![],
+                }))
+                .await;
+            println!("sent battery + notification; waiting for messages (Ctrl+C to stop)");
+            while let Some(m) = rx.recv().await {
+                let (t, b) = m.to_parts();
+                println!("<- {t} {b}");
+            }
+            Ok(())
+        }
+        _ => anyhow::bail!("usage: edex-link-fake-phone pair '<uri>' | run <host> [port]"),
+    }
+}
