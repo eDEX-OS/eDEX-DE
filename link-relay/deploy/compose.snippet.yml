@@ -4,7 +4,13 @@
 #   (devices authenticate with their pairing keys; the relay only forwards ciphertext).
 services:
   edex-link-relay:
-    image: ghcr.io/edex-os/edex-link-relay:latest
+    # Until eDEX-DE's CI publishes ghcr.io/edex-os/edex-link-relay (first release after the
+    # eDEX Link merge), build straight from the repository at a pinned commit:
+    build:
+      context: https://github.com/eDEX-OS/eDEX-DE.git#e422e7c
+      dockerfile: link-relay/Dockerfile
+    image: edex-link-relay:e422e7c
+    # Later: image: ghcr.io/edex-os/edex-link-relay:<eDEX-DE version>
     container_name: edex-link-relay
     restart: unless-stopped
     environment:
