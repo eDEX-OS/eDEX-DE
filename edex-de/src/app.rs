@@ -2174,19 +2174,23 @@ impl App {
             PlatformEvent::DragEnded { dropped, moved } => {
                 crate::dnd::drag_ended(self, dropped, moved)
             }
-            PlatformEvent::Paste { text, primary: _ } => {
-                if self.state.overlay.is_some() {
-                    crate::overlays::paste(self, &text);
-                    self.mark_overlay_dirty();
-                } else if self.state.focus == ui::state::PanelFocus::Aetheris {
-                    crate::panels::paste(self, &text);
-                } else if self.state.focus == ui::state::PanelFocus::Notes {
-                    crate::notes::paste(self, &text);
-                } else {
-                    self.terminal.paste(&text);
-                }
-            }
+            PlatformEvent::Paste { text, primary: _ } => self.insert_text(&text),
             PlatformEvent::App(app_event) => self.handle_app_event(platform, app_event),
+        }
+    }
+
+    /// Text into whatever eDEX has focused (an open overlay, the chat composer, notes, or the
+    /// terminal as a bracketed paste): clipboard pastes and Wispr Flow dictation.
+    pub fn insert_text(&mut self, text: &str) {
+        if self.state.overlay.is_some() {
+            crate::overlays::paste(self, text);
+            self.mark_overlay_dirty();
+        } else if self.state.focus == ui::state::PanelFocus::Aetheris {
+            crate::panels::paste(self, text);
+        } else if self.state.focus == ui::state::PanelFocus::Notes {
+            crate::notes::paste(self, text);
+        } else {
+            self.terminal.paste(text);
         }
     }
 

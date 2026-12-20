@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.11.2 — 2026-12-20
+
+* **Wispr Flow dictation lands in eDEX.** Wispr runs under XWayland and pastes with X11 input,
+  which can't reach Wayland windows, so dictating into the eDEX terminal typed nothing. eDEX now
+  types the finished text itself when it has the keyboard (the terminal gets it as a paste, so
+  nothing runs by itself; the chat composer, notes and launcher take it too). With a Wayland app
+  focused the text is put on the clipboard.
+* The bubble no longer closes the moment dictation stops: it waits for Wispr's transcript (Wispr
+  stores an empty entry first and fills it in).
+
 ## 4.11.1 — 2026-12-20
 
 * Packaging: the Hyprland config tests no longer depend on whether Wispr Flow is installed on the

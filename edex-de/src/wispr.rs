@@ -26,8 +26,9 @@ pub const RESULT_SHOWN: Duration = Duration::from_secs(5);
 pub enum WisprEvent {
     /// Wispr reports dictation started or stopped (`None`: Wispr isn't running).
     Dictating(Option<bool>),
-    /// The text of the dictation that just finished.
-    Result(String),
+    /// The text of the dictation that just finished, and whether the focused window is an
+    /// XWayland one (`Some(true)`: Wispr's own paste reaches it; it can't reach Wayland windows).
+    Result(String, Option<bool>),
     Error(String),
 }
 
@@ -111,10 +112,10 @@ fn worker(rx: std::sync::mpsc::Receiver<Command>, events: Arc<Mutex<channel::Sen
         if let Some((since, asked)) = waiting_result {
             if let Some(text) = latest_text(since) {
                 waiting_result = None;
-                send(&events, WisprEvent::Result(text));
-            } else if asked.elapsed() > Duration::from_secs(15) {
+                send(&events, WisprEvent::Result(text, front_is_xwayland()));
+            } else if asked.elapsed() > Duration::from_secs(20) {
                 waiting_result = None;
-                send(&events, WisprEvent::Result(String::new()));
+                send(&events, WisprEvent::Result(String::new(), None));
             }
         }
     }
@@ -168,6 +169,17 @@ fn launch_toggle() -> std::io::Result<()> {
         .map(|_| ())
 }
 
+/// Whether Hyprland's focused window is an XWayland client (`None`: no window or no Hyprland).
+fn front_is_xwayland() -> Option<bool> {
+    let out = std::process::Command::new("hyprctl")
+        .args(["activewindow", "-j"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    v.get("xwayland").and_then(serde_json::Value::as_bool)
+}
+
 /// The newest transcript Wispr stored after `since` (read-only, through the sqlite3 tool).
 fn latest_text(since: std::time::SystemTime) -> Option<String> {
     let home = std::env::var("HOME").ok()?;
@@ -189,7 +201,9 @@ fn latest_text(since: std::time::SystemTime) -> Option<String> {
     let (ts, text) = line.split_once('\u{1f}')?;
     let ts: u64 = ts.trim().parse().ok()?;
     let since = since.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    (ts + 1 >= since).then(|| text.trim().to_string())
+    // Wispr writes the row when dictation starts and fills the text in once transcribed.
+    let text = text.trim();
+    (ts + 1 >= since && !text.is_empty()).then(|| text.to_string())
 }
 
 /// Caps Lock went down (Hyprland bind → `edex-de ipc action wispr-down`).
@@ -306,11 +320,26 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: WisprEvent
                 app.sync_toast_surface(platform);
             }
         }
-        WisprEvent::Result(text) => {
+        WisprEvent::Result(text, xwayland) => {
             if text.is_empty() {
                 app.state.wispr = None;
                 app.sync_toast_surface(platform);
             } else {
+                // Wispr runs under XWayland and pastes with X11 input, which only reaches X11
+                // windows. eDEX types into itself when it has the keyboard, and puts the text on
+                // the clipboard for a Wayland window.
+                if platform.keyboard_focus().is_some() {
+                    tracing::info!(
+                        chars = text.chars().count(),
+                        "wispr: typing the dictation into eDEX"
+                    );
+                    app.insert_text(&text);
+                } else if xwayland == Some(false) {
+                    tracing::info!(
+                        "wispr: Wayland window focused, dictation copied to the clipboard"
+                    );
+                    platform.copy_to_clipboard(text.clone());
+                }
                 let mut t: String = text.chars().take(220).collect();
                 if text.chars().count() > 220 {
                     t.push('…');
