@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.12.2 — 2026-12-20
+
+* The keyboard layout indicator no longer shows ERR after Wispr Flow pastes: virtual keyboards
+  (wtype, ydotool) bring their own one-off keymap, which Hyprland reports as "error"; eDEX now
+  ignores layout changes from virtual keyboards.
+
 ## 4.12.1 — 2026-12-20
 
 * **Super + Left Alt no longer opens the launcher.** Hyprland's release bind for a tap of Super

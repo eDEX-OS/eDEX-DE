@@ -218,8 +218,14 @@ impl HyprState {
             HyprEvent::CloseWindow(_)
             | HyprEvent::MoveWindow { .. }
             | HyprEvent::FloatingMode { .. } => true,
-            HyprEvent::ActiveLayout { layout, .. } => {
-                self.keyboard_layout = layout.clone();
+            HyprEvent::ActiveLayout { keyboard, layout } => {
+                // Virtual keyboards (wtype, which Wispr Flow pastes with; ydotool; on-screen
+                // keyboards) bring their own one-off keymap, which Hyprland reports as "error":
+                // the bar then showed ERR after every paste. Only real layouts count.
+                let virtual_kb = keyboard.contains("virtual") || keyboard.contains("wtype");
+                if !virtual_kb && !layout.is_empty() && !layout.eq_ignore_ascii_case("error") {
+                    self.keyboard_layout = layout.clone();
+                }
                 false
             }
             HyprEvent::Submap(s) => {
@@ -443,6 +449,16 @@ mod tests {
         st.apply(&HyprEvent::ActiveLayout {
             keyboard: "k".into(),
             layout: "English (US)".into(),
+        });
+        assert_eq!(st.short_layout(), "US");
+        // wtype's one-off virtual keyboard (Wispr Flow's paste) doesn't change the indicator.
+        st.apply(&HyprEvent::ActiveLayout {
+            keyboard: "virtual-keyboard".into(),
+            layout: "error".into(),
+        });
+        st.apply(&HyprEvent::ActiveLayout {
+            keyboard: "at-translated-set-2-keyboard".into(),
+            layout: "error".into(),
         });
         assert_eq!(st.short_layout(), "US");
         assert!(st.apply(&HyprEvent::ConfigReloaded));
