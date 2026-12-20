@@ -1,0 +1,26 @@
+# eDEX-DE theme: Navy Deep — Navy's hues, darker and lower in contrast: a deeper background,
+# softer text and a calmer cyan, for long sessions.
+name = "navy-deep"
+background = "#050a13"
+panel_bg = "#08101d"
+border = "#2a93b3"
+text_primary = "#bfcdd9"
+text_secondary = "#74899c"
+accent = "#2aa3c2"
+warning = "#c4a05a"
+error = "#c75a5a"
+cursor = "#2aa3c2"
+selection = "#2aa3c240"
+glow = 0.3
+
+[terminal]
+fg = "#bfcdd9"
+bg = "#050a13"
+palette = [
+  "#08101d", "#c76a6a", "#64ad80", "#c4a05a", "#4f93ba", "#9478bd", "#4fa9ad", "#bfcdd9", "#33445a", "#d98a8a", "#86c49e", "#d6bc85", "#78b0d0", "#b199d1", "#7cc3c6", "#e2eaf0",
+]
+
+[keyboard]
+key = "#0c1829"
+key_active = "#2a93b3c0"
+key_border = "#2a93b366"

@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.8.4 — 2026-12-20
+
+* **Navy Deep theme.** Navy's hues, darker and lower in contrast: a deeper background, softer
+  text and a calmer cyan (pick it in Settings → Look → Colour theme; with an accent override
+  set, use a muted one such as #2aa3c2).
+* **Quieter Aetheris chat.** Message bubbles are a lighter tint over the panel, so the text
+  carries the contrast instead of bright slabs.
+
 ## 4.8.3 — 2026-12-19
 
 * **Phone pushes stay held while you work next to the chat.** The presence heartbeat counted

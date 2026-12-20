@@ -14,6 +14,7 @@ fn shipped_themes_parse() {
         "interstellar",
         "horizon",
         "navy",
+        "navy-deep",
         "nord",
         "red",
         "purple",
