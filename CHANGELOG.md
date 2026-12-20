@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.12.4 — 2026-12-21
+
+* **Aetheris knows where you're writing from.** Messages carry the protocol's `surface`:
+  `desktop-sidebar` from the chat sidebar and the classic side panel, `desktop-app` from the full
+  Aetheris app, `launcher-search` from the launcher's question. An older server that rejects the
+  field gets the message again without it.
+* **eDEX Link groundwork** (not switched on yet; the phone side ships with the eDEX Launcher): the
+  frozen wire protocol (`docs/link/PROTOCOL.md` v1.1), the `link-proto`, `link-net`, `link-daemon`
+  (`edex-linkd`, `edex-link`) and `link-relay` crates, and the relay's container image, published
+  as `ghcr.io/edex-os/edex-link-relay` from release tags. Nothing new is installed or started.
+
 ## 4.12.3 — 2026-12-20
 
 * **Wispr Flow dictation into the Aetheris app.** The full Aetheris app's composer never received
