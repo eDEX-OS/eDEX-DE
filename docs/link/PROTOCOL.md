@@ -1,4 +1,4 @@
-# eDEX Link protocol — version 1 (FROZEN)
+# eDEX Link protocol — version 1 (FROZEN; current text v1.1)
 
 The wire contract between the laptop (`edex-linkd`, eDEX-DE) and the phone (eDEX Launcher module
 `:edex:link`). It is the only cross-repo contract. **v1 is frozen**: changes are made by proposing
@@ -312,6 +312,11 @@ it). Limits are per pair (rate and bytes); exceeding them gives `{"t":"error","c
 joins the same id while its pairing window is open, then the bytes are forwarded as in §10.3 so the
 §7.2 exchange runs over TLS through the relay. Rendezvous ids expire after 10 minutes.
 
+*v1.1 clarification (no wire change):* after `rendezvous`, the relay answers each side with
+`{"t":"peer","present":bool,"epoch":n}` exactly as for `join` (§10.3), and again whenever the other
+side arrives or leaves. The phone waits for `present: true` before it starts TLS, and starts a new TLS
+connection on every new epoch; the laptop (TLS server) just waits for the ClientHello.
+
 ### 10.5 BLE rotating id (not relay-related; used by §6.2)
 First 8 bytes of `HMAC-SHA256(key = pair_id_raw (32 bytes), msg = "edexlink-ble-v1" ||
 u64_be(floor(unix_seconds / 900)))`. The phone accepts the current and the previous 15-minute epoch.
@@ -324,3 +329,11 @@ u64_be(floor(unix_seconds / 900)))`. The phone accepts the current and the previ
 - `messages.json`: one example body for every message type above; each must parse and re-encode.
 
 Both implementations run all vectors in their unit tests.
+
+## 12. Revisions
+
+- **v1.0** (2026-12-20): frozen.
+- **v1.1** (2026-12-20): §10.4 states that the relay sends `peer` messages on a rendezvous as on
+  `join`, and that the phone waits for `present: true` before TLS. Clarification only; no wire or
+  vector change.
+
