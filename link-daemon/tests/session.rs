@@ -284,3 +284,60 @@ async fn relay_only_session() {
     assert_eq!(from_phone, (0..50).collect::<Vec<_>>());
     assert_eq!(from_laptop, (0..50).collect::<Vec<_>>());
 }
+
+/// Pairing a second phone replaces the first: commands go to the new one only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_pairing_replaces_the_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        state_dir: dir.path().join("state"),
+        control_socket: dir.path().join("sock"),
+        listen: "127.0.0.1:0".parse().unwrap(),
+        relay: None,
+        keepalive: Duration::from_secs(25),
+        candidates: Some(Default::default()),
+        auto_confirm: true,
+    };
+    let (mgr, shared, rx) = Manager::new(cfg).unwrap();
+    tokio::spawn(mgr.run(rx));
+    let mut phones = Vec::new();
+    for name in ["first", "second"] {
+        let uri = control(&shared, json!({"cmd":"pair.start"})).await["uri"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let s2 = shared.clone();
+        tokio::spawn(async move {
+            let _ = link_daemon::net::accept_link(a, LinkKind::Lan, s2).await;
+        });
+        phones.push(pair(b, &uri, name, |_| {}).await.unwrap());
+    }
+    let st = control(&shared, json!({"cmd":"status"})).await;
+    let pairs = st["pairs"].as_array().unwrap();
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0]["name"], "second");
+    let (phone, mut got) = Phone::new(phones.pop().unwrap());
+    link(&phone, &shared, LinkKind::Tailnet).await;
+    wait_for(
+        async || active(&shared).await.as_deref() == Some("tailnet"),
+        5,
+    )
+    .await;
+    let r = control(
+        &shared,
+        json!({"cmd":"send","t":"find.ring","b":{"on":true}}),
+    )
+    .await;
+    assert_eq!(r["queued"], false);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut rang = false;
+    while !rang && Instant::now() < deadline {
+        if let Ok(Some(Message::FindRing(_))) =
+            tokio::time::timeout(Duration::from_millis(200), got.recv()).await
+        {
+            rang = true;
+        }
+    }
+    assert!(rang, "the command reached the phone paired last");
+}

@@ -652,8 +652,18 @@ impl Manager {
                 let session_id = random_hex(16);
                 let pair_id = link_proto::pairing::pair_id(&self.store.identity.fp, &p.fp)
                     .unwrap_or_default();
-                // One phone: a new pairing replaces an old one.
-                self.store.state.pairs.retain(|x| x.fp != p.fp);
+                // One phone: a new pairing replaces every earlier one (its links are closed, its
+                // session dropped), so commands and the relay go to the phone paired last.
+                let old: Vec<String> = self
+                    .store
+                    .state
+                    .pairs
+                    .iter()
+                    .map(|x| x.fp.clone())
+                    .collect();
+                for fp in old {
+                    self.remove_pair(&fp).await;
+                }
                 self.store.state.pairs.push(Pair {
                     fp: p.fp.clone(),
                     device_id: p.req.device_id.clone(),
