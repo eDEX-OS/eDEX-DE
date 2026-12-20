@@ -1293,6 +1293,46 @@ pub fn overview_click(app: &mut App, platform: &mut Platform<AppEvent>, id: u32)
     app.close_overlay(platform);
 }
 
+/// A look change queued for the next start (`~/.config/edex-de/pending-look`, lines
+/// `theme = NAME` and `accent = #RRGGBB`): applied to the active preset once, then the file is
+/// removed. Used when a theme ships in an update that the running eDEX can't load yet.
+pub fn apply_pending_look(app: &mut App, platform: &mut Platform<AppEvent>) {
+    let path = settings::paths::config_dir().join("pending-look");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&path);
+    let mut p = app.desktop.preset.clone();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let v = v.trim().trim_matches('"').to_string();
+        match k.trim() {
+            "theme" if app.themes.contains_key(&v) => p.palette.theme = v,
+            "accent" => p.palette.accent = v,
+            _ => {}
+        }
+    }
+    p.sanitize();
+    if p == app.desktop.preset {
+        return;
+    }
+    let active = app.config.appearance.preset.clone();
+    let store = app.desktop.store().clone();
+    match store.customise(&active, &p) {
+        Ok(id) => {
+            tracing::info!(theme = %p.palette.theme, "applied the look queued for this start");
+            app.config.appearance.preset = id;
+            load_preset(app);
+            app.apply_config_to_state();
+            app.commit_config(platform, true);
+            app.mark_all_dirty();
+        }
+        Err(e) => tracing::warn!("pending look: {e:#}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

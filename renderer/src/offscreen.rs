@@ -5,7 +5,7 @@ use ui::scene::Scene;
 
 use crate::{GpuContext, Load, Painter, Target};
 
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// A scene placed on the offscreen target at a logical-pixel offset (like a layer surface on
 /// an output).

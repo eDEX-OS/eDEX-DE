@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.9.2 — 2026-12-20
+
+* **Darker, calmer eDEX.** Translucent fills, glows, backdrops and highlights now blend the way
+  a browser does (gamma space) instead of in linear light, where a 10 % tint read as a bright
+  slab and every glow was stronger than designed. Every theme becomes softer; dark themes stay
+  dark. Text uses the matching colour mode.
+* **Navy Deep, darker.** A deep navy-black background and surfaces, calm grey-blue text and one
+  restrained blue, in the family of the Aetheris site, still with eDEX's fonts, frames and
+  layout. Other themes are unchanged and still available in Settings → Look.
+* **Look changes queued for the next start.** `~/.config/edex-de/pending-look` (`theme = …`,
+  `accent = …`) is applied once when eDEX starts, for themes that arrive with an update.
+
 ## 4.9.1 — 2026-12-20
 
 * **New themes apply without a restart.** Themes were read only when eDEX started, so a theme
