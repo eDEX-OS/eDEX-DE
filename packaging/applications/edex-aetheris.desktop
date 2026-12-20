@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Aetheris
+GenericName=AI assistant
+Comment=Chat with Aetheris, follow its projects and workers, see live activity (built into eDEX)
+Exec=edex-de ipc show aetheris
+Icon=edex-de
+Terminal=false
+TryExec=edex-de
+Categories=Utility;
+Keywords=aetheris;ai;assistant;chat;agents;workers;projects;
+StartupNotify=false

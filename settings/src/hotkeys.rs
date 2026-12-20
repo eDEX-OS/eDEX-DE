@@ -65,6 +65,11 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
         "Open the Aetheris panel",
         "ipc(\"toggle sidebar-left\")",
     ),
+    (
+        "aetheris-app",
+        "Open the Aetheris app",
+        "ipc(\"toggle aetheris\")",
+    ),
     ("overview", "Workspace overview", "ipc(\"toggle overview\")"),
     (
         "cheatsheet",

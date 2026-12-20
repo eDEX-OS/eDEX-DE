@@ -72,6 +72,7 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 %{_datadir}/applications/edex-privacy.desktop
 %{_datadir}/applications/edex-files.desktop
 %{_datadir}/applications/edex-aetheris-pair.desktop
+%{_datadir}/applications/edex-aetheris.desktop
 %{_datadir}/xdg-desktop-portal/edex-de-portals.conf
 %{_userunitdir}/edex-de.service
 %{_unitdir}/edex-brave-policy.path
@@ -86,6 +87,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sun Dec 20 2026 eDEX-OS <edex-de@github.com> - 4.9.0-1
+- The Aetheris app built into eDEX
+
 * Sun Dec 20 2026 eDEX-OS <edex-de@github.com> - 4.8.4-1
 - Navy Deep theme; quieter Aetheris chat
 

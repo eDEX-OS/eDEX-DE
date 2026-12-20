@@ -84,6 +84,9 @@ const PRESENCE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 /// look, classic included), or a classic side panel showing the Aetheris tab.
 pub fn chat_visible(app: &App) -> bool {
     let st = &app.state;
+    if st.overlay == Some(OverlayKind::AetherisApp) {
+        return true;
+    }
     let sidebar = st.overlay == Some(OverlayKind::LeftSidebar)
         && st
             .look
@@ -437,6 +440,12 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
                         .map(|w| w.state.clone())
                         .unwrap_or_default(),
                     pending_questions: t.pending_questions,
+                    activity: t
+                        .worker
+                        .as_ref()
+                        .map(|w| w.activity.clone())
+                        .unwrap_or_default(),
+                    preview: t.last_preview.clone().unwrap_or_default(),
                 })
                 .collect();
             let running = threads

@@ -1065,7 +1065,10 @@ pub fn pointer_axis(
     // so it gets the raw delta before it is rounded to lines.
     let px = dy as f32 * (crate::aetheris_ui::WHEEL_PX / 15.0);
     let role = platform.surface_role(surface);
-    if role == Some(SurfaceRole::Overlay) && crate::aetheris_ui::sidebar_on_chat(app) {
+    if role == Some(SurfaceRole::Overlay)
+        && (crate::aetheris_ui::sidebar_on_chat(app)
+            || app.state.overlay == Some(ui::state::OverlayKind::AetherisApp))
+    {
         crate::aetheris_ui::scroll_chat(&mut app.state.ae, px);
         app.mark_overlay_dirty();
         return;

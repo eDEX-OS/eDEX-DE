@@ -114,6 +114,8 @@ fn aetheris() -> AetherisView {
         title: title.into(),
         state: state.into(),
         pending_questions: q,
+        activity: String::new(),
+        preview: String::new(),
     };
     let msg = |role: &str, source: &str, text: &str| AeItem::Message {
         role: role.into(),

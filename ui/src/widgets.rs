@@ -411,6 +411,14 @@ impl Ctx<'_> {
     }
 
     /// Dim backdrop for overlays.
+    /// An opaque tint of `c` over the panel background (`amount` 0–1), mixed in sRGB, so small
+    /// amounts stay subtle (translucent fills blend in linear light and look much stronger).
+    pub fn tint(&self, c: Color, amount: f32) -> Color {
+        let mut m = mix(self.theme.panel_bg, c, amount);
+        m[3] = 1.0;
+        m
+    }
+
     pub fn backdrop(&mut self, rect: Rect) {
         let c = with_alpha(mix(self.theme.background, [0.0, 0.0, 0.0, 1.0], 0.5), 0.72);
         self.scene.fill(rect, c);
