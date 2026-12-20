@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.11.0 — 2026-12-20
+
+* **Aetheris notifications follow you.** While you are using another Aetheris client (the web
+  app, the phone or the watch), eDEX holds its own Aetheris toasts: they still land in the
+  notification history, just without popping up. eDEX learns this from each presence heartbeat
+  reply and from the device channel's `presence` events; when its last answer is older than
+  20 s it asks the server (`GET /api/device/presence`) before showing a toast. An unreachable
+  server or an unreadable answer shows the toast, as before.
+* The heartbeat itself is unchanged (`{"client": "edex", "active": …}` while the chat is in use).
+* `aetheris-client` reads the new presence fields leniently (`hold`, `held_until`, `active[]`)
+  and parses the channel's `presence` event.
+
 ## 4.10.0 — 2026-12-20
 
 * **Wispr Flow, driven by eDEX.** With Wispr Flow installed, Caps Lock controls dictation: a

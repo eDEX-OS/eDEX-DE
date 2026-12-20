@@ -423,6 +423,118 @@ pub enum ChannelEvent {
     Cancel {
         rid: String,
     },
+    /// Who the owner is using right now: sent when the channel opens and whenever this device's
+    /// `hold` changes.
+    Presence(Presence),
+}
+
+/// The presence answer (`POST`/`GET /api/device/presence`, and the channel's `presence` event).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Presence {
+    /// Another client is active: hold this client's own notifications until `held_until`.
+    pub hold: bool,
+    /// Unix seconds.
+    pub held_until: Option<u64>,
+    /// Until when this caller's heartbeats hold the others (unix seconds).
+    pub pushes_held_until: Option<f64>,
+    pub active: Vec<PresenceEntry>,
+}
+
+/// One active client in a [`Presence`] answer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PresenceEntry {
+    pub client: String,
+    /// The device kind, or `browser`.
+    pub kind: String,
+    pub device_id: Option<i64>,
+    /// This caller's own entry.
+    pub is_self: bool,
+    pub until: Option<u64>,
+}
+
+impl Presence {
+    /// Whether to hold a notification at unix time `now`: `hold`, and `held_until` not passed.
+    pub fn holds_at(&self, now: u64) -> bool {
+        self.hold && self.held_until.is_none_or(|u| now < u)
+    }
+}
+
+fn lenient_bool(v: Option<&Value>) -> bool {
+    match v {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+        Some(Value::String(s)) => {
+            matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+        }
+        _ => false,
+    }
+}
+
+fn lenient_u64_of(v: Option<&Value>) -> Option<u64> {
+    match v {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_f64().filter(|f| *f >= 0.0).map(|f| f.round() as u64)),
+        Some(Value::String(s)) => s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|f| *f >= 0.0)
+            .map(|f| f.round() as u64),
+        _ => None,
+    }
+}
+
+fn lenient_f64_of(v: Option<&Value>) -> Option<f64> {
+    match v {
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn lenient_i64_of(v: Option<&Value>) -> Option<i64> {
+    match v {
+        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f.round() as i64)),
+        Some(Value::String(s)) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn text_of(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Parses a presence answer leniently: missing or odd fields fall back (`hold` false, no times,
+/// no entries). `None` only when it is not a JSON object.
+pub fn parse_presence(v: &Value) -> Option<Presence> {
+    let o = v.as_object()?;
+    let active = o
+        .get("active")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter(|e| e.is_object())
+                .map(|e| PresenceEntry {
+                    client: text_of(e.get("client")),
+                    kind: text_of(e.get("kind")),
+                    device_id: lenient_i64_of(e.get("device_id")),
+                    is_self: lenient_bool(e.get("self")),
+                    until: lenient_u64_of(e.get("until")),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Presence {
+        hold: lenient_bool(o.get("hold")),
+        held_until: lenient_u64_of(o.get("held_until")),
+        pushes_held_until: lenient_f64_of(o.get("pushes_held_until")),
+        active,
+    })
 }
 
 /// The answer to a [`DeviceRequest`] (`POST /api/device/results`). `None` fields are left out.
@@ -492,6 +604,7 @@ pub fn parse_channel_event(event: &str, data: &str) -> Option<ChannelEvent> {
             .get("rid")
             .and_then(Value::as_str)
             .map(|rid| ChannelEvent::Cancel { rid: rid.into() }),
+        "presence" => parse_presence(&body).map(ChannelEvent::Presence),
         _ => None,
     }
 }

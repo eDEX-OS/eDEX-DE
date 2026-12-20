@@ -13,7 +13,7 @@ use ureq::Body;
 use crate::sse::{SseEvent, SseParser};
 use crate::{
     parse_channel_event, parse_event, Attachment, ChannelEvent, DeviceInfo, DeviceResult, Error,
-    Event, Instance, Paired, Result, Thread,
+    Event, Instance, Paired, Presence, Result, Thread,
 };
 
 /// Per-read timeout on the SSE streams: the server pings every 15 s, so 20 s of silence means the
@@ -381,11 +381,18 @@ impl Client {
     }
 
     /// `POST /api/device/presence`: tells the server this desktop's chat is (or is no longer)
-    /// in use, so it holds phone pushes meanwhile. Returns `pushes_held_until` (unix seconds).
-    pub fn presence(&self, active: bool) -> Result<Option<f64>> {
+    /// in use, so it holds the other clients' notifications meanwhile. The answer also says whether
+    /// this desktop should hold its own.
+    pub fn presence(&self, active: bool) -> Result<Presence> {
         let body = json!({"client": "edex", "active": active});
         let r: Value = read_json(self.post_json("/api/device/presence", &body)?)?;
-        Ok(r.get("pushes_held_until").and_then(Value::as_f64))
+        crate::parse_presence(&r).ok_or_else(|| Error::Parse("presence: not an object".into()))
+    }
+
+    /// `GET /api/device/presence`: the same answer without changing anything.
+    pub fn presence_state(&self) -> Result<Presence> {
+        let r: Value = self.get_json("/api/device/presence")?;
+        crate::parse_presence(&r).ok_or_else(|| Error::Parse("presence: not an object".into()))
     }
 
     /// `POST /api/a/questions/{qid}/answer`. A bare option number picks that option;

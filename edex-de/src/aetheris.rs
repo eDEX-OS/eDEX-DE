@@ -39,6 +39,17 @@ pub enum AeEvent {
     Dictated(String),
     Usage(String),
     Error(String),
+    /// A presence answer (heartbeat reply). Updates the hold cache.
+    Presence(aetheris_client::Presence),
+    /// The answer to the check before held-back toasts (`None`: unreachable or unreadable).
+    PresenceChecked(Option<aetheris_client::Presence>),
+}
+
+/// A toast waiting for the presence check.
+struct PendingToast {
+    thread: String,
+    text: String,
+    question: Option<(String, Vec<String>)>,
 }
 
 type Job = Box<dyn FnOnce(&Client) -> Option<AeEvent> + Send>;
@@ -73,7 +84,15 @@ pub struct AeState {
     /// Last presence heartbeat, and whether the server was last told "active".
     presence_sent: Option<std::time::Instant>,
     presence_active: bool,
+    /// The last presence answer (from a heartbeat, a check or the device channel) and when it came.
+    presence: Option<(aetheris_client::Presence, std::time::Instant)>,
+    /// A `GET /api/device/presence` is in flight; toasts wait for it here.
+    presence_checking: bool,
+    held_back: Vec<PendingToast>,
 }
+
+/// A presence answer is trusted this long; after that a toast asks the server again first.
+const PRESENCE_FRESH: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The chat counts as in use for this long after the last keystroke or click in it.
 const PRESENCE_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
@@ -160,7 +179,10 @@ pub fn presence_tick(app: &mut App) {
 fn send_presence(app: &App, active: bool) {
     job(app, move |c| {
         match c.presence(active) {
-            Ok(held) => tracing::info!(active, ?held, "aetheris presence"),
+            Ok(p) => {
+                tracing::info!(active, hold = p.hold, held = ?p.pushes_held_until, "aetheris presence");
+                return Some(AeEvent::Presence(p));
+            }
             // Older servers have no presence endpoint: nothing to do.
             Err(aetheris_client::Error::NotFound) => {}
             Err(e) => tracing::warn!("aetheris presence: {e}"),
@@ -350,6 +372,7 @@ fn disconnect(app: &mut App) {
     }
     app.ae.jobs = None;
     app.ae.client = None;
+    app.ae.presence = None;
     app.state.ae.connected = false;
 }
 
@@ -492,6 +515,22 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
             apply(app, platform, e, true);
         }
         AeEvent::Channel(c) => on_channel(app, platform, c),
+        AeEvent::Presence(p) => set_presence(app, p),
+        AeEvent::PresenceChecked(p) => {
+            app.ae.presence_checking = false;
+            // Unreachable or unreadable: show (default-safe), and don't cache anything.
+            let hold = match p {
+                Some(p) => {
+                    let h = p.holds_at(unix_now());
+                    set_presence(app, p);
+                    h
+                }
+                None => false,
+            };
+            for t in std::mem::take(&mut app.ae.held_back) {
+                deliver(app, platform, t, hold);
+            }
+        }
         AeEvent::Status(s) => app.state.ae.status_line = s,
         AeEvent::Usage(u) => app.state.ae.usage_line = Some(u),
         AeEvent::Dictated(text) => {
@@ -723,7 +762,28 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
     }
 }
 
-/// A desktop notification for an Aetheris message, with answer buttons for questions.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn set_presence(app: &mut App, p: aetheris_client::Presence) {
+    if app
+        .ae
+        .presence
+        .as_ref()
+        .is_none_or(|(old, _)| old.hold != p.hold)
+    {
+        info!(hold = p.hold, held_until = ?p.held_until, active = ?p.active.iter().map(|a| a.client.as_str()).collect::<Vec<_>>(), "aetheris presence hold");
+    }
+    app.ae.presence = Some((p, std::time::Instant::now()));
+}
+
+/// A desktop notification for an Aetheris message, with answer buttons for questions. Held (kept
+/// in the history, no toast) while the owner is using another Aetheris client: a fresh presence
+/// answer decides at once, otherwise the server is asked first.
 fn notify(
     app: &mut App,
     platform: &mut Platform<AppEvent>,
@@ -731,6 +791,49 @@ fn notify(
     text: &str,
     question: Option<(String, Vec<String>)>,
 ) {
+    let t = PendingToast {
+        thread: thread.to_string(),
+        text: text.to_string(),
+        question,
+    };
+    if let Some((p, at)) = &app.ae.presence {
+        if at.elapsed() < PRESENCE_FRESH {
+            let hold = p.holds_at(unix_now());
+            deliver(app, platform, t, hold);
+            return;
+        }
+    }
+    let Some(client) = app.ae.client.clone() else {
+        deliver(app, platform, t, false);
+        return;
+    };
+    app.ae.held_back.push(t);
+    if app.ae.presence_checking {
+        return;
+    }
+    app.ae.presence_checking = true;
+    // Its own thread, not the job queue: a long upload must not delay the toast.
+    let tx = events_sender(app);
+    std::thread::spawn(move || {
+        let p = match client.presence_state() {
+            Ok(p) => Some(p),
+            Err(e) => {
+                tracing::warn!("aetheris presence check: {e} (showing the toast)");
+                None
+            }
+        };
+        send(&tx, AeEvent::PresenceChecked(p));
+    });
+}
+
+fn deliver(app: &mut App, platform: &mut Platform<AppEvent>, t: PendingToast, hold: bool) {
+    let PendingToast {
+        thread,
+        text,
+        question,
+    } = t;
+    let thread = thread.as_str();
+    let text = text.as_str();
     let mut actions = vec![(format!("ae:open:{thread}"), "Open".to_string())];
     let summary = if question.is_some() {
         "Aetheris asks"
@@ -762,7 +865,15 @@ fn notify(
         created: Instant::now(),
         wall_time: 0,
     };
-    app.store.push(n);
+    if hold {
+        info!(
+            thread,
+            "aetheris toast held: the owner is using another client"
+        );
+        app.store.push_quiet(n);
+    } else {
+        app.store.push(n);
+    }
     crate::status::sync_toasts(app);
     app.sync_toast_surface(platform);
 }
@@ -1068,6 +1179,7 @@ fn on_channel(app: &mut App, platform: &mut Platform<AppEvent>, ev: ChannelEvent
         ChannelEvent::Hello { actions, .. } => {
             info!(?actions, "aetheris device channel open");
         }
+        ChannelEvent::Presence(p) => set_presence(app, p),
         ChannelEvent::Cancel { rid } => {
             app.ae.requests.retain(|r| r.rid != rid);
             app.state.approvals.retain(|a| a.rid != rid);
