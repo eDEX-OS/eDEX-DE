@@ -185,6 +185,26 @@ impl Phone {
         Ok(id)
     }
 
+    /// Reach the laptop through the relay: register the pair, join it, and bring up a `relay`
+    /// link for every epoch. Returns when the relay connection ends.
+    pub async fn connect_relay(&self, url: &str) -> anyhow::Result<()> {
+        let pair_id = link_proto::pairing::pair_id(&self.p.laptop_fp, &self.p.identity.fp)?;
+        let mut relay = crate::relay::Relay::connect(url, Some(&self.p.identity)).await?;
+        relay
+            .register_until_active(&pair_id, &self.p.laptop_fp)
+            .await?;
+        let (tx, mut rx) = mpsc::channel(4);
+        let runner = tokio::spawn(async move { relay.run(&pair_id, false, tx).await });
+        while let Some(e) = rx.recv().await {
+            let me = self.clone();
+            tokio::spawn(async move {
+                let _ = me.connect(e.stream, "relay").await;
+            });
+        }
+        runner.abort();
+        Ok(())
+    }
+
     async fn on_envelope(&self, id: u64, env: Envelope) {
         let mut g = self.inner.lock().await;
         let incoming = g.session.receive(env);

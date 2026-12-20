@@ -28,6 +28,10 @@ type request struct {
 	Conversation string          `json:"conversation,omitempty"`
 	To           string          `json:"to,omitempty"`
 	Text         string          `json:"text,omitempty"`
+	// pair_google: the Google session cookies of messages.google.com and the BotGuard token
+	// minted in that page (libgm.BotGuardExtractJS).
+	Cookies  map[string]string `json:"cookies,omitempty"`
+	BotGuard string            `json:"botguard,omitempty"`
 }
 
 var (
@@ -163,6 +167,43 @@ func (s *sidecar) pair(id string) {
 	emit("error", id, map[string]any{"error": "pairing timed out"})
 }
 
+// pairGoogle pairs through the Google account (Google Messages' "Device pairing" with account
+// sign-in): an emoji is shown here and the user taps the same emoji on the phone.
+func (s *sidecar) pairGoogle(id string, cookies map[string]string, botguard string) {
+	auth := libgm.NewAuthData()
+	auth.SetCookies(cookies)
+	s.newClient(auth)
+	if err := s.cli.FetchConfig(s.ctx); err != nil {
+		emit("error", id, map[string]any{"error": "config: " + err.Error()})
+		return
+	}
+	var token *libgm.BotGuardToken
+	if botguard != "" {
+		t, err := libgm.ParseBotGuardToken(botguard)
+		if err != nil {
+			emit("error", id, map[string]any{"error": "botguard: " + err.Error()})
+			return
+		}
+		token = t
+	}
+	emoji, sess, err := s.cli.StartGaiaPairing(s.ctx, s.ctx, token)
+	if err != nil {
+		emit("error", id, map[string]any{"error": "start: " + err.Error()})
+		return
+	}
+	emit("emoji", id, map[string]any{"emoji": emoji, "image": libgm.GetEmojiSVG(emoji)})
+	phone, err := s.cli.FinishGaiaPairing(s.ctx, sess)
+	if err != nil {
+		emit("error", id, map[string]any{"error": "finish: " + err.Error()})
+		return
+	}
+	emit("paired", id, map[string]any{"phone": phone})
+	s.emitSession()
+	if err := s.cli.Connect(s.ctx); err != nil {
+		emit("error", id, map[string]any{"error": "connect: " + err.Error()})
+	}
+}
+
 func (s *sidecar) load(id string, blob json.RawMessage) {
 	auth := libgm.NewAuthData()
 	if err := json.Unmarshal(blob, auth); err != nil {
@@ -282,13 +323,15 @@ func main() {
 			emit("error", "", map[string]any{"error": "bad request: " + err.Error()})
 			continue
 		}
-		if r.Cmd != "pair" && r.Cmd != "load" && (s.cli == nil || !s.cli.IsLoggedIn()) {
+		if r.Cmd != "pair" && r.Cmd != "pair_google" && r.Cmd != "load" && (s.cli == nil || !s.cli.IsLoggedIn()) {
 			emit("error", r.ID, map[string]any{"error": "not paired"})
 			continue
 		}
 		switch r.Cmd {
 		case "pair":
 			go s.pair(r.ID)
+		case "pair_google":
+			go s.pairGoogle(r.ID, r.Cookies, r.BotGuard)
 		case "load":
 			s.load(r.ID, r.Session)
 		case "conversations":

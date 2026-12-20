@@ -19,6 +19,7 @@ members = [
     "link-proto",
     "link-net",
     "link-daemon",
+    "link-relay",
 ]
 resolver = "2"
 

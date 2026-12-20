@@ -83,6 +83,17 @@ impl Identity {
         })
     }
 
+    /// ECDSA P-256 / SHA-256 signature (DER) over `msg` with the device key (relay auth, §10.1).
+    pub fn sign(&self, msg: &[u8]) -> Result<Vec<u8>> {
+        use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+        let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &self.key_der)
+            .map_err(|e| Error::Cert(format!("key: {e}")))?;
+        let sig = kp
+            .sign(&aws_lc_rs::rand::SystemRandom::new(), msg)
+            .map_err(|e| Error::Cert(format!("sign: {e}")))?;
+        Ok(sig.as_ref().to_vec())
+    }
+
     fn cert_chain(&self) -> Vec<CertificateDer<'static>> {
         vec![CertificateDer::from(self.cert_der.clone())]
     }

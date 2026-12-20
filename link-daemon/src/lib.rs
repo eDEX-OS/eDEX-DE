@@ -10,6 +10,7 @@
 pub mod control;
 pub mod net;
 pub mod phone;
+pub mod relay;
 pub mod store;
 
 use std::collections::HashMap;
@@ -722,6 +723,9 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let ctl = control::serve(cfg.control_socket.clone(), shared.clone()).await?;
     tokio::spawn(lan);
     tokio::spawn(ctl);
+    if let Some(url) = cfg.relay.clone() {
+        tokio::spawn(relay::laptop_task(url, shared.clone()));
+    }
     mgr.run(rx).await;
     Ok(())
 }
