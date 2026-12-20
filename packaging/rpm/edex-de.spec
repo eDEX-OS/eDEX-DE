@@ -87,6 +87,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sun Dec 20 2026 eDEX-OS <edex-de@github.com> - 4.12.1-1
+- Super+Alt no longer opens the launcher; Wispr processing state
+
 * Sun Dec 20 2026 eDEX-OS <edex-de@github.com> - 4.12.0-1
 - Wispr Flow runs stock; bubble follows its real state
 

@@ -62,7 +62,18 @@ pub fn show_osd(
     app.sync_toast_surface(platform);
 }
 
+/// A Super release this soon after another shortcut belongs to that combination (Super+Alt, …):
+/// Hyprland's release bind for Super alone still fires after a modifier combination.
+const SUPER_TAP_GUARD: std::time::Duration = std::time::Duration::from_millis(1200);
+
 pub(crate) fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Request) -> Response {
+    match &req {
+        Request::Action { name } if name == "launcher-tap" => {}
+        Request::Toggle { .. } | Request::Show { .. } | Request::Action { .. } => {
+            app.last_shortcut = Some(std::time::Instant::now());
+        }
+        _ => {}
+    }
     match req {
         Request::Ping => Response::with_data(
             serde_json::json!({"version": app.state.version, "uptime_secs": app.started.elapsed().as_secs()}),
@@ -224,6 +235,20 @@ pub(crate) fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Requ
             }
         }
         Request::Action { name } => match name.as_str() {
+            // Tap of Super alone (its release bind): the launcher, unless Super was just part of
+            // a combination.
+            "launcher-tap" => {
+                if app
+                    .last_shortcut
+                    .is_some_and(|t| t.elapsed() < SUPER_TAP_GUARD)
+                {
+                    tracing::info!("Super released after a combination: no launcher");
+                } else {
+                    let kind = desktop_kind(app, OverlayKind::Launcher);
+                    app.toggle_overlay(platform, kind);
+                }
+                Response::ok()
+            }
             "install" => {
                 let _ = launcher::runner::spawn_detached("edex-install", app.hypr.is_some());
                 Response::ok()

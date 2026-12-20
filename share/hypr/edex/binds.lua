@@ -6,8 +6,9 @@ local ipc = function(args)
 end
 
 -- Shell overlays. Tapping the Super (Windows) key on its own opens the launcher; it fires on
--- release and not when Super is used in a combination.
-hl.bind(mod .. " + Super_L", ipc("toggle launcher"), { release = true, description = "Launcher (tap Super)" })
+-- release. Hyprland still fires it after a combination with another modifier (Super+Alt), so
+-- eDEX ignores a tap that comes right after another shortcut (`launcher-tap`).
+hl.bind(mod .. " + Super_L", ipc("action launcher-tap"), { release = true, description = "Launcher (tap Super)" })
 hl.bind(mod .. " + space", ipc("toggle launcher"), { description = "Launcher" })
 hl.bind(mod .. " + comma", ipc("toggle settings"), { description = "Settings" })
 hl.bind(mod .. " + S", ipc("toggle settings"), { description = "Settings" })
