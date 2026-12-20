@@ -26,6 +26,9 @@ pub fn required_height(state: &ShellState, line: f32) -> f32 {
     if state.osd.is_some() {
         h += line * 3.0 + 8.0;
     }
+    if let Some(w) = &state.wispr {
+        h += wispr_height(w, line) + 8.0;
+    }
     h + 8.0
 }
 
@@ -74,6 +77,12 @@ pub fn draw(ctx: &mut Ctx, area: Rect, state: &ShellState) {
     let line = ctx.line();
     let mut y = area.y + 8.0;
     let x = area.right() - TOAST_W - 8.0;
+
+    if let Some(w) = &state.wispr {
+        let h = wispr_height(w, line);
+        draw_wispr(ctx, Rect::new(x, y, TOAST_W, h), w, state.now);
+        y += h + 8.0;
+    }
 
     if let Some(osd) = &state.osd {
         // A negative value is a plain message (preset switched, recording, …): no meter.
@@ -210,4 +219,58 @@ fn draw_toast(ctx: &mut Ctx, toast: &crate::state::ToastView, x: f32, y: f32) ->
         );
     }
     h
+}
+
+fn wispr_height(w: &crate::state::WisprView, line: f32) -> f32 {
+    match w.phase {
+        crate::state::WisprPhase::Result | crate::state::WisprPhase::Error => line * 3.4 + 12.0,
+        _ => line + 20.0,
+    }
+}
+
+/// The Wispr Flow bubble: a quiet pill with a breathing dot while listening, then the text
+/// Wispr typed.
+fn draw_wispr(ctx: &mut Ctx, r: Rect, w: &crate::state::WisprView, now: std::time::Instant) {
+    use crate::state::WisprPhase;
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    let fill = ctx.tint(t.border, 0.06);
+    ctx.scene.fill_rounded(r, fill, r.h.min(line + 20.0) / 2.0);
+    ctx.scene.stroke(r, with_alpha(t.border, 0.35), 1.0);
+    let secs = now.saturating_duration_since(w.since).as_secs_f32();
+    let (dot, title, color) = match w.phase {
+        WisprPhase::Starting => ("◌", "WISPR · starting…".to_string(), t.text_secondary),
+        WisprPhase::Listening => {
+            let on = ((secs * 2.0) as u32).is_multiple_of(2);
+            (
+                if on { "●" } else { "○" },
+                format!("LISTENING  {:.0}s", secs),
+                t.error,
+            )
+        }
+        WisprPhase::Working => ("◐", "WISPR · writing…".to_string(), t.border),
+        WisprPhase::Result => ("✓", "WISPR · typed".to_string(), t.border),
+        WisprPhase::Error => ("!", "WISPR".to_string(), t.warning),
+    };
+    let row = Rect::new(r.x + 14.0, r.y + 10.0, r.w - 28.0, line);
+    ctx.scene.text_bold(
+        Rect::new(row.x, row.y, 18.0, line),
+        ctx.font(),
+        color,
+        Align::Left,
+        dot,
+    );
+    ctx.scene.text_bold(
+        Rect::new(row.x + 22.0, row.y, row.w - 22.0, line),
+        small,
+        t.text_primary,
+        Align::Left,
+        title,
+    );
+    if matches!(w.phase, WisprPhase::Result | WisprPhase::Error) && !w.text.is_empty() {
+        let body = Rect::new(r.x + 14.0, r.y + line + 14.0, r.w - 28.0, line * 2.2);
+        ctx.scene
+            .paragraph(body, small, t.text_secondary, w.text.clone());
+    }
 }

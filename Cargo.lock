@@ -703,6 +703,7 @@ dependencies = [
  "ui",
  "ureq",
  "xkbcommon 0.9.0",
+ "zbus",
 ]
 
 [[package]]

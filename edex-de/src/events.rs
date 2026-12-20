@@ -24,6 +24,8 @@ pub enum AppEvent {
     LaunchFailed(launcher::runner::LaunchFailure),
     /// A file copy/move (drag and drop) finished.
     FileOp(crate::dnd::OpDone),
+    /// Wispr Flow dictation state or result.
+    Wispr(crate::wispr::WisprEvent),
     /// An update check finished.
     Update(crate::updater::UpdateEvent),
     /// The wallpaper finished loading.

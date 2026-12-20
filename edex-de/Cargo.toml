@@ -13,6 +13,7 @@ name = "edex-de"
 path = "src/main.rs"
 
 [dependencies]
+zbus = { workspace = true }
 platform = { path = "../platform" }
 renderer = { path = "../renderer" }
 ui = { path = "../ui" }
