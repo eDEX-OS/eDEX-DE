@@ -32,6 +32,8 @@ type request struct {
 	// minted in that page (libgm.BotGuardExtractJS).
 	Cookies  map[string]string `json:"cookies,omitempty"`
 	BotGuard string            `json:"botguard,omitempty"`
+	// Index of the Google account in a multi-login browser session ("1" for /u/1/).
+	AuthUser string `json:"auth_user,omitempty"`
 }
 
 var (
@@ -169,9 +171,10 @@ func (s *sidecar) pair(id string) {
 
 // pairGoogle pairs through the Google account (Google Messages' "Device pairing" with account
 // sign-in): an emoji is shown here and the user taps the same emoji on the phone.
-func (s *sidecar) pairGoogle(id string, cookies map[string]string, botguard string) {
+func (s *sidecar) pairGoogle(id string, cookies map[string]string, botguard, authUser string) {
 	auth := libgm.NewAuthData()
 	auth.SetCookies(cookies)
+	auth.AuthUser = authUser
 	s.newClient(auth)
 	if err := s.cli.FetchConfig(s.ctx); err != nil {
 		emit("error", id, map[string]any{"error": "config: " + err.Error()})
@@ -331,7 +334,7 @@ func main() {
 		case "pair":
 			go s.pair(r.ID)
 		case "pair_google":
-			go s.pairGoogle(r.ID, r.Cookies, r.BotGuard)
+			go s.pairGoogle(r.ID, r.Cookies, r.BotGuard, r.AuthUser)
 		case "load":
 			s.load(r.ID, r.Session)
 		case "conversations":
