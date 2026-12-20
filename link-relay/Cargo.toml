@@ -1,0 +1,32 @@
+[package]
+name = "link-relay"
+description = "edex-link-relay: the blind WebSocket relay of eDEX Link (PROTOCOL.md §10)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "edex-link-relay"
+path = "src/main.rs"
+
+[dependencies]
+link-proto = { path = "../link-proto" }
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+futures-util = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
+rustls-pki-types = "1"
+getrandom = "0.2"
+
+[dev-dependencies]
+link-net = { path = "../link-net" }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake", "connect"] }

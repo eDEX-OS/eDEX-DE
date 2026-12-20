@@ -1,0 +1,22 @@
+--- a/vendor/go.mau.fi/mautrix-gmessages/pkg/libgm/client.go
++++ b/vendor/go.mau.fi/mautrix-gmessages/pkg/libgm/client.go
+@@ -51,6 +51,9 @@
+ 	PairingID    uuid.UUID `json:"pairing_id,omitempty"`
+ 
+ 	Cookies     map[string]string `json:"cookies,omitempty"`
++	// eDEX Link patch: which signed-in Google account of a multi-login browser session to act
++	// as ("X-Goog-AuthUser"; empty = the first account).
++	AuthUser string `json:"auth_user,omitempty"`
+ 	CookiesLock sync.RWMutex      `json:"-"`
+ }
+ 
+@@ -97,6 +100,9 @@
+ 	for name, value := range ad.Cookies {
+ 		req.AddCookie(&http.Cookie{Name: name, Value: value})
+ 	}
++	if ad.AuthUser != "" {
++		req.Header.Set("X-Goog-AuthUser", ad.AuthUser)
++	}
+ 	sapisid, ok := ad.Cookies["SAPISID"]
+ 	if ok {
+ 		req.Header.Set("Authorization", SAPISIDHash(util.MessagesBaseURL, sapisid))

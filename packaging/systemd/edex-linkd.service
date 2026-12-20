@@ -1,0 +1,17 @@
+[Unit]
+Description=eDEX Link daemon (phone link: texts, notifications, files, clipboard)
+Documentation=https://github.com/eDEX-OS/eDEX-DE/blob/master/docs/link/PROTOCOL.md
+# Not tied to the graphical session: transfers and message sync keep running when the shell
+# restarts. Started by edex-de when eDEX Link is turned on.
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/edex-linkd
+Restart=on-failure
+RestartSec=2
+Environment=EDEX_LINK_LOG=info
+Slice=app.slice
+
+[Install]
+WantedBy=default.target

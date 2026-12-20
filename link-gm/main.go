@@ -1,0 +1,367 @@
+// edex-link-gm: Google Messages (libgm) sidecar for eDEX Link. JSON lines over stdin/stdout.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/rs/zerolog"
+	"go.mau.fi/util/exhttp"
+
+	"go.mau.fi/mautrix-gmessages/pkg/libgm"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/events"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
+)
+
+type request struct {
+	Cmd          string          `json:"cmd"`
+	ID           string          `json:"id,omitempty"`
+	Session      json.RawMessage `json:"session,omitempty"`
+	Limit        int64           `json:"limit,omitempty"`
+	Conversation string          `json:"conversation,omitempty"`
+	To           string          `json:"to,omitempty"`
+	Text         string          `json:"text,omitempty"`
+	// pair_google: the Google session cookies of messages.google.com and the BotGuard token
+	// minted in that page (libgm.BotGuardExtractJS).
+	Cookies  map[string]string `json:"cookies,omitempty"`
+	BotGuard string            `json:"botguard,omitempty"`
+	// Index of the Google account in a multi-login browser session ("1" for /u/1/).
+	AuthUser string `json:"auth_user,omitempty"`
+}
+
+var (
+	outMu sync.Mutex
+	out   = json.NewEncoder(os.Stdout)
+)
+
+func emit(event string, id string, fields map[string]any) {
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	fields["event"] = event
+	if id != "" {
+		fields["id"] = id
+	}
+	outMu.Lock()
+	defer outMu.Unlock()
+	_ = out.Encode(fields)
+}
+
+type sidecar struct {
+	log    zerolog.Logger
+	cli    *libgm.Client
+	mu     sync.Mutex
+	sims   []*gmproto.SIMCard
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func (s *sidecar) newClient(auth *libgm.AuthData) {
+	if s.cli != nil {
+		s.cli.Disconnect()
+	}
+	s.cli = libgm.NewClient(auth, nil, s.log, exhttp.ClientSettings{})
+	s.cli.SetEventHandler(s.onEvent)
+}
+
+func (s *sidecar) emitSession() {
+	blob, err := json.Marshal(s.cli.AuthData)
+	if err != nil {
+		emit("error", "", map[string]any{"error": "session: " + err.Error()})
+		return
+	}
+	emit("session", "", map[string]any{"session": json.RawMessage(blob)})
+}
+
+func (s *sidecar) onEvent(evt any) {
+	switch e := evt.(type) {
+	case *events.ClientReady:
+		emit("ready", "", map[string]any{"conversations": len(e.Conversations)})
+	case *events.AuthTokenRefreshed:
+		s.emitSession()
+	case *gmproto.Settings:
+		s.mu.Lock()
+		s.sims = e.GetSIMCards()
+		s.mu.Unlock()
+		var own []string
+		for _, sim := range e.GetSIMCards() {
+			if n := sim.GetSIMData().GetFormattedPhoneNumber(); n != "" {
+				own = append(own, n)
+			}
+		}
+		emit("settings", "", map[string]any{"own_numbers": own, "sims": len(e.GetSIMCards())})
+	case *libgm.WrappedMessage:
+		emit("message", "", map[string]any{"message": messageJSON(e.Message)})
+	case *events.PhoneNotResponding:
+		emit("phone", "", map[string]any{"responding": false})
+	case *events.PhoneRespondingAgain:
+		emit("phone", "", map[string]any{"responding": true})
+	case *events.ListenFatalError:
+		emit("error", "", map[string]any{"error": "listen: " + e.Error.Error(), "fatal": true})
+	case *gmproto.RevokePairData:
+		emit("unpaired", "", map[string]any{"by": "phone"})
+	default:
+		s.log.Debug().Type("type", evt).Msg("event")
+	}
+}
+
+func messageJSON(m *gmproto.Message) map[string]any {
+	text := ""
+	var parts []map[string]any
+	for _, info := range m.GetMessageInfo() {
+		if c := info.GetMessageContent(); c != nil {
+			if text != "" {
+				text += "\n"
+			}
+			text += c.GetContent()
+		}
+		if media := info.GetMediaContent(); media != nil {
+			parts = append(parts, map[string]any{"name": media.GetMediaName(), "mime": media.GetMimeType(), "size": media.GetSize()})
+		}
+	}
+	return map[string]any{
+		"id":           m.GetMessageID(),
+		"conversation": m.GetConversationID(),
+		"from_me":      m.GetSenderParticipant().GetIsMe(),
+		"sender":       m.GetParticipantID(),
+		"text":         text,
+		"time":         m.GetTimestamp() / 1000, // µs → ms
+		"status":       m.GetMessageStatus().GetStatus().String(),
+		"attachments":  parts,
+	}
+}
+
+func (s *sidecar) pair(id string) {
+	s.newClient(libgm.NewAuthData())
+	paired := make(chan *gmproto.PairedData, 1)
+	cb := func(d *gmproto.PairedData) { paired <- d }
+	s.cli.PairCallback.Store(&cb)
+	if err := s.cli.FetchConfig(s.ctx); err != nil {
+		emit("error", id, map[string]any{"error": "config: " + err.Error()})
+		return
+	}
+	qr, err := s.cli.StartLogin(s.ctx)
+	if err != nil {
+		emit("error", id, map[string]any{"error": "start: " + err.Error()})
+		return
+	}
+	emit("qr", id, map[string]any{"url": qr})
+	for tries := 0; tries < 10; tries++ {
+		select {
+		case d := <-paired:
+			emit("paired", id, map[string]any{"phone": d.GetMobile().GetSourceID()})
+			s.emitSession()
+			s.reconnectFresh(id)
+			return
+		case <-time.After(30 * time.Second):
+			qr, err = s.cli.RefreshPhoneRelay()
+			if err != nil {
+				emit("error", id, map[string]any{"error": "refresh: " + err.Error()})
+				return
+			}
+			emit("qr", id, map[string]any{"url": qr})
+		}
+	}
+	emit("error", id, map[string]any{"error": "pairing timed out"})
+}
+
+// pairGoogle pairs through the Google account (Google Messages' "Device pairing" with account
+// sign-in): an emoji is shown here and the user taps the same emoji on the phone.
+func (s *sidecar) pairGoogle(id string, cookies map[string]string, botguard, authUser string) {
+	auth := libgm.NewAuthData()
+	auth.SetCookies(cookies)
+	auth.AuthUser = authUser
+	s.newClient(auth)
+	if err := s.cli.FetchConfig(s.ctx); err != nil {
+		emit("error", id, map[string]any{"error": "config: " + err.Error()})
+		return
+	}
+	var token *libgm.BotGuardToken
+	if botguard != "" {
+		t, err := libgm.ParseBotGuardToken(botguard)
+		if err != nil {
+			emit("error", id, map[string]any{"error": "botguard: " + err.Error()})
+			return
+		}
+		token = t
+	}
+	emoji, sess, err := s.cli.StartGaiaPairing(s.ctx, s.ctx, token)
+	if err != nil {
+		emit("error", id, map[string]any{"error": "start: " + err.Error()})
+		return
+	}
+	emit("emoji", id, map[string]any{"emoji": emoji, "image": libgm.GetEmojiSVG(emoji)})
+	phone, err := s.cli.FinishGaiaPairing(s.ctx, sess)
+	if err != nil {
+		emit("error", id, map[string]any{"error": "finish: " + err.Error()})
+		return
+	}
+	emit("paired", id, map[string]any{"phone": phone})
+	s.emitSession()
+	s.reconnectFresh(id)
+}
+
+// reconnectFresh drops the pairing client and connects a new one from the saved session, as the
+// phone expects (reusing the pairing client leaves the phone not answering requests).
+func (s *sidecar) reconnectFresh(id string) {
+	auth := s.cli.AuthData
+	s.cli.Disconnect()
+	time.Sleep(2 * time.Second)
+	s.newClient(auth)
+	if err := s.cli.Connect(s.ctx); err != nil {
+		emit("error", id, map[string]any{"error": "connect: " + err.Error()})
+	}
+}
+
+func (s *sidecar) load(id string, blob json.RawMessage) {
+	auth := libgm.NewAuthData()
+	if err := json.Unmarshal(blob, auth); err != nil {
+		emit("error", id, map[string]any{"error": "session: " + err.Error()})
+		return
+	}
+	s.newClient(auth)
+	if err := s.cli.Connect(s.ctx); err != nil {
+		emit("error", id, map[string]any{"error": "connect: " + err.Error()})
+	}
+}
+
+func (s *sidecar) conversations(id string, limit int64) {
+	if limit <= 0 {
+		limit = 25
+	}
+	resp, err := s.cli.ListConversations(s.ctx, &gmproto.ListConversationsRequest{Count: limit, Folder: gmproto.ListConversationsRequest_INBOX})
+	if err != nil {
+		emit("error", id, map[string]any{"error": "list: " + err.Error()})
+		return
+	}
+	items := []map[string]any{}
+	for _, c := range resp.GetConversations() {
+		items = append(items, map[string]any{
+			"id":      c.GetConversationID(),
+			"name":    c.GetName(),
+			"snippet": c.GetLatestMessage().GetDisplayContent(),
+			"time":    c.GetLastMessageTimestamp() / 1000,
+			"unread":  c.GetUnread(),
+			"rcs":     c.GetType() == gmproto.ConversationType_RCS,
+		})
+	}
+	emit("conversations", id, map[string]any{"items": items})
+}
+
+func (s *sidecar) messages(id, conv string, limit int64) {
+	if limit <= 0 {
+		limit = 50
+	}
+	resp, err := s.cli.FetchMessages(s.ctx, conv, limit, nil)
+	if err != nil {
+		emit("error", id, map[string]any{"error": "fetch: " + err.Error()})
+		return
+	}
+	items := []map[string]any{}
+	for _, m := range resp.GetMessages() {
+		items = append(items, messageJSON(m))
+	}
+	emit("messages", id, map[string]any{"conversation": conv, "items": items})
+}
+
+func (s *sidecar) send(id, conv, to, text string) {
+	var c *gmproto.Conversation
+	var err error
+	if conv == "" {
+		var r *gmproto.GetOrCreateConversationResponse
+		r, err = s.cli.GetOrCreateConversation(s.ctx, &gmproto.GetOrCreateConversationRequest{
+			Numbers: []*gmproto.ContactNumber{{MysteriousInt: 7, Number: to, Number2: to}},
+		})
+		c = r.GetConversation()
+	} else {
+		c, err = s.cli.GetConversation(s.ctx, conv)
+	}
+	if err != nil || c == nil {
+		emit("sent", id, map[string]any{"ok": false, "error": fmt.Sprintf("conversation: %v", err)})
+		return
+	}
+	tmp := "tmp_" + uuid.NewString()[:12]
+	req := &gmproto.SendMessageRequest{
+		ConversationID: c.GetConversationID(),
+		MessagePayload: &gmproto.MessagePayload{
+			TmpID:                 tmp,
+			MessagePayloadContent: &gmproto.MessagePayloadContent{MessageContent: &gmproto.MessageContent{Content: text}},
+			ConversationID:        c.GetConversationID(),
+			ParticipantID:         c.GetDefaultOutgoingID(),
+			TmpID2:                tmp,
+		},
+		SIMPayload: s.simFor(c),
+		TmpID:      tmp,
+	}
+	resp, err := s.cli.SendMessage(s.ctx, req)
+	if err != nil {
+		emit("sent", id, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	ok := resp.GetStatus() == gmproto.SendMessageResponse_SUCCESS
+	emit("sent", id, map[string]any{"ok": ok, "status": resp.GetStatus().String(), "conversation": c.GetConversationID()})
+}
+
+func (s *sidecar) simFor(c *gmproto.Conversation) *gmproto.SIMPayload {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sim := range s.sims {
+		if sim.GetSIMParticipant().GetID() == c.GetDefaultOutgoingID() {
+			return sim.GetSIMData().GetSIMPayload()
+		}
+	}
+	if len(s.sims) > 0 {
+		return s.sims[0].GetSIMData().GetSIMPayload()
+	}
+	return nil
+}
+
+func main() {
+	level := zerolog.WarnLevel
+	if os.Getenv("EDEX_LINK_GM_DEBUG") != "" {
+		level = zerolog.DebugLevel
+	}
+	s := &sidecar{log: zerolog.New(os.Stderr).Level(level).With().Timestamp().Logger()}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	emit("hello", "", map[string]any{"version": "0.1.0", "libgm": "v0.2612.0"})
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(make([]byte, 1<<20), 16<<20)
+	for in.Scan() {
+		var r request
+		if err := json.Unmarshal(in.Bytes(), &r); err != nil {
+			emit("error", "", map[string]any{"error": "bad request: " + err.Error()})
+			continue
+		}
+		if r.Cmd != "pair" && r.Cmd != "pair_google" && r.Cmd != "load" && (s.cli == nil || !s.cli.IsLoggedIn()) {
+			emit("error", r.ID, map[string]any{"error": "not paired"})
+			continue
+		}
+		switch r.Cmd {
+		case "pair":
+			go s.pair(r.ID)
+		case "pair_google":
+			go s.pairGoogle(r.ID, r.Cookies, r.BotGuard, r.AuthUser)
+		case "load":
+			s.load(r.ID, r.Session)
+		case "conversations":
+			go s.conversations(r.ID, r.Limit)
+		case "messages":
+			go s.messages(r.ID, r.Conversation, r.Limit)
+		case "send":
+			go s.send(r.ID, r.Conversation, r.To, r.Text)
+		case "unpair":
+			err := s.cli.Unpair(s.ctx)
+			emit("unpaired", r.ID, map[string]any{"by": "laptop", "error": fmt.Sprint(err)})
+		default:
+			emit("error", r.ID, map[string]any{"error": "unknown cmd " + r.Cmd})
+		}
+	}
+	s.cancel()
+}

@@ -16,6 +16,10 @@ members = [
     "system",
     "desktop-bus",
     "aetheris-client",
+    "link-proto",
+    "link-net",
+    "link-daemon",
+    "link-relay",
 ]
 resolver = "2"
 

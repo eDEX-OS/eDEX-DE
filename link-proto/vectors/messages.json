@@ -1,0 +1,463 @@
+[
+  {
+    "b": {
+      "app": "edex-linkd 4.13.0",
+      "device_id": "0123456789abcdef0123456789abcdef",
+      "features": [
+        "status",
+        "notif",
+        "clip",
+        "files",
+        "find",
+        "texts",
+        "media",
+        "calls"
+      ],
+      "kind": "laptop",
+      "last_rx": 40,
+      "link": "lan",
+      "min_proto": 1,
+      "name": "nullsector",
+      "proto": 1,
+      "session": "9f86d081884c7d659a2feaa0c55ad015"
+    },
+    "t": "hello"
+  },
+  {
+    "b": {
+      "session": "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    },
+    "t": "session.reset"
+  },
+  {
+    "b": {},
+    "t": "ack"
+  },
+  {
+    "b": {
+      "n": 7
+    },
+    "t": "ping"
+  },
+  {
+    "b": {
+      "n": 7
+    },
+    "t": "pong"
+  },
+  {
+    "b": {
+      "bt": {
+        "addr": "AA:BB:CC:DD:EE:FF",
+        "psm": 0,
+        "rfcomm_uuid": "8f3c0f5e-4c1a-4f2b-9d0e-6e1d2a7b3c10"
+      },
+      "lan": [
+        {
+          "host": "192.168.25.77",
+          "port": 47820
+        }
+      ],
+      "relay": {
+        "url": "wss://link-relay.aricummings.com/v1"
+      },
+      "tailnet": [
+        {
+          "host": "100.90.62.61",
+          "port": 47820
+        },
+        {
+          "host": "nullsector.tail1234.ts.net",
+          "port": 47820
+        }
+      ]
+    },
+    "t": "link.candidates"
+  },
+  {
+    "b": {
+      "link": "bt"
+    },
+    "t": "link.use"
+  },
+  {
+    "b": {
+      "bulk_max_bt_bytes": 26214400,
+      "keepalive_s": 240
+    },
+    "t": "link.policy"
+  },
+  {
+    "b": {
+      "freq": 5180,
+      "host": "192.168.49.1",
+      "mode": "p2p",
+      "passphrase": "k9Qm2vLr",
+      "port": 47820,
+      "ssid": "DIRECT-xy-eDEX"
+    },
+    "t": "link.p2p.offer"
+  },
+  {
+    "b": {
+      "error": "group failed",
+      "ok": false
+    },
+    "t": "link.p2p.result"
+  },
+  {
+    "b": {
+      "app": "edex-launcher 0.2.0",
+      "code": "7k3mq9xw2p",
+      "device_id": "fedcba9876543210fedcba9876543210",
+      "model": "Pixel 11 Pro XL",
+      "name": "Pixel 11 Pro XL",
+      "os": "Android 17"
+    },
+    "t": "pair.request"
+  },
+  {
+    "b": {
+      "device_id": "0123456789abcdef0123456789abcdef",
+      "name": "nullsector",
+      "ok": true,
+      "pair_id": "0000000000000000000000000000000000000000000000000000000000000000",
+      "relay": "wss://link-relay.aricummings.com/v1",
+      "session": "9f86d081884c7d659a2feaa0c55ad015"
+    },
+    "t": "pair.result"
+  },
+  {
+    "b": {
+      "error": "code",
+      "ok": false
+    },
+    "t": "pair.result"
+  },
+  {
+    "b": {},
+    "t": "pair.revoke"
+  },
+  {
+    "b": {
+      "code": "proto",
+      "message": "needs protocol 2",
+      "ref": 12
+    },
+    "t": "error"
+  },
+  {
+    "b": {
+      "charging": true,
+      "level": 64,
+      "plugged": "usb"
+    },
+    "t": "status.battery"
+  },
+  {
+    "b": {
+      "carrier": "Mint",
+      "dnd": false,
+      "network": "cell",
+      "ringer": "vibrate",
+      "signal": 3
+    },
+    "t": "status.device"
+  },
+  {
+    "b": {
+      "battery": null,
+      "charging": null,
+      "locked": false
+    },
+    "t": "status.laptop"
+  },
+  {
+    "b": {
+      "actions": [
+        {
+          "id": "0",
+          "input": true,
+          "title": "Reply"
+        },
+        {
+          "id": "1",
+          "input": false,
+          "title": "Mark as read"
+        }
+      ],
+      "app": "WhatsApp",
+      "group": "chat:sam",
+      "icon": null,
+      "key": "0|com.whatsapp|1|null|10123",
+      "ongoing": false,
+      "pkg": "com.whatsapp",
+      "silent": false,
+      "text": "Dinner at 8?",
+      "time": 1797800000000,
+      "title": "Sam"
+    },
+    "t": "notif.posted"
+  },
+  {
+    "b": {
+      "key": "0|com.whatsapp|1|null|10123"
+    },
+    "t": "notif.removed"
+  },
+  {
+    "b": {
+      "action": "0",
+      "key": "0|com.whatsapp|1|null|10123",
+      "text": "Sounds good"
+    },
+    "t": "notif.action"
+  },
+  {
+    "b": {
+      "key": "0|com.whatsapp|1|null|10123"
+    },
+    "t": "notif.dismiss"
+  },
+  {
+    "b": {
+      "before": null,
+      "limit": 50
+    },
+    "t": "text.threads.get"
+  },
+  {
+    "b": {
+      "more": true,
+      "threads": [
+        {
+          "addresses": [
+            "+15551234567"
+          ],
+          "id": "7",
+          "names": [
+            "Sam"
+          ],
+          "snippet": "On my way",
+          "time": 1797800000000,
+          "unread": 1
+        }
+      ]
+    },
+    "t": "text.threads"
+  },
+  {
+    "b": {
+      "before": 1797800000000,
+      "limit": 100,
+      "thread": "7"
+    },
+    "t": "text.messages.get"
+  },
+  {
+    "b": {
+      "messages": [
+        {
+          "address": "+15551234567",
+          "attachments": [
+            {
+              "id": "mms:45:1",
+              "mime": "image/jpeg",
+              "name": "IMG_0042.jpg",
+              "size": 81234
+            }
+          ],
+          "body": "On my way",
+          "from_me": false,
+          "id": "sms:123",
+          "status": "received",
+          "thread": "7",
+          "time": 1797800000000
+        }
+      ],
+      "more": false,
+      "thread": "7"
+    },
+    "t": "text.messages"
+  },
+  {
+    "b": {
+      "message": {
+        "address": "+15551234567",
+        "attachments": [
+          {
+            "id": "mms:45:1",
+            "mime": "image/jpeg",
+            "name": "IMG_0042.jpg",
+            "size": 81234
+          }
+        ],
+        "body": "On my way",
+        "from_me": false,
+        "id": "sms:123",
+        "status": "received",
+        "thread": "7",
+        "time": 1797800000000
+      }
+    },
+    "t": "text.received"
+  },
+  {
+    "b": {
+      "addresses": [
+        "+15551234567"
+      ],
+      "attachments": [],
+      "body": "See you soon",
+      "client_id": "c-0001"
+    },
+    "t": "text.send"
+  },
+  {
+    "b": {
+      "client_id": "c-0001",
+      "error": null,
+      "message": {
+        "address": "+15551234567",
+        "attachments": [
+          {
+            "id": "mms:45:1",
+            "mime": "image/jpeg",
+            "name": "IMG_0042.jpg",
+            "size": 81234
+          }
+        ],
+        "body": "On my way",
+        "from_me": false,
+        "id": "sms:123",
+        "status": "received",
+        "thread": "7",
+        "time": 1797800000000
+      },
+      "ok": true
+    },
+    "t": "text.send.result"
+  },
+  {
+    "b": {
+      "thread": "7"
+    },
+    "t": "text.read"
+  },
+  {
+    "b": {
+      "text": "https://edex-os.github.io",
+      "time": 1797800000000
+    },
+    "t": "clip.set"
+  },
+  {
+    "b": {
+      "on": true
+    },
+    "t": "find.ring"
+  },
+  {
+    "b": {
+      "ringing": true
+    },
+    "t": "find.state"
+  },
+  {
+    "b": {
+      "mime": "application/pdf",
+      "mtime": 1797800000000,
+      "name": "report.pdf",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "size": 1048576,
+      "xfer_id": "5f0c2a9e8b7d6c5e4f3a2b1c0d9e8f7a"
+    },
+    "t": "file.offer"
+  },
+  {
+    "b": {
+      "offset": 262144,
+      "xfer_id": "5f0c2a9e8b7d6c5e4f3a2b1c0d9e8f7a"
+    },
+    "t": "file.accept"
+  },
+  {
+    "b": {
+      "reason": "space",
+      "xfer_id": "5f0c2a9e8b7d6c5e4f3a2b1c0d9e8f7a"
+    },
+    "t": "file.reject"
+  },
+  {
+    "b": {
+      "received": 524288,
+      "xfer_id": "5f0c2a9e8b7d6c5e4f3a2b1c0d9e8f7a"
+    },
+    "t": "file.progress"
+  },
+  {
+    "b": {
+      "error": "sha256",
+      "ok": false,
+      "xfer_id": "5f0c2a9e8b7d6c5e4f3a2b1c0d9e8f7a"
+    },
+    "t": "file.done"
+  },
+  {
+    "b": {
+      "xfer_id": "5f0c2a9e8b7d6c5e4f3a2b1c0d9e8f7a"
+    },
+    "t": "file.cancel"
+  },
+  {
+    "b": {
+      "ref": "mms:45:1",
+      "xfer_id": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+    },
+    "t": "file.get"
+  },
+  {
+    "b": {
+      "sessions": [
+        {
+          "album": "Album",
+          "app": "Spotify",
+          "artist": "Artist",
+          "can": [
+            "play",
+            "pause",
+            "next",
+            "prev",
+            "seek"
+          ],
+          "duration_ms": 215000,
+          "id": "spotify",
+          "playing": true,
+          "position_ms": 61000,
+          "title": "Song"
+        }
+      ]
+    },
+    "t": "media.state"
+  },
+  {
+    "b": {
+      "action": "seek",
+      "id": "spotify",
+      "position_ms": 90000
+    },
+    "t": "media.control"
+  },
+  {
+    "b": {
+      "name": "Sam",
+      "number": null,
+      "state": "ringing"
+    },
+    "t": "call.state"
+  },
+  {
+    "b": {},
+    "t": "call.silence"
+  }
+]

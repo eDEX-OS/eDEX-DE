@@ -1,0 +1,297 @@
+//! Links over TCP (LAN and tailnet on port 47820): TLS accept with the shared policy, the pairing
+//! exchange for a new phone (PROTOCOL.md §7.2), then a link task per connection. The same
+//! [`run_link`] serves any other byte stream (Bluetooth RFCOMM, relay tunnel).
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
+use tracing::{info, warn};
+
+use link_proto::frame::{Decoder, Frame};
+use link_proto::{Envelope, HostPort, LinkCandidates, Message, PairResult};
+
+use crate::{Ev, LinkKind, LinkOut, Shared};
+
+static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
+
+/// Tailscale's address ranges (100.64.0.0/10, fd7a:115c:a1e0::/48).
+pub fn is_tailnet(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 100 && (o[1] & 0xc0) == 64
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+        }
+    }
+}
+
+pub async fn serve_tcp(
+    addr: SocketAddr,
+    shared: Shared,
+) -> anyhow::Result<impl std::future::Future<Output = ()>> {
+    let listener = TcpListener::bind(addr).await?;
+    info!(%addr, "listening");
+    Ok(async move {
+        loop {
+            match listener.accept().await {
+                Ok((stream, peer)) => {
+                    let _ = stream.set_nodelay(true);
+                    let kind = if is_tailnet(peer.ip().to_canonical()) {
+                        LinkKind::Tailnet
+                    } else {
+                        LinkKind::Lan
+                    };
+                    let shared = shared.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = accept_link(stream, kind, shared).await {
+                            info!(%peer, "connection ended: {e:#}");
+                        }
+                    });
+                }
+                Err(e) => {
+                    warn!("accept: {e}");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        }
+    })
+}
+
+/// TLS on an incoming stream of any kind, then pairing or a session link.
+pub async fn accept_link<S>(io: S, kind: LinkKind, shared: Shared) -> anyhow::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let policy = shared.policy.clone();
+    let accept: link_net::ClientPolicy = Arc::new(move |fp: &str| {
+        let p = policy.read().expect("policy");
+        p.paired.iter().any(|x| x == fp) || p.window_open().is_some()
+    });
+    let cfg = link_net::server_config(&shared.identity, accept)?;
+    let (tls, fp) =
+        tokio::time::timeout(Duration::from_secs(15), link_net::accept(cfg, io)).await??;
+    let paired = shared.policy.read().expect("policy").paired.contains(&fp);
+    let (mut rd, mut wr) = tokio::io::split(tls);
+    let mut dec = Decoder::default();
+    if !paired {
+        pair_exchange(&mut rd, &mut wr, &mut dec, &fp, &shared).await?;
+    }
+    run_link(rd, wr, dec, kind, fp, shared).await;
+    Ok(())
+}
+
+async fn read_frame<R: AsyncRead + Unpin>(rd: &mut R, dec: &mut Decoder) -> anyhow::Result<Frame> {
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        if let Some(f) = dec.next_frame()? {
+            return Ok(f);
+        }
+        let n = rd.read(&mut buf).await?;
+        if n == 0 {
+            anyhow::bail!("closed");
+        }
+        dec.push(&buf[..n]);
+    }
+}
+
+async fn write_frame<W: AsyncWrite + Unpin>(wr: &mut W, f: &Frame) -> anyhow::Result<()> {
+    wr.write_all(&f.encode()?).await?;
+    wr.flush().await?;
+    Ok(())
+}
+
+async fn pair_exchange<R, W>(
+    rd: &mut R,
+    wr: &mut W,
+    dec: &mut Decoder,
+    fp: &str,
+    shared: &Shared,
+) -> anyhow::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let Frame::Json(text) =
+        tokio::time::timeout(Duration::from_secs(30), read_frame(rd, dec)).await??
+    else {
+        anyhow::bail!("expected pair.request");
+    };
+    let Message::PairRequest(req) = Envelope::parse(&text)?.msg else {
+        anyhow::bail!("expected pair.request");
+    };
+    let code = shared
+        .policy
+        .read()
+        .expect("policy")
+        .window_open()
+        .map(|w| w.code.clone());
+    let refuse = |error: &str| {
+        Envelope::new(
+            0,
+            None,
+            Message::PairResult(PairResult {
+                ok: false,
+                error: Some(error.into()),
+                device_id: None,
+                name: None,
+                session: None,
+                pair_id: None,
+                relay: None,
+            }),
+        )
+    };
+    if code.as_deref() != Some(req.code.as_str()) {
+        write_frame(wr, &Frame::Json(refuse("code").to_json())).await?;
+        anyhow::bail!("wrong pairing code");
+    }
+    let sas = link_proto::pairing::sas(&shared.identity.fp, fp, &req.code)?;
+    info!(name = %req.name, %sas, "pairing request: confirm the code on the laptop");
+    let (tx, rx) = oneshot::channel();
+    shared
+        .tx
+        .send(Ev::PairPending {
+            fp: fp.to_string(),
+            req,
+            sas,
+            reply: tx,
+        })
+        .await?;
+    let result = tokio::time::timeout(Duration::from_secs(180), rx).await;
+    match result {
+        Ok(Ok(Some(res))) => {
+            write_frame(
+                wr,
+                &Frame::Json(Envelope::new(0, None, Message::PairResult(res)).to_json()),
+            )
+            .await?;
+            Ok(())
+        }
+        _ => {
+            write_frame(wr, &Frame::Json(refuse("rejected").to_json())).await?;
+            anyhow::bail!("pairing not confirmed");
+        }
+    }
+}
+
+/// A session link: frames to the manager, the manager's frames to the stream.
+pub async fn run_link<R, W>(
+    mut rd: R,
+    mut wr: W,
+    mut dec: Decoder,
+    kind: LinkKind,
+    fp: String,
+    shared: Shared,
+) where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let id = NEXT_LINK.fetch_add(1, Ordering::Relaxed);
+    let (tx, mut rx) = mpsc::channel::<LinkOut>(256);
+    if shared.tx.send(Ev::Up { id, kind, fp, tx }).await.is_err() {
+        return;
+    }
+    let mgr = shared.tx.clone();
+    let mut reader = tokio::spawn(async move {
+        while let Ok(frame) = read_frame(&mut rd, &mut dec).await {
+            if mgr.send(Ev::In { id, frame }).await.is_err() {
+                break;
+            }
+        }
+    });
+    let writer = async {
+        while let Some(out) = rx.recv().await {
+            let r = match out {
+                LinkOut::Json(j) => write_frame(&mut wr, &Frame::Json(j)).await,
+                LinkOut::Frame(f) => write_frame(&mut wr, &f).await,
+                LinkOut::Close => break,
+            };
+            if r.is_err() {
+                break;
+            }
+        }
+        let _ = wr.shutdown().await;
+    };
+    // The link ends when either direction ends (peer closed, manager closed it, write failed).
+    tokio::select! {
+        _ = writer => {}
+        _ = &mut reader => {}
+    }
+    reader.abort();
+    let _ = shared.tx.send(Ev::Down { id }).await;
+}
+
+/// This laptop's LAN and tailnet addresses (from `ip -j addr`) and MagicDNS name.
+pub fn local_candidates(port: u16) -> LinkCandidates {
+    let mut c = LinkCandidates::default();
+    let out = std::process::Command::new("ip")
+        .args(["-j", "addr"])
+        .output();
+    if let Ok(out) = out {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+            for iface in v.as_array().into_iter().flatten() {
+                let name = iface["ifname"].as_str().unwrap_or_default();
+                if name == "lo" || iface["operstate"] == "DOWN" {
+                    continue;
+                }
+                for a in iface["addr_info"].as_array().into_iter().flatten() {
+                    let Some(ip) = a["local"].as_str().and_then(|s| s.parse::<IpAddr>().ok())
+                    else {
+                        continue;
+                    };
+                    if a["scope"] != "global" {
+                        continue;
+                    }
+                    let hp = HostPort {
+                        host: ip.to_string(),
+                        port,
+                    };
+                    if is_tailnet(ip) || name.starts_with("tailscale") {
+                        c.tailnet.push(hp);
+                    } else if ip.is_ipv4() {
+                        c.lan.push(hp);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(out) = std::process::Command::new("tailscale")
+        .args(["status", "--json"])
+        .output()
+    {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+            if let Some(dns) = v["Self"]["DNSName"]
+                .as_str()
+                .map(|s| s.trim_end_matches('.'))
+                .filter(|s| !s.is_empty())
+            {
+                c.tailnet.push(HostPort {
+                    host: dns.to_string(),
+                    port,
+                });
+            }
+        }
+    }
+    c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tailnet_ranges() {
+        assert!(is_tailnet("100.90.62.61".parse().unwrap()));
+        assert!(is_tailnet("100.127.0.1".parse().unwrap()));
+        assert!(!is_tailnet("100.128.0.1".parse().unwrap()));
+        assert!(!is_tailnet("192.168.25.77".parse().unwrap()));
+        assert!(is_tailnet("fd7a:115c:a1e0::1".parse().unwrap()));
+    }
+}
