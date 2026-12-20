@@ -1539,6 +1539,11 @@ impl App {
     // ─── Config ─────────────────────────────────────────────────────────────
 
     pub fn apply_config_to_state(&mut self) {
+        // A theme installed after start (an update brought it, or a user theme was added):
+        // read the theme folders again instead of falling back to the default look.
+        if !self.themes.contains_key(&self.config.appearance.theme) {
+            self.themes = load_all_themes();
+        }
         let c = &self.config;
         let theme = self
             .themes
