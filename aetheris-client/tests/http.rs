@@ -275,6 +275,17 @@ fn writing_answering_and_control() {
             ("POST", "/api/a/threads/main/messages") => {
                 respond_json(s, 422, json!({"error": "text is required"}))
             }
+            // An older server that rejects the surface field; a newer one that takes it.
+            ("POST", "/api/a/threads/old/messages") => {
+                if req.json().get("surface").is_some() {
+                    respond_json(s, 422, json!({"error": "unknown field surface"}))
+                } else {
+                    respond_json(s, 202, json!({"ok": true, "event_id": 7}))
+                }
+            }
+            ("POST", "/api/a/threads/new/messages") => {
+                respond_json(s, 202, json!({"ok": true, "event_id": 8}))
+            }
             ("POST", "/api/a/questions/q1/answer") => {
                 if a2.swap(true, Ordering::SeqCst) {
                     respond_json(s, 409, json!({"error": "already answered"}))
@@ -299,6 +310,7 @@ fn writing_answering_and_control() {
             "c-1",
             Some("aetheris"),
             &["att_1".to_string(), "att_2".to_string()],
+            None,
         )
         .unwrap();
     assert_eq!(id, 1044);
@@ -308,12 +320,33 @@ fn writing_answering_and_control() {
                "attachments": ["att_1", "att_2"]})
     );
     assert_eq!(
-        c.send_message("main", "", "c-2", None, &[]),
+        c.send_message("main", "", "c-2", None, &[], None),
         Err(Error::Http(422, "text is required".into()))
     );
     assert_eq!(
         rx.recv().unwrap().json(),
         json!({"text": "", "client_id": "c-2"})
+    );
+
+    // The surface goes in the body; an older server's 422 gets the message again without it.
+    assert_eq!(
+        c.send_message("new", "hi", "c-3", None, &[], Some("desktop-sidebar"))
+            .unwrap(),
+        8
+    );
+    assert_eq!(
+        rx.recv().unwrap().json(),
+        json!({"text": "hi", "client_id": "c-3", "surface": "desktop-sidebar"})
+    );
+    assert_eq!(
+        c.send_message("old", "hi", "c-4", None, &[], Some("desktop-app"))
+            .unwrap(),
+        7
+    );
+    assert_eq!(rx.recv().unwrap().json()["surface"], "desktop-app");
+    assert_eq!(
+        rx.recv().unwrap().json(),
+        json!({"text": "hi", "client_id": "c-4"})
     );
 
     c.answer("q1", "2").unwrap();
