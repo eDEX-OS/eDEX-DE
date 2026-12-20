@@ -789,14 +789,16 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
                 ..
             } => {
                 let mine = role == "user" && source != "aetheris";
+                // Quiet bubbles: a light tint over the panel, so the text carries the contrast
+                // (the stronger tints read as bright slabs on dark themes).
                 let (bg, who, c) = if mine {
-                    (with_alpha(t.accent, 0.08), "YOU", t.accent)
+                    (with_alpha(t.accent, 0.05), "YOU", t.accent)
                 } else if role == "system" {
-                    (with_alpha(t.text_dim, 0.06), "SYSTEM", t.text_dim)
+                    (with_alpha(t.text_dim, 0.04), "SYSTEM", t.text_dim)
                 } else if source == "worker" {
-                    (with_alpha(t.border, 0.06), "WORKER", t.border)
+                    (with_alpha(t.border, 0.035), "WORKER", t.border)
                 } else {
-                    (with_alpha(t.border, 0.1), "AETHERIS", t.border)
+                    (with_alpha(t.border, 0.06), "AETHERIS", t.border)
                 };
                 ctx.scene.fill_rounded(shown, bg, 4.0);
                 let ly = r.y + PAD;
