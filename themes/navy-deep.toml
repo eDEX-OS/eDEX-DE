@@ -1,26 +1,26 @@
-# eDEX-DE theme: Navy Deep — Navy's hues, darker and lower in contrast: a deeper background,
-# softer text and a calmer cyan, for long sessions.
+# eDEX-DE theme: Navy Deep: Navy's hues taken down to a deep navy-black with calm text and one
+# restrained blue, in the family of the Aetheris site (dark surfaces, quiet accent).
 name = "navy-deep"
-background = "#050a13"
-panel_bg = "#08101d"
-border = "#2a93b3"
-text_primary = "#bfcdd9"
-text_secondary = "#74899c"
-accent = "#2aa3c2"
-warning = "#c4a05a"
-error = "#c75a5a"
-cursor = "#2aa3c2"
-selection = "#2aa3c240"
-glow = 0.3
+background = "#04070c"
+panel_bg = "#070b12"
+border = "#3a86b8"
+text_primary = "#cdd5dc"
+text_secondary = "#7c8894"
+accent = "#3a86b8"
+warning = "#c4a05c"
+error = "#c45c5c"
+cursor = "#4a9ed1"
+selection = "#3a86b838"
+glow = 0.22
 
 [terminal]
-fg = "#bfcdd9"
-bg = "#050a13"
+fg = "#cdd5dc"
+bg = "#04070c"
 palette = [
-  "#08101d", "#c76a6a", "#64ad80", "#c4a05a", "#4f93ba", "#9478bd", "#4fa9ad", "#bfcdd9", "#33445a", "#d98a8a", "#86c49e", "#d6bc85", "#78b0d0", "#b199d1", "#7cc3c6", "#e2eaf0",
+  "#0b1119", "#c46666", "#5fa67e", "#c4a05c", "#4a8fc0", "#8f78b8", "#4aa2a8", "#cdd5dc", "#2c3a4b", "#d68686", "#80bf9a", "#d4b984", "#74abd2", "#ab96cc", "#76bcc0", "#e1e7ec",
 ]
 
 [keyboard]
-key = "#0c1829"
-key_active = "#2a93b3c0"
-key_border = "#2a93b366"
+key = "#0a1018"
+key_active = "#3a86b8c0"
+key_border = "#3a86b860"

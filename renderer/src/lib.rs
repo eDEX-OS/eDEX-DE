@@ -323,7 +323,13 @@ impl Painter {
         let queue = ctx.queue.as_ref().expect("queue");
         let cache = ctx.glyph_cache.as_ref().expect("glyph cache");
         let viewport = Viewport::new(device, cache);
-        let mut atlas = TextAtlas::new(device, queue, cache, format);
+        // On a non-sRGB target blending happens in gamma space, as in browsers; glyphon's "web"
+        // colour mode matches that for text.
+        let mut atlas = if format.is_srgb() {
+            TextAtlas::new(device, queue, cache, format)
+        } else {
+            TextAtlas::with_color_mode(device, queue, cache, format, glyphon::ColorMode::Web)
+        };
         let text_renderer =
             TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
         Self {
@@ -503,11 +509,22 @@ impl SurfaceRenderer {
             .formats
             .iter()
             .copied()
+            // A plain (non-sRGB) format: translucent fills and glows blend in gamma space like a
+            // browser does, so a 10 % tint looks like 10 % (in linear light it read as a bright
+            // slab), which keeps dark themes calm.
             .find(|f| {
                 matches!(
                     f,
-                    wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
+                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
                 )
+            })
+            .or_else(|| {
+                caps.formats.iter().copied().find(|f| {
+                    matches!(
+                        f,
+                        wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
+                    )
+                })
             })
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| anyhow!("surface exposes no texture formats"))?;

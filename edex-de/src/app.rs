@@ -2365,6 +2365,7 @@ pub fn run(opts: RunOptions) -> Result<i32> {
     let smoke = opts.smoke;
     let (mut event_loop, mut platform): (Loop, Platform<AppEvent>) = Platform::new()?;
     let mut app = App::new(&mut platform, opts)?;
+    crate::desktop::apply_pending_look(&mut app, &mut platform);
     let mut last_flush = Instant::now();
     while !app.quit && !platform.should_exit() {
         platform.dispatch(&mut event_loop, Some(Duration::from_millis(50)))?;
