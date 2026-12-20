@@ -90,6 +90,13 @@ func (s *sidecar) onEvent(evt any) {
 		s.mu.Lock()
 		s.sims = e.GetSIMCards()
 		s.mu.Unlock()
+		var own []string
+		for _, sim := range e.GetSIMCards() {
+			if n := sim.GetSIMData().GetFormattedPhoneNumber(); n != "" {
+				own = append(own, n)
+			}
+		}
+		emit("settings", "", map[string]any{"own_numbers": own, "sims": len(e.GetSIMCards())})
 	case *libgm.WrappedMessage:
 		emit("message", "", map[string]any{"message": messageJSON(e.Message)})
 	case *events.PhoneNotResponding:
@@ -151,11 +158,7 @@ func (s *sidecar) pair(id string) {
 		case d := <-paired:
 			emit("paired", id, map[string]any{"phone": d.GetMobile().GetSourceID()})
 			s.emitSession()
-			// The phone needs a moment after pairing before the long poll is useful.
-			time.Sleep(2 * time.Second)
-			if err := s.cli.Connect(s.ctx); err != nil {
-				emit("error", id, map[string]any{"error": "connect: " + err.Error()})
-			}
+			s.reconnectFresh(id)
 			return
 		case <-time.After(30 * time.Second):
 			qr, err = s.cli.RefreshPhoneRelay()
@@ -202,6 +205,16 @@ func (s *sidecar) pairGoogle(id string, cookies map[string]string, botguard, aut
 	}
 	emit("paired", id, map[string]any{"phone": phone})
 	s.emitSession()
+	s.reconnectFresh(id)
+}
+
+// reconnectFresh drops the pairing client and connects a new one from the saved session, as the
+// phone expects (reusing the pairing client leaves the phone not answering requests).
+func (s *sidecar) reconnectFresh(id string) {
+	auth := s.cli.AuthData
+	s.cli.Disconnect()
+	time.Sleep(2 * time.Second)
+	s.newClient(auth)
 	if err := s.cli.Connect(s.ctx); err != nil {
 		emit("error", id, map[string]any{"error": "connect: " + err.Error()})
 	}
