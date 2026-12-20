@@ -76,6 +76,44 @@ async fn main() -> anyhow::Result<()> {
             }
             anyhow::bail!("no host reachable: {last:?}")
         }
+        Some("pair-relay") => {
+            // Pairing with no direct path: meet the laptop on the relay rendezvous for the code.
+            let uri = args.get(1).ok_or_else(|| anyhow::anyhow!("pair-relay needs the URI"))?;
+            let u = link_proto::pairing::PairUri::parse(uri)?;
+            let url = u.relay.clone().ok_or_else(|| anyhow::anyhow!("the URI has no relay"))?;
+            let relay = link_daemon::relay::Relay::connect(&url, None).await?;
+            let (tx, mut erx) = tokio::sync::mpsc::channel(2);
+            let id = link_proto::pairing::rendezvous_id(&u.code);
+            let runner = tokio::spawn(async move { relay.run(&id, true, tx).await });
+            println!("waiting for the laptop on the relay rendezvous…");
+            let e = tokio::time::timeout(Duration::from_secs(60), erx.recv())
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("relay closed"))?;
+            println!("met the laptop on {url} (epoch {})", e.epoch);
+            let p = pair(e.stream, uri, "fake phone", |sas| println!("SAS {sas}")).await?;
+            save(&p)?;
+            println!("paired over the relay; session {}", p.session);
+            runner.abort();
+            Ok(())
+        }
+        Some("run-relay") => {
+            let url = args.get(1).cloned().unwrap_or_else(|| link_proto::RELAY_URL.to_string());
+            let (phone, rx) = Phone::new(load()?);
+            let p2 = phone.clone();
+            tokio::spawn(async move {
+                if let Err(e) = p2.connect_relay(&url).await {
+                    eprintln!("relay: {e:#}");
+                }
+            });
+            for _ in 0..150 {
+                if phone.active_kind().await.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            println!("active link: {:?}", phone.active_kind().await);
+            session(phone, rx).await
+        }
         Some("run") => {
             let host = args
                 .get(1)
@@ -85,39 +123,49 @@ async fn main() -> anyhow::Result<()> {
                 .map(|p| p.parse())
                 .transpose()?
                 .unwrap_or(link_proto::PORT);
-            let (phone, mut rx) = Phone::new(load()?);
+            let (phone, rx) = Phone::new(load()?);
             let s = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
             phone.connect(s, "lan").await?;
             tokio::time::sleep(Duration::from_millis(500)).await;
-            phone
-                .send(Message::StatusBattery(Battery {
-                    level: 77,
-                    charging: false,
-                    plugged: "none".into(),
-                }))
-                .await;
-            phone
-                .send(Message::NotifPosted(Notification {
-                    key: "fake|1".into(),
-                    pkg: "dev.fake".into(),
-                    app: "Fake phone".into(),
-                    title: "Hello from the fake phone".into(),
-                    text: "interop test".into(),
-                    time: link_daemon::now_ms(),
-                    group: String::new(),
-                    ongoing: false,
-                    silent: false,
-                    icon: None,
-                    actions: vec![],
-                }))
-                .await;
-            println!("sent battery + notification; waiting for messages (Ctrl+C to stop)");
-            while let Some(m) = rx.recv().await {
-                let (t, b) = m.to_parts();
-                println!("<- {t} {b}");
-            }
-            Ok(())
+            session(phone, rx).await
         }
-        _ => anyhow::bail!("usage: edex-link-fake-phone pair '<uri>' | run <host> [port]"),
+        _ => anyhow::bail!("usage: edex-link-fake-phone pair '<uri>' | pair-relay '<uri>' | run <host> [port] | run-relay [url]"),
+    }
+}
+
+/// Send battery + a notification, then print everything the laptop sends.
+async fn session(
+    phone: Phone,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<Message>,
+) -> anyhow::Result<()> {
+    {
+        phone
+            .send(Message::StatusBattery(Battery {
+                level: 77,
+                charging: false,
+                plugged: "none".into(),
+            }))
+            .await;
+        phone
+            .send(Message::NotifPosted(Notification {
+                key: "fake|1".into(),
+                pkg: "dev.fake".into(),
+                app: "Fake phone".into(),
+                title: "Hello from the fake phone".into(),
+                text: "interop test".into(),
+                time: link_daemon::now_ms(),
+                group: String::new(),
+                ongoing: false,
+                silent: false,
+                icon: None,
+                actions: vec![],
+            }))
+            .await;
+        println!("sent battery + notification; waiting for messages (Ctrl+C to stop)");
+        while let Some(m) = rx.recv().await {
+            let (t, b) = m.to_parts();
+            println!("<- {t} {b}");
+        }
+        Ok(())
     }
 }
