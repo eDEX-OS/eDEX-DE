@@ -1,3 +1,9 @@
+edex-de (4.11.1-1) unstable; urgency=medium
+
+  * Hermetic Hyprland config tests (build on machines with Wispr Flow).
+
+ -- eDEX-OS <edex-de@github.com>  Sun, 20 Dec 2026 21:00:00 +0000
+
 edex-de (4.11.0-1) unstable; urgency=medium
 
   * Aetheris toasts follow the owner's presence across clients.
