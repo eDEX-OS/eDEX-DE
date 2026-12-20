@@ -15,7 +15,7 @@ BuildRequires:  rust >= 1.95 cargo pkgconfig librsvg2-tools
 BuildRequires:  libxkbcommon-devel wayland-devel vulkan-headers dbus-devel
 Requires:       hyprland >= 0.55 libxkbcommon wayland-libs vulkan-loader dbus polkit
 Requires:       xdg-desktop-portal-gtk pipewire wireplumber NetworkManager bluez upower brightnessctl
-Requires:       jetbrains-mono-fonts kitty ranger wl-clipboard grim slurp playerctl libnotify
+Requires:       jetbrains-mono-fonts kitty ranger wl-clipboard wtype grim slurp playerctl libnotify
 Recommends:     hyprlock hypridle cliphist
 
 %description
@@ -87,6 +87,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sun Dec 20 2026 eDEX-OS <edex-de@github.com> - 4.12.0-1
+- Wispr Flow runs stock; bubble follows its real state
+
 * Sun Dec 20 2026 eDEX-OS <edex-de@github.com> - 4.11.2-1
 - Wispr Flow dictation typed into eDEX
 

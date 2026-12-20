@@ -1,66 +1,92 @@
-//! Wispr Flow integration: Caps Lock (tap, double tap or hold) drives Wispr's dictation over
-//! its D-Bus interface (`ai.wispr.Flow.Dictation` at /ai/wispr/Flow: Start, Stop, Toggle and the
-//! `Dictating` property), and eDEX shows its own bubble while Wispr listens and the text it
-//! typed when it is done (from Wispr's history database).
+//! Wispr Flow, stock: Wispr keeps its own hotkey, recording and paste. eDEX only watches it and
+//! draws its own bubble from Wispr's real state:
+//!
+//! - **listening**: Wispr's `Dictating` property (`ai.wispr.Flow.Dictation` at /ai/wispr/Flow),
+//!   true from Wispr's dictation start to its stop; followed through its `PropertiesChanged`
+//!   signal, with a poll as a safety net.
+//! - **transcribing → outcome**: the History row Wispr writes for that dictation (its
+//!   `flow.sqlite`): `formatted` with the text, `no_audio`, `dismissed`, … Every dictation ends in
+//!   a visible outcome and every outcome times out; a row that never completes becomes an error
+//!   after [`TRANSCRIPT_TIMEOUT`].
+//!
+//! Text into eDEX: Wispr pastes with a plain Ctrl+V (wtype), which a terminal passes to the shell
+//! as `^V`. While a dictation is being transcribed eDEX swallows Ctrl+V / Ctrl+Shift+V and types
+//! that dictation's own transcript itself, once, when it is stored. Nothing is typed outside that
+//! window, and a transcript is never typed for another dictation or after the timeout.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use calloop::channel;
-use std::time::{Duration, Instant};
-
 use platform::Platform;
+use tracing::{info, warn};
 
 use crate::{app::App, events::AppEvent};
 
 const DEST: &str = "ai.wispr.Flow";
 const PATH: &str = "/ai/wispr/Flow";
 const IFACE: &str = "ai.wispr.Flow.Dictation";
-/// Two taps closer than this make a double tap.
-const DOUBLE_TAP: Duration = Duration::from_millis(420);
-/// Held longer than this, Caps Lock is push to talk.
-const HOLD: Duration = Duration::from_millis(320);
-/// How long the result stays in the bubble.
-pub const RESULT_SHOWN: Duration = Duration::from_secs(5);
+/// A stopped dictation without a stored transcript after this long is reported as an error.
+const TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long outcomes stay in the bubble.
+const TYPED_SHOWN: Duration = Duration::from_secs(4);
+const NOTHING_SHOWN: Duration = Duration::from_millis(2500);
+const ERROR_SHOWN: Duration = Duration::from_secs(8);
+/// A dictation shorter than this that heard nothing is an accidental tap: no bubble outcome.
+const ACCIDENTAL: Duration = Duration::from_millis(600);
+/// Wispr's paste chord can arrive a moment after its transcript is stored.
+const PASTE_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Debug)]
 pub enum WisprEvent {
-    /// Wispr reports dictation started or stopped (`None`: Wispr isn't running).
-    Dictating(Option<bool>),
-    /// The text of the dictation that just finished, and whether the focused window is an
-    /// XWayland one (`Some(true)`: Wispr's own paste reaches it; it can't reach Wayland windows).
-    Result(String, Option<bool>),
+    /// Wispr started dictating (session id).
+    Listening(u64),
+    /// Wispr stopped listening; the transcript is not stored yet.
+    Transcribing(u64),
+    /// The stored outcome of a dictation.
+    Done(u64, Outcome),
+    /// Wispr left the bus (quit or crashed) during a dictation.
+    Gone(u64),
+}
+
+#[derive(Debug, Clone)]
+pub enum Outcome {
+    /// Transcribed: the text and the app Wispr saw in front.
+    Text {
+        text: String,
+        app: String,
+    },
+    /// Heard nothing or cancelled (`no_audio`, `dismissed`, …); `brief` for an accidental tap.
+    Nothing {
+        status: String,
+        brief: bool,
+    },
     Error(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Command {
-    Start,
-    Stop,
-    Toggle,
-}
-
-/// Key and session state kept by the app.
+/// What the app keeps.
 #[derive(Debug, Default)]
 pub struct Wispr {
-    down_at: Option<Instant>,
-    holding: bool,
-    last_tap: Option<Instant>,
-    /// Commands for the D-Bus worker.
-    tx: Option<std::sync::mpsc::Sender<Command>>,
-    dictating: bool,
-    started_at: Option<std::time::SystemTime>,
+    started: bool,
+    /// The dictation the bubble shows.
+    session: Option<u64>,
+    /// Swallow Wispr's paste chord into eDEX until then (the dictation is being transcribed).
+    swallow_until: Option<Instant>,
+    /// This session's transcript was already typed into eDEX.
+    delivered: bool,
 }
 
-/// Start the D-Bus worker (polls `Dictating`, runs commands, fetches results).
+/// Start watching Wispr (once, when the integration is on and Wispr is installed).
 pub fn start(app: &mut App) {
-    if app.wispr.tx.is_some() || !app.config.wispr.enabled || !settings::config::Wispr::installed()
-    {
+    if app.wispr.started || !app.config.wispr.enabled || !settings::config::Wispr::installed() {
         return;
     }
-    let (tx, rx) = std::sync::mpsc::channel::<Command>();
-    app.wispr.tx = Some(tx);
+    app.wispr.started = true;
     let events = app.tx.clone();
-    std::thread::spawn(move || worker(rx, events));
+    std::thread::Builder::new()
+        .name("wispr".into())
+        .spawn(move || worker(events))
+        .ok();
 }
 
 fn send(events: &Arc<Mutex<channel::Sender<AppEvent>>>, ev: WisprEvent) {
@@ -69,287 +95,412 @@ fn send(events: &Arc<Mutex<channel::Sender<AppEvent>>>, ev: WisprEvent) {
     }
 }
 
-fn worker(rx: std::sync::mpsc::Receiver<Command>, events: Arc<Mutex<channel::Sender<AppEvent>>>) {
-    let mut last: Option<bool> = Some(false);
-    let mut started: Option<std::time::SystemTime> = None;
-    let mut waiting_result: Option<(std::time::SystemTime, Instant)> = None;
+fn proxy(conn: &zbus::blocking::Connection) -> zbus::Result<zbus::blocking::Proxy<'static>> {
+    zbus::blocking::proxy::Builder::new(conn)
+        .destination(DEST)?
+        .path(PATH)?
+        .interface(IFACE)?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+}
+
+/// Wispr's `Dictating`; `None` when Wispr isn't on the bus.
+fn dictating(p: &zbus::blocking::Proxy<'_>) -> Option<bool> {
+    p.get_property::<bool>("Dictating").ok()
+}
+
+struct Pending {
+    id: u64,
+    /// When Wispr started dictating (its History row carries this time).
+    start: SystemTime,
+    started: Instant,
+    stopped: Option<Instant>,
+}
+
+/// Wake `wake` whenever Wispr announces a property change.
+fn follow_signals(conn: zbus::blocking::Connection, wake: std::sync::mpsc::Sender<()>) {
     loop {
-        // Commands first (fast path), then a poll of the property.
-        let timeout = if last == Some(true) || waiting_result.is_some() {
-            Duration::from_millis(250)
-        } else if last.is_none() {
-            Duration::from_secs(4)
-        } else {
-            Duration::from_millis(700)
-        };
-        match rx.recv_timeout(timeout) {
-            Ok(cmd) => {
-                if let Err(e) = call(cmd) {
-                    // Not running: Wispr's own fallback starts it and toggles.
-                    if cmd != Command::Stop && launch_toggle().is_ok() {
-                        tracing::info!("wispr: not on D-Bus, started it with --toggle-dictation");
-                    } else {
-                        send(&events, WisprEvent::Error(format!("Wispr Flow: {e}")));
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.freedesktop.DBus.Properties")
+            .and_then(|r| r.member("PropertiesChanged"))
+            .and_then(|r| r.path(PATH))
+            .map(|r| r.build());
+        match rule.and_then(|r| zbus::blocking::MessageIterator::for_match_rule(r, &conn, None)) {
+            Ok(it) => {
+                for _ in it {
+                    if wake.send(()).is_err() {
+                        return;
                     }
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(_) => return,
+            Err(e) => warn!("wispr: cannot follow its signals: {e}"),
         }
-        let now = dictating();
-        if now != last {
-            if now == Some(true) {
-                started = Some(std::time::SystemTime::now());
+        std::thread::sleep(Duration::from_secs(5));
+    }
+}
+
+fn worker(events: Arc<Mutex<channel::Sender<AppEvent>>>) {
+    let conn = loop {
+        match zbus::blocking::Connection::session() {
+            Ok(c) => break c,
+            Err(e) => {
+                warn!("wispr: no session bus: {e}");
+                std::thread::sleep(Duration::from_secs(10));
             }
-            if last == Some(true) && now != Some(true) {
-                if let Some(s) = started.take() {
-                    waiting_result = Some((s, Instant::now()));
+        }
+    };
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel::<()>();
+    {
+        let conn = conn.clone();
+        std::thread::Builder::new()
+            .name("wispr-signal".into())
+            .spawn(move || follow_signals(conn, wake_tx))
+            .ok();
+    }
+    let mut p = proxy(&conn).ok();
+    let mut last: Option<bool> = None;
+    let mut next_id = 0u64;
+    let mut pending: Option<Pending> = None;
+    loop {
+        // Fast while a dictation is open or being transcribed; slow when idle (the signal wakes
+        // the loop at once anyway, the poll only covers a missed signal).
+        let wait = if pending.is_some() {
+            Duration::from_millis(80)
+        } else if last.is_some() {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(3)
+        };
+        let _ = wake_rx.recv_timeout(wait);
+        while wake_rx.try_recv().is_ok() {}
+        if p.is_none() {
+            p = proxy(&conn).ok();
+        }
+        let now = p.as_ref().and_then(dictating);
+        if now != last {
+            info!(from = ?last, to = ?now, "wispr: Dictating changed");
+            match (last, now) {
+                (_, Some(true)) => {
+                    if let Some(old) = pending.take() {
+                        info!(
+                            session = old.id,
+                            "wispr: superseded by a new dictation; its result is dropped"
+                        );
+                    }
+                    next_id += 1;
+                    pending = Some(Pending {
+                        id: next_id,
+                        start: SystemTime::now(),
+                        started: Instant::now(),
+                        stopped: None,
+                    });
+                    send(&events, WisprEvent::Listening(next_id));
                 }
+                (Some(true), Some(false)) => {
+                    if let Some(s) = pending.as_mut() {
+                        s.stopped = Some(Instant::now());
+                        info!(
+                            session = s.id,
+                            listened_ms = s.started.elapsed().as_millis() as u64,
+                            "wispr: stopped listening"
+                        );
+                        send(&events, WisprEvent::Transcribing(s.id));
+                    }
+                }
+                (Some(true), None) => {
+                    if let Some(s) = pending.take() {
+                        warn!(session = s.id, "wispr: left the bus during a dictation");
+                        send(&events, WisprEvent::Gone(s.id));
+                    }
+                    p = None;
+                }
+                _ => {}
             }
             last = now;
-            send(&events, WisprEvent::Dictating(now));
         }
-        if let Some((since, asked)) = waiting_result {
-            if let Some(text) = latest_text(since) {
-                waiting_result = None;
-                send(&events, WisprEvent::Result(text, front_is_xwayland()));
-            } else if asked.elapsed() > Duration::from_secs(20) {
-                waiting_result = None;
-                send(&events, WisprEvent::Result(String::new(), None));
+        let Some(s) = &pending else { continue };
+        let Some(stopped) = s.stopped else { continue };
+        match outcome(s) {
+            Some(o) => {
+                info!(
+                    session = s.id,
+                    after_stop_ms = stopped.elapsed().as_millis() as u64,
+                    outcome = ?o,
+                    "wispr: dictation finished"
+                );
+                send(&events, WisprEvent::Done(s.id, o));
+                pending = None;
             }
+            None if stopped.elapsed() > TRANSCRIPT_TIMEOUT => {
+                warn!(
+                    session = s.id,
+                    "wispr: no stored transcript {} s after the stop",
+                    TRANSCRIPT_TIMEOUT.as_secs()
+                );
+                send(
+                    &events,
+                    WisprEvent::Done(
+                        s.id,
+                        Outcome::Error("Wispr didn't finish this dictation".into()),
+                    ),
+                );
+                pending = None;
+            }
+            None => {}
         }
     }
 }
 
-fn proxy() -> zbus::Result<zbus::blocking::Proxy<'static>> {
-    let conn = zbus::blocking::Connection::session()?;
-    zbus::blocking::Proxy::new(&conn, DEST, PATH, IFACE)
-}
+/// One History row: start time (unix seconds), status, text, front app.
+type Row = (f64, String, String, String);
 
-fn call(cmd: Command) -> zbus::Result<()> {
-    let method = match cmd {
-        Command::Start => "Start",
-        Command::Stop => "Stop",
-        Command::Toggle => "Toggle",
+fn history_rows() -> Vec<Row> {
+    let Ok(home) = std::env::var("HOME") else {
+        return Vec::new();
     };
-    proxy()?.call_method(method, &())?;
-    Ok(())
-}
-
-/// Wispr's `Dictating` property; `None` when Wispr isn't on the bus.
-fn dictating() -> Option<bool> {
-    proxy().ok()?.get_property::<bool>("Dictating").ok()
-}
-
-/// Start Wispr (its AppImage from the desktop entry) asking it to toggle dictation.
-fn launch_toggle() -> std::io::Result<()> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let entry = std::fs::read_to_string(format!(
-        "{home}/.local/share/applications/ai.wispr.Flow.desktop"
-    ))
-    .or_else(|_| std::fs::read_to_string("/usr/share/applications/ai.wispr.Flow.desktop"))?;
-    let exec = entry
-        .lines()
-        .find_map(|l| l.strip_prefix("Exec="))
-        .ok_or_else(|| std::io::Error::other("no Exec line"))?;
-    let program = exec
-        .split('"')
-        .find(|s| !s.trim().is_empty())
-        .unwrap_or(exec)
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_string();
-    std::process::Command::new(program)
-        .arg("--toggle-dictation")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-}
-
-/// Whether Hyprland's focused window is an XWayland client (`None`: no window or no Hyprland).
-fn front_is_xwayland() -> Option<bool> {
-    let out = std::process::Command::new("hyprctl")
-        .args(["activewindow", "-j"])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    v.get("xwayland").and_then(serde_json::Value::as_bool)
-}
-
-/// The newest transcript Wispr stored after `since` (read-only, through the sqlite3 tool).
-fn latest_text(since: std::time::SystemTime) -> Option<String> {
-    let home = std::env::var("HOME").ok()?;
     let db = format!("{home}/.config/Wispr Flow/flow.sqlite");
-    if !std::path::Path::new(&db).exists() {
-        return None;
-    }
-    let out = std::process::Command::new("sqlite3")
+    let Ok(out) = std::process::Command::new("sqlite3")
         .args([
             "-readonly",
             "-separator",
             "\u{1f}",
+            "-newline",
+            "\u{1e}",
             &format!("file:{db}?mode=ro"),
-            "SELECT strftime('%s', timestamp), coalesce(nullif(pastedText,''), nullif(formattedText,''), asrText, '') FROM History ORDER BY timestamp DESC LIMIT 1;",
+            "SELECT (julianday(timestamp) - 2440587.5) * 86400.0, coalesce(status, ''), \
+             coalesce(nullif(pastedText, ''), nullif(formattedText, ''), asrText, ''), \
+             coalesce(app, '') FROM History ORDER BY timestamp DESC LIMIT 4;",
         ])
         .output()
-        .ok()?;
-    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let (ts, text) = line.split_once('\u{1f}')?;
-    let ts: u64 = ts.trim().parse().ok()?;
-    let since = since.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    // Wispr writes the row when dictation starts and fills the text in once transcribed.
-    let text = text.trim();
-    (ts + 1 >= since && !text.is_empty()).then(|| text.to_string())
-}
-
-/// Caps Lock went down (Hyprland bind → `edex-de ipc action wispr-down`).
-pub fn key_down(app: &mut App) {
-    if app.wispr.down_at.is_none() {
-        app.wispr.down_at = Some(Instant::now());
-    }
-}
-
-/// Caps Lock came up.
-pub fn key_up(app: &mut App, platform: &mut Platform<AppEvent>) {
-    let Some(down) = app.wispr.down_at.take() else {
-        return;
+    else {
+        return Vec::new();
     };
-    if app.wispr.holding {
-        app.wispr.holding = false;
-        command(app, platform, Command::Stop);
-        return;
-    }
-    let _ = down;
-    match app.config.wispr.trigger.as_str() {
-        "single" => command(app, platform, Command::Toggle),
-        "double" => {
-            let now = Instant::now();
-            if app
-                .wispr
-                .last_tap
-                .is_some_and(|t| now.duration_since(t) <= DOUBLE_TAP)
-            {
-                app.wispr.last_tap = None;
-                command(app, platform, Command::Toggle);
-            } else {
-                app.wispr.last_tap = Some(now);
-            }
-        }
-        _ => {}
-    }
+    parse_rows(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// Every animation tick: a long press becomes push to talk.
-pub fn tick(app: &mut App, platform: &mut Platform<AppEvent>) {
-    if !app.config.wispr.hold_to_talk || app.wispr.holding {
-        return;
-    }
-    if app.wispr.down_at.is_some_and(|t| t.elapsed() >= HOLD) {
-        app.wispr.holding = true;
-        app.wispr.last_tap = None;
-        if !app.wispr.dictating {
-            command(app, platform, Command::Start);
-        }
-    }
-    // The result bubble fades after a while.
-    if let Some(w) = &app.state.wispr {
-        if matches!(
-            w.phase,
-            ui::state::WisprPhase::Result | ui::state::WisprPhase::Error
-        ) && w.since.elapsed() >= RESULT_SHOWN
-        {
-            app.state.wispr = None;
-            app.sync_toast_surface(platform);
-        }
-    }
+fn parse_rows(out: &str) -> Vec<Row> {
+    out.split('\u{1e}')
+        .filter_map(|row| {
+            let f: Vec<&str> = row.split('\u{1f}').collect();
+            let [ts, status, text, app] = f[..] else {
+                return None;
+            };
+            Some((
+                ts.trim().parse().ok()?,
+                status.trim().to_string(),
+                text.trim().to_string(),
+                app.trim().to_string(),
+            ))
+        })
+        .collect()
 }
 
-fn command(app: &mut App, platform: &mut Platform<AppEvent>, cmd: Command) {
-    let Some(tx) = &app.wispr.tx else {
-        return;
-    };
-    let _ = tx.send(cmd);
-    // Show the bubble at once; Wispr's property confirms (or clears) it a moment later.
-    if cmd != Command::Stop && !app.wispr.dictating {
-        set_phase(
-            app,
-            platform,
-            ui::state::WisprPhase::Starting,
-            String::new(),
-        );
-    }
+/// The stored outcome of dictation `s`: its row starts within a few seconds of `s.start` and has
+/// a status once Wispr is done with it.
+fn outcome(s: &Pending) -> Option<Outcome> {
+    let start = s
+        .start
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_secs_f64();
+    let listened = s
+        .stopped
+        .map_or(Duration::ZERO, |t| t.duration_since(s.started));
+    outcome_of(&history_rows(), start, listened)
 }
 
-fn set_phase(
+fn outcome_of(rows: &[Row], start: f64, listened: Duration) -> Option<Outcome> {
+    // Wispr writes the row when the dictation starts, a little before eDEX notices.
+    let (_, status, text, app) = rows.iter().find(|r| (r.0 - start).abs() <= 4.0)?;
+    if status.is_empty() {
+        return None; // still transcribing
+    }
+    if !text.is_empty() {
+        return Some(Outcome::Text {
+            text: text.clone(),
+            app: app.clone(),
+        });
+    }
+    Some(Outcome::Nothing {
+        status: status.clone(),
+        brief: listened < ACCIDENTAL,
+    })
+}
+
+fn view(
     app: &mut App,
     platform: &mut Platform<AppEvent>,
     phase: ui::state::WisprPhase,
     text: String,
+    detail: String,
 ) {
     app.state.wispr = Some(ui::state::WisprView {
         phase,
         since: Instant::now(),
         text,
+        detail,
     });
     app.sync_toast_surface(platform);
     app.mark_toast_dirty();
 }
 
+fn clear(app: &mut App, platform: &mut Platform<AppEvent>) {
+    if app.state.wispr.take().is_some() {
+        app.sync_toast_surface(platform);
+    }
+}
+
 pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: WisprEvent) {
     use ui::state::WisprPhase;
+    let current = |app: &App, id: u64| app.wispr.session == Some(id);
     match ev {
-        WisprEvent::Dictating(Some(true)) => {
-            app.wispr.dictating = true;
-            app.wispr.started_at = Some(std::time::SystemTime::now());
-            set_phase(app, platform, WisprPhase::Listening, String::new());
+        WisprEvent::Listening(id) => {
+            app.wispr.session = Some(id);
+            app.wispr.delivered = false;
+            app.wispr.swallow_until = None;
+            view(
+                app,
+                platform,
+                WisprPhase::Listening,
+                String::new(),
+                String::new(),
+            );
         }
-        WisprEvent::Dictating(state) => {
-            let was = app.wispr.dictating;
-            app.wispr.dictating = false;
-            if was && state == Some(false) {
-                set_phase(app, platform, WisprPhase::Working, String::new());
-            } else if app.state.wispr.as_ref().is_some_and(|w| {
-                w.phase == WisprPhase::Starting && w.since.elapsed() > Duration::from_secs(6)
-            }) || state.is_none()
-            {
-                app.state.wispr = None;
-                app.sync_toast_surface(platform);
-            }
+        WisprEvent::Transcribing(id) if current(app, id) => {
+            // Wispr's paste chord for this dictation may come before its row is stored.
+            app.wispr.swallow_until = Some(Instant::now() + TRANSCRIPT_TIMEOUT + PASTE_GRACE);
+            view(
+                app,
+                platform,
+                WisprPhase::Transcribing,
+                String::new(),
+                String::new(),
+            );
         }
-        WisprEvent::Result(text, xwayland) => {
-            if text.is_empty() {
-                app.state.wispr = None;
-                app.sync_toast_surface(platform);
-            } else {
-                // Wispr runs under XWayland and pastes with X11 input, which only reaches X11
-                // windows. eDEX types into itself when it has the keyboard, and puts the text on
-                // the clipboard for a Wayland window.
-                if platform.keyboard_focus().is_some() {
-                    tracing::info!(
+        WisprEvent::Done(id, outcome) if current(app, id) => match outcome {
+            Outcome::Text { text, app: front } => {
+                // eDEX has the keyboard: type this dictation's transcript (Wispr's own paste
+                // chord is swallowed meanwhile). Anywhere else Wispr pasted it itself.
+                if platform.keyboard_focus().is_some() && !app.wispr.delivered {
+                    info!(
+                        session = id,
                         chars = text.chars().count(),
-                        "wispr: typing the dictation into eDEX"
+                        "wispr: typing the transcript into eDEX"
                     );
                     app.insert_text(&text);
-                } else if xwayland == Some(false) {
-                    tracing::info!(
-                        "wispr: Wayland window focused, dictation copied to the clipboard"
-                    );
-                    platform.copy_to_clipboard(text.clone());
+                    app.wispr.delivered = true;
+                    app.wispr.swallow_until = Some(Instant::now() + PASTE_GRACE);
+                    view(app, platform, WisprPhase::Typed, clip(&text), String::new());
+                } else {
+                    info!(session = id, front, "wispr: Wispr pastes into another app");
+                    app.wispr.swallow_until = None;
+                    view(app, platform, WisprPhase::Sent, clip(&text), front);
                 }
-                let mut t: String = text.chars().take(220).collect();
-                if text.chars().count() > 220 {
-                    t.push('…');
-                }
-                set_phase(app, platform, WisprPhase::Result, t);
             }
+            Outcome::Nothing { status, brief } => {
+                app.wispr.swallow_until = None;
+                if brief {
+                    info!(
+                        session = id,
+                        status, "wispr: accidental tap, nothing to show"
+                    );
+                    clear(app, platform);
+                } else {
+                    let what = match status.as_str() {
+                        "no_audio" => "nothing heard".to_string(),
+                        "dismissed" | "cancelled" | "canceled" => "cancelled".to_string(),
+                        s => format!("no text ({s})"),
+                    };
+                    view(app, platform, WisprPhase::Nothing, what, String::new());
+                }
+            }
+            Outcome::Error(e) => {
+                app.wispr.swallow_until = None;
+                view(app, platform, WisprPhase::Error, e, String::new());
+            }
+        },
+        WisprEvent::Gone(id) if current(app, id) => {
+            app.wispr.swallow_until = None;
+            view(
+                app,
+                platform,
+                WisprPhase::Error,
+                "Wispr Flow quit during the dictation".into(),
+                String::new(),
+            );
         }
-        WisprEvent::Error(e) => {
-            tracing::warn!("{e}");
-            set_phase(app, platform, WisprPhase::Error, e);
+        other => info!(?other, "wispr: event for an older dictation, ignored"),
+    }
+}
+
+fn clip(text: &str) -> String {
+    let mut t: String = text.chars().take(220).collect();
+    if text.chars().count() > 220 {
+        t.push('…');
+    }
+    t
+}
+
+/// Every animation tick: outcomes time out, so the bubble never sticks.
+pub fn tick(app: &mut App, platform: &mut Platform<AppEvent>) {
+    use ui::state::WisprPhase;
+    if app.wispr.swallow_until.is_some_and(|t| Instant::now() >= t) {
+        app.wispr.swallow_until = None;
+    }
+    let Some(w) = &app.state.wispr else { return };
+    let shown = match w.phase {
+        WisprPhase::Typed | WisprPhase::Sent => TYPED_SHOWN,
+        WisprPhase::Nothing => NOTHING_SHOWN,
+        WisprPhase::Error => ERROR_SHOWN,
+        // Wispr's own limits end these and the worker turns a missing end into an error; this
+        // is only the last resort if Wispr stops answering altogether.
+        WisprPhase::Listening => Duration::from_secs(15 * 60),
+        WisprPhase::Transcribing => TRANSCRIPT_TIMEOUT + Duration::from_secs(5),
+    };
+    if w.since.elapsed() >= shown {
+        if matches!(w.phase, WisprPhase::Listening | WisprPhase::Transcribing) {
+            warn!(phase = ?w.phase, "wispr: bubble expired without an outcome");
         }
+        clear(app, platform);
+    }
+}
+
+/// Ctrl+V or Ctrl+Shift+V in eDEX: `true` when it is Wispr's paste chord for the dictation being
+/// transcribed. It is then swallowed: eDEX types the transcript itself, so the shell never gets
+/// `^V` and nothing is pasted twice.
+pub fn swallow_paste_chord(app: &App) -> bool {
+    let on = app.wispr.swallow_until.is_some_and(|t| Instant::now() < t);
+    if on {
+        info!(session = ?app.wispr.session, "wispr: paste chord swallowed (eDEX types the transcript)");
+    }
+    on
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_and_outcomes() {
+        let out = "1797800100.5\u{1f}formatted\u{1f}Hello there.\u{1f}kitty\u{1e}1797800090.0\u{1f}no_audio\u{1f}\u{1f}\u{1e}";
+        let rows = parse_rows(out);
+        assert_eq!(rows.len(), 2);
+        // The row of this dictation (started 0.4 s before eDEX noticed).
+        match outcome_of(&rows, 1797800100.9, Duration::from_secs(3)) {
+            Some(Outcome::Text { text, app }) => {
+                assert_eq!((text.as_str(), app.as_str()), ("Hello there.", "kitty"))
+            }
+            o => panic!("{o:?}"),
+        }
+        // Heard nothing; an accidental tap is brief.
+        match outcome_of(&rows, 1797800090.2, Duration::from_millis(200)) {
+            Some(Outcome::Nothing { status, brief }) => assert!(status == "no_audio" && brief),
+            o => panic!("{o:?}"),
+        }
+        // Another dictation's row is never used, and a row without status is still pending.
+        assert!(outcome_of(&rows, 1797800200.0, Duration::from_secs(3)).is_none());
+        let pending = parse_rows("1797800300.0\u{1f}\u{1f}\u{1f}\u{1e}");
+        assert!(outcome_of(&pending, 1797800300.1, Duration::from_secs(3)).is_none());
     }
 }

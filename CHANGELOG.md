@@ -1,5 +1,25 @@
 # Changelog
 
+## 4.12.0 — 2026-12-20
+
+* **Wispr Flow runs stock.** eDEX no longer captures Caps Lock or drives Wispr over D-Bus: Wispr
+  keeps its own hotkey (Caps Lock or Ctrl+Space), recording and pasting, exactly as its Linux
+  install expects. eDEX's own Caps Lock binding was what stopped Wispr's hotkey: Wispr leaves Caps
+  Lock alone when something else binds it.
+* **The bubble follows Wispr's real state.** Listening comes from Wispr's `Dictating` property
+  (followed through its D-Bus signal), "transcribing" lasts until Wispr stores the transcript, and
+  every dictation ends visibly: typed, pasted into an app, "nothing heard", "cancelled", or an
+  error if Wispr never finishes (after 20 s). Every outcome times out, and accidental taps show
+  nothing. Each step is logged (`wispr:` in the eDEX log) with the dictation it belongs to.
+* **Dictation into the eDEX terminal.** Wispr pastes with Ctrl+V, which a terminal passes to the
+  shell as `^V`, so nothing landed. While a dictation is being transcribed eDEX swallows that
+  chord and types the dictation's own transcript, once. Nothing is typed outside that window, so
+  a stale or late result can never appear later.
+* **Caps Lock never latches** when Wispr uses it as push-to-talk (Hyprland keeps the lock per
+  keyboard, so Wispr can't undo it): eDEX gives Hyprland a keymap where Caps Lock still sends its
+  key but has no lock. Settings → Input → Wispr Flow.
+* `wtype` is now a dependency: Wispr needs it to paste on Hyprland.
+
 ## 4.11.2 — 2026-12-20
 
 * **Wispr Flow dictation lands in eDEX.** Wispr runs under XWayland and pastes with X11 input,

@@ -222,14 +222,17 @@ fn draw_toast(ctx: &mut Ctx, toast: &crate::state::ToastView, x: f32, y: f32) ->
 }
 
 fn wispr_height(w: &crate::state::WisprView, line: f32) -> f32 {
+    use crate::state::WisprPhase;
     match w.phase {
-        crate::state::WisprPhase::Result | crate::state::WisprPhase::Error => line * 3.4 + 12.0,
+        WisprPhase::Typed | WisprPhase::Sent | WisprPhase::Error if !w.text.is_empty() => {
+            line * 3.4 + 12.0
+        }
         _ => line + 20.0,
     }
 }
 
-/// The Wispr Flow bubble: a quiet pill with a breathing dot while listening, then the text
-/// Wispr typed.
+/// The Wispr Flow bubble: a quiet pill that follows Wispr's real state: a breathing dot while
+/// it listens, "transcribing" until its transcript exists, then the outcome.
 fn draw_wispr(ctx: &mut Ctx, r: Rect, w: &crate::state::WisprView, now: std::time::Instant) {
     use crate::state::WisprPhase;
     let t = ctx.theme;
@@ -240,7 +243,6 @@ fn draw_wispr(ctx: &mut Ctx, r: Rect, w: &crate::state::WisprView, now: std::tim
     ctx.scene.stroke(r, with_alpha(t.border, 0.35), 1.0);
     let secs = now.saturating_duration_since(w.since).as_secs_f32();
     let (dot, title, color) = match w.phase {
-        WisprPhase::Starting => ("◌", "WISPR · starting…".to_string(), t.text_secondary),
         WisprPhase::Listening => {
             let on = ((secs * 2.0) as u32).is_multiple_of(2);
             (
@@ -249,8 +251,18 @@ fn draw_wispr(ctx: &mut Ctx, r: Rect, w: &crate::state::WisprView, now: std::tim
                 t.error,
             )
         }
-        WisprPhase::Working => ("◐", "WISPR · writing…".to_string(), t.border),
-        WisprPhase::Result => ("✓", "WISPR · typed".to_string(), t.border),
+        WisprPhase::Transcribing => ("◐", "WISPR · transcribing…".to_string(), t.border),
+        WisprPhase::Typed => ("✓", "WISPR · typed".to_string(), t.border),
+        WisprPhase::Sent => (
+            "✓",
+            if w.detail.is_empty() {
+                "WISPR · pasted".to_string()
+            } else {
+                format!("WISPR · pasted into {}", w.detail)
+            },
+            t.border,
+        ),
+        WisprPhase::Nothing => ("–", format!("WISPR · {}", w.text), t.text_secondary),
         WisprPhase::Error => ("!", "WISPR".to_string(), t.warning),
     };
     let row = Rect::new(r.x + 14.0, r.y + 10.0, r.w - 28.0, line);
@@ -268,7 +280,11 @@ fn draw_wispr(ctx: &mut Ctx, r: Rect, w: &crate::state::WisprView, now: std::tim
         Align::Left,
         title,
     );
-    if matches!(w.phase, WisprPhase::Result | WisprPhase::Error) && !w.text.is_empty() {
+    if matches!(
+        w.phase,
+        WisprPhase::Typed | WisprPhase::Sent | WisprPhase::Error
+    ) && !w.text.is_empty()
+    {
         let body = Rect::new(r.x + 14.0, r.y + line + 14.0, r.w - 28.0, line * 2.2);
         ctx.scene
             .paragraph(body, small, t.text_secondary, w.text.clone());

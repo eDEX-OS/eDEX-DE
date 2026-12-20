@@ -88,8 +88,7 @@ mod id {
     pub const THEME_GSETTINGS: u32 = 1302;
     pub const UPD_AUTO: u32 = 1400;
     pub const WISPR_ON: u32 = 1410;
-    pub const WISPR_TRIGGER: u32 = 1411;
-    pub const WISPR_HOLD: u32 = 1412;
+    pub const WISPR_CAPS: u32 = 1411;
     pub const WISPR_HIDE: u32 = 1413;
     pub const UPD_CHECK: u32 = 1401;
     pub const UPD_INSTALL: u32 = 1402;
@@ -583,28 +582,20 @@ fn input(app: &App) -> Form {
         .section("Wispr Flow", wispr_controls(app))
 }
 
-const WISPR_TRIGGERS: [&str; 3] = ["double", "single", "off"];
-
 fn wispr_controls(app: &App) -> Vec<ui::form::Control> {
     let w = &app.config.wispr;
     if !settings::config::Wispr::installed() {
         return vec![note(
             0,
-            "Wispr Flow is not installed. With it installed, Caps Lock starts and stops dictation and eDEX shows its own bubble.",
+            "Wispr Flow is not installed. With it installed, eDEX shows its own bubble for Wispr's dictation and hides Wispr's floating box.",
         )];
     }
     vec![
-        toggle(id::WISPR_ON, "Control Wispr Flow from eDEX", w.enabled),
-        choice(
-            id::WISPR_TRIGGER,
-            "Caps Lock tap starts / stops dictation",
-            &WISPR_TRIGGERS,
-            index_of(&WISPR_TRIGGERS, &w.trigger),
-        ),
+        toggle(id::WISPR_ON, "Show eDEX's bubble for Wispr dictation", w.enabled),
         toggle(
-            id::WISPR_HOLD,
-            "Hold Caps Lock to dictate while held",
-            w.hold_to_talk,
+            id::WISPR_CAPS,
+            "Caps Lock never turns capitals on (for Wispr's Caps Lock hotkey)",
+            w.caps_no_lock,
         ),
         toggle(
             id::WISPR_HIDE,
@@ -613,7 +604,7 @@ fn wispr_controls(app: &App) -> Vec<ui::form::Control> {
         ),
         note(
             0,
-            "Caps Lock no longer switches capitals while this is on (no stuck caps or LED). Restart Wispr Flow after changing these if it doesn't react.",
+            "Wispr keeps its own hotkey, recording and pasting (set them in Wispr). Pasting needs wtype. Hyprland keeps Caps Lock per keyboard, so Wispr can't undo it after a push-to-talk dictation; with the Caps Lock option the key still works as Wispr's hotkey but never latches.",
         ),
     ]
 }
@@ -1597,14 +1588,8 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
             rebuild(app);
             return;
         }
-        (id::WISPR_TRIGGER, Change::Choice(i)) => {
-            app.config.wispr.trigger = WISPR_TRIGGERS[(*i).min(2)].into();
-            app.commit_config(platform, true);
-            rebuild(app);
-            return;
-        }
-        (id::WISPR_HOLD, Change::Toggle(v)) => {
-            app.config.wispr.hold_to_talk = *v;
+        (id::WISPR_CAPS, Change::Toggle(v)) => {
+            app.config.wispr.caps_no_lock = *v;
             app.commit_config(platform, true);
             rebuild(app);
             return;

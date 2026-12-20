@@ -239,14 +239,6 @@ pub(crate) fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Requ
                 crate::aetheris::open_thread(app, platform, "main");
                 Response::ok()
             }
-            "wispr-down" => {
-                crate::wispr::key_down(app);
-                Response::ok()
-            }
-            "wispr-up" => {
-                crate::wispr::key_up(app, platform);
-                Response::ok()
-            }
             "update-installed" => {
                 crate::updater::installed(app, platform);
                 Response::ok()

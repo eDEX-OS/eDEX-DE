@@ -1,3 +1,9 @@
+edex-de (4.12.0-1) unstable; urgency=medium
+
+  * Wispr Flow runs stock; eDEX bubble follows its real state; dictation into the eDEX terminal; Caps Lock never latches.
+
+ -- eDEX-OS <edex-de@github.com>  Sun, 20 Dec 2026 23:00:00 +0000
+
 edex-de (4.11.2-1) unstable; urgency=medium
 
   * Wispr Flow dictation typed into eDEX; bubble waits for the transcript.
