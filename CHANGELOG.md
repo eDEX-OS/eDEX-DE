@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.9.1 — 2026-12-20
+
+* **New themes apply without a restart.** Themes were read only when eDEX started, so a theme
+  that an update had just installed (Navy Deep) fell back to the default look when chosen;
+  eDEX now reads the theme folders again when the chosen theme is unknown.
+
 ## 4.9.0 — 2026-12-20
 
 * **The Aetheris app, built into eDEX.** A full window (SUPER+SHIFT+A, "Aetheris" in the
