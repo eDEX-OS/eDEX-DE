@@ -87,6 +87,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sun Dec 20 2026 eDEX-OS <edex-de@github.com> - 4.11.1-1
+- Hermetic Hyprland config tests
+
 * Sun Dec 20 2026 eDEX-OS <edex-de@github.com> - 4.11.0-1
 - Aetheris presence: hold toasts while another client is in use
 

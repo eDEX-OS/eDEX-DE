@@ -345,6 +345,10 @@ impl Default for Wispr {
 impl Wispr {
     /// Whether Wispr Flow is installed for this user (its desktop entry).
     pub fn installed() -> bool {
+        // Unit tests (the packaging's check() included) must not depend on the build machine.
+        if cfg!(test) {
+            return false;
+        }
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let user = home.map(|h| h.join(".local/share/applications/ai.wispr.Flow.desktop"));
         user.is_some_and(|p| p.exists())

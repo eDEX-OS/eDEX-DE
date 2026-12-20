@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.11.1 — 2026-12-20
+
+* Packaging: the Hyprland config tests no longer depend on whether Wispr Flow is installed on the
+  build machine (4.11.0 failed `check()` when building from the AUR on a machine with Wispr).
+
 ## 4.11.0 — 2026-12-20
 
 * **Aetheris notifications follow you.** While you are using another Aetheris client (the web
