@@ -313,8 +313,10 @@ fn outcome(s: &Pending) -> Option<Outcome> {
 fn outcome_of(rows: &[Row], start: f64, listened: Duration) -> Option<Outcome> {
     // Wispr writes the row when the dictation starts, a little before eDEX notices.
     let (_, status, text, app) = rows.iter().find(|r| (r.0 - start).abs() <= 4.0)?;
-    if status.is_empty() {
-        return None; // still transcribing
+    // No status yet, or `processing`: Wispr is still working on it. Its final statuses are
+    // `formatted` (with the text), `no_audio` and `dismissed`.
+    if status.is_empty() || matches!(status.as_str(), "processing" | "recording" | "transcribing") {
+        return None;
     }
     if !text.is_empty() {
         return Some(Outcome::Text {
@@ -502,5 +504,8 @@ mod tests {
         assert!(outcome_of(&rows, 1797800200.0, Duration::from_secs(3)).is_none());
         let pending = parse_rows("1797800300.0\u{1f}\u{1f}\u{1f}\u{1e}");
         assert!(outcome_of(&pending, 1797800300.1, Duration::from_secs(3)).is_none());
+        // `processing` is not an outcome (seen on the laptop: it came 87 ms after the stop).
+        let processing = parse_rows("1797800300.0\u{1f}processing\u{1f}\u{1f}\u{1e}");
+        assert!(outcome_of(&processing, 1797800300.1, Duration::from_secs(3)).is_none());
     }
 }

@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.12.1 — 2026-12-20
+
+* **Super + Left Alt no longer opens the launcher.** Hyprland's release bind for a tap of Super
+  still fired after Super was combined with another modifier, so switching the theme pair also
+  opened the launcher. The tap now goes through `edex-de ipc action launcher-tap`, which eDEX
+  ignores right after any other shortcut reached it. A clean tap of Super still opens the
+  launcher; Super+number and the other combinations never did.
+* **Wispr Flow dictation lands in the eDEX terminal.** Wispr marks a dictation `processing` before
+  `formatted`; 4.12.0 took `processing` as the end, so the bubble said "no text" and the terminal
+  got Wispr's `^V`. Only `formatted`, `no_audio` and `dismissed` end a dictation now.
+
 ## 4.12.0 — 2026-12-20
 
 * **Wispr Flow runs stock.** eDEX no longer captures Caps Lock or drives Wispr over D-Bus: Wispr

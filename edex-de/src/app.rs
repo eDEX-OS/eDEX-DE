@@ -149,6 +149,9 @@ pub struct App {
     pub pointer: HashMap<SurfaceId, (f64, f64)>,
     pub last_click: Option<(Instant, f64, f64, u8)>,
     pub button_held: bool,
+    /// Last shortcut that reached eDEX (a toggle or an action), so a Super release right after
+    /// a Super combination isn't taken for a tap of Super alone.
+    pub last_shortcut: Option<Instant>,
     pub last_input: Instant,
     /// Last key, click, wheel or pointer motion on any eDEX surface (the owner is here).
     pub last_activity: Instant,
@@ -378,6 +381,7 @@ impl App {
             pointer: HashMap::new(),
             last_click: None,
             button_held: false,
+            last_shortcut: None,
             last_input: Instant::now(),
             last_activity: Instant::now(),
             session_idle: false,
