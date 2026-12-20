@@ -342,6 +342,26 @@ pub enum PanelFocus {
     Notes,
 }
 
+/// Where a Wispr Flow dictation is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WisprPhase {
+    /// Asked to start, waiting for Wispr.
+    Starting,
+    Listening,
+    /// Stopped; Wispr is transcribing and typing.
+    Working,
+    /// The text Wispr typed.
+    Result,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WisprView {
+    pub phase: WisprPhase,
+    pub since: std::time::Instant,
+    pub text: String,
+}
+
 /// The "+" menu of a classic side panel: the panels that can be added (ids).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelMenu {
@@ -669,6 +689,8 @@ pub struct ShellState {
     pub privacy: TabbedForms,
     pub notifications: NotificationsView,
     pub osd: Option<Osd>,
+    /// The Wispr Flow dictation bubble.
+    pub wispr: Option<WisprView>,
     pub toasts: Vec<ToastView>,
     pub version: String,
     /// Look and layout from the active preset.
@@ -747,6 +769,7 @@ impl ShellState {
             privacy: TabbedForms::default(),
             notifications: NotificationsView::default(),
             osd: None,
+            wispr: None,
             toasts: Vec::new(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             look: crate::look::Look::default(),

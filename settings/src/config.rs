@@ -316,6 +316,47 @@ impl Default for Privacy {
     }
 }
 
+/// Wispr Flow dictation, driven by eDEX: Caps Lock starts and stops it, eDEX draws its own
+/// bubble and Wispr's floating overlay stays hidden.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wispr {
+    /// Use the integration when Wispr Flow is installed.
+    pub enabled: bool,
+    /// Caps Lock tap that toggles hands-free dictation: `double`, `single` or `off`.
+    pub trigger: String,
+    /// Holding Caps Lock dictates while held (push to talk).
+    pub hold_to_talk: bool,
+    /// Keep Wispr's own floating overlay invisible (eDEX shows its bubble instead).
+    pub hide_overlay: bool,
+}
+
+impl Default for Wispr {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            trigger: "double".into(),
+            hold_to_talk: true,
+            hide_overlay: true,
+        }
+    }
+}
+
+impl Wispr {
+    /// Whether Wispr Flow is installed for this user (its desktop entry).
+    pub fn installed() -> bool {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let user = home.map(|h| h.join(".local/share/applications/ai.wispr.Flow.desktop"));
+        user.is_some_and(|p| p.exists())
+            || std::path::Path::new("/usr/share/applications/ai.wispr.Flow.desktop").exists()
+    }
+
+    /// Caps Lock belongs to eDEX's Wispr control.
+    pub fn owns_caps(&self) -> bool {
+        self.enabled && (self.trigger != "off" || self.hold_to_talk) && Self::installed()
+    }
+}
+
 /// eDEX-DE updates from the AUR.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -367,6 +408,7 @@ pub struct Config {
     pub aetheris: Aetheris,
     pub hotkeys: crate::hotkeys::Hotkeys,
     pub updates: Updates,
+    pub wispr: Wispr,
 }
 
 impl Config {

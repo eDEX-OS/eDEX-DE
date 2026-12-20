@@ -87,6 +87,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sun Dec 20 2026 eDEX-OS <edex-de@github.com> - 4.10.0-1
+- Wispr Flow integration
+
 * Sun Dec 20 2026 eDEX-OS <edex-de@github.com> - 4.9.2-1
 - Calmer blending; darker Navy Deep
 

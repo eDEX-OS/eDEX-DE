@@ -87,6 +87,10 @@ mod id {
     pub const DGPU_APPS: u32 = 111;
     pub const THEME_GSETTINGS: u32 = 1302;
     pub const UPD_AUTO: u32 = 1400;
+    pub const WISPR_ON: u32 = 1410;
+    pub const WISPR_TRIGGER: u32 = 1411;
+    pub const WISPR_HOLD: u32 = 1412;
+    pub const WISPR_HIDE: u32 = 1413;
     pub const UPD_CHECK: u32 = 1401;
     pub const UPD_INSTALL: u32 = 1402;
     pub const UPD_RESTART: u32 = 1403;
@@ -576,6 +580,42 @@ fn input(app: &App) -> Form {
                 ),
             ],
         )
+        .section("Wispr Flow", wispr_controls(app))
+}
+
+const WISPR_TRIGGERS: [&str; 3] = ["double", "single", "off"];
+
+fn wispr_controls(app: &App) -> Vec<ui::form::Control> {
+    let w = &app.config.wispr;
+    if !settings::config::Wispr::installed() {
+        return vec![note(
+            0,
+            "Wispr Flow is not installed. With it installed, Caps Lock starts and stops dictation and eDEX shows its own bubble.",
+        )];
+    }
+    vec![
+        toggle(id::WISPR_ON, "Control Wispr Flow from eDEX", w.enabled),
+        choice(
+            id::WISPR_TRIGGER,
+            "Caps Lock tap starts / stops dictation",
+            &WISPR_TRIGGERS,
+            index_of(&WISPR_TRIGGERS, &w.trigger),
+        ),
+        toggle(
+            id::WISPR_HOLD,
+            "Hold Caps Lock to dictate while held",
+            w.hold_to_talk,
+        ),
+        toggle(
+            id::WISPR_HIDE,
+            "Hide Wispr's own floating box (eDEX shows a bubble instead)",
+            w.hide_overlay,
+        ),
+        note(
+            0,
+            "Caps Lock no longer switches capitals while this is on (no stuck caps or LED). Restart Wispr Flow after changing these if it doesn't react.",
+        ),
+    ]
 }
 
 fn audio(app: &App) -> Form {
@@ -1548,6 +1588,33 @@ fn f_text(c: &Change) -> Option<String> {
 
 pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: Change) {
     match (id, &ch) {
+        (id::WISPR_ON, Change::Toggle(v)) => {
+            app.config.wispr.enabled = *v;
+            app.commit_config(platform, true);
+            if *v {
+                crate::wispr::start(app);
+            }
+            rebuild(app);
+            return;
+        }
+        (id::WISPR_TRIGGER, Change::Choice(i)) => {
+            app.config.wispr.trigger = WISPR_TRIGGERS[(*i).min(2)].into();
+            app.commit_config(platform, true);
+            rebuild(app);
+            return;
+        }
+        (id::WISPR_HOLD, Change::Toggle(v)) => {
+            app.config.wispr.hold_to_talk = *v;
+            app.commit_config(platform, true);
+            rebuild(app);
+            return;
+        }
+        (id::WISPR_HIDE, Change::Toggle(v)) => {
+            app.config.wispr.hide_overlay = *v;
+            app.commit_config(platform, true);
+            rebuild(app);
+            return;
+        }
         (id::UPD_AUTO, Change::Toggle(v)) => {
             app.config.updates.auto_check = *v;
             app.commit_config(platform, false);

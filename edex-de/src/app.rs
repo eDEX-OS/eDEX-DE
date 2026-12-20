@@ -157,6 +157,7 @@ pub struct App {
     /// The session idle watch is set up (false: fall back to input on eDEX's own surfaces).
     pub idle_watching: bool,
     pub updates: crate::updater::Updates,
+    pub wispr: crate::wispr::Wispr,
     /// A press on a file-panel entry that may become a drag.
     pub fs_press: Option<crate::dnd::Press>,
     /// Frames drawn per surface role (`edex-de ipc state`), to see what keeps redrawing.
@@ -382,6 +383,7 @@ impl App {
             session_idle: false,
             idle_watching: false,
             updates: Default::default(),
+            wispr: Default::default(),
             fs_press: None,
             frames_by_role: Default::default(),
             dnd_pending: None,
@@ -1189,6 +1191,7 @@ impl App {
     pub fn sync_toast_surface(&mut self, platform: &mut Platform<AppEvent>) {
         let want = !self.state.toasts.is_empty()
             || self.state.osd.is_some()
+            || self.state.wispr.is_some()
             || !self.state.motion.toasts_out.is_empty();
         let Some(idx) = self.active_output_index() else {
             return;
@@ -1893,6 +1896,16 @@ impl App {
                 self.finish_overlay_close(platform);
                 self.step_resize(platform);
                 self.reveal_tick(platform);
+                crate::wispr::tick(self, platform);
+                if self
+                    .state
+                    .wispr
+                    .as_ref()
+                    .is_some_and(|w| w.phase == ui::state::WisprPhase::Listening)
+                {
+                    // The listening dot breathes and the seconds count.
+                    self.mark_toast_dirty();
+                }
                 // Eased form scrolling also advances here if frame callbacks stall.
                 if crate::forms::step_scroll(self) {
                     self.mark_overlay_dirty();
@@ -2226,6 +2239,7 @@ impl App {
             AppEvent::Wallpaper(img) => crate::desktop::on_wallpaper(self, platform, img),
             AppEvent::Ae(ev) => crate::aetheris::on_event(self, platform, ev),
             AppEvent::Update(ev) => crate::updater::on_event(self, platform, ev),
+            AppEvent::Wispr(ev) => crate::wispr::on_event(self, platform, ev),
             AppEvent::FileOp(done) => crate::dnd::op_done(self, platform, done),
             AppEvent::LaunchFailed(f) => {
                 let (summary, body) = launch_failure_text(&f);
@@ -2366,6 +2380,7 @@ pub fn run(opts: RunOptions) -> Result<i32> {
     let (mut event_loop, mut platform): (Loop, Platform<AppEvent>) = Platform::new()?;
     let mut app = App::new(&mut platform, opts)?;
     crate::desktop::apply_pending_look(&mut app, &mut platform);
+    crate::wispr::start(&mut app);
     let mut last_flush = Instant::now();
     while !app.quit && !platform.should_exit() {
         platform.dispatch(&mut event_loop, Some(Duration::from_millis(50)))?;

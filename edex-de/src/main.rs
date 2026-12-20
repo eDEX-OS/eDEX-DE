@@ -22,6 +22,7 @@ mod status;
 mod textedit;
 mod toolkits;
 mod updater;
+mod wispr;
 
 use std::{path::PathBuf, time::Duration};
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.10.0 — 2026-12-20
+
+* **Wispr Flow, driven by eDEX.** With Wispr Flow installed, Caps Lock controls dictation: a
+  double tap starts and stops hands-free dictation (or a single tap; Settings → Input → Wispr
+  Flow), and holding it dictates while held. eDEX talks to Wispr over its D-Bus interface
+  (`ai.wispr.Flow.Dictation`: Start, Stop, Toggle, `Dictating`), so it works on Hyprland where
+  Wispr's own hotkey helper doesn't, and starts Wispr when it isn't running.
+  - eDEX shows its own bubble: a breathing dot and the seconds while listening, "writing…"
+    while Wispr transcribes, then the text it typed (read from Wispr's history, needs
+    `sqlite3`).
+  - Wispr's floating box is kept invisible and unfocusable (a Hyprland window rule).
+  - Caps Lock becomes a plain key while the control is on (`caps:none`, bound by keycode), so
+    capitals and the LED never get stuck.
+
 ## 4.9.2 — 2026-12-20
 
 * **Darker, calmer eDEX.** Translucent fills, glows, backdrops and highlights now blend the way

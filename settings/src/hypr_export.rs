@@ -136,7 +136,17 @@ pub fn render_lua(config: &Config, look: &LookExport) -> String {
         "    input = {{ kb_layout = {}, kb_variant = {}, kb_options = {}, repeat_rate = {}, repeat_delay = {}, sensitivity = {}, {}{touchpad} }},\n",
         lua_str(&i.kb_layout),
         lua_str(&i.kb_variant),
-        lua_str(&i.kb_options),
+        // With the Wispr control on, Caps Lock is a plain key (no caps state or LED); eDEX binds
+        // it by keycode.
+        lua_str(&if config.wispr.owns_caps() && !i.kb_options.contains("caps:") {
+            if i.kb_options.is_empty() {
+                "caps:none".to_string()
+            } else {
+                format!("{},caps:none", i.kb_options)
+            }
+        } else {
+            i.kb_options.clone()
+        }),
         i.repeat_rate,
         i.repeat_delay,
         i.sensitivity,
@@ -172,6 +182,7 @@ pub fn render_lua(config: &Config, look: &LookExport) -> String {
         out.push_str("hl.layer_rule({ name = \"edex-shell-blur\", match = { namespace = \"^edex-de:(strip|dock|overlay)$\" }, blur = true, ignore_alpha = 0.2 })\n");
     }
     out.push_str(&crate::hotkeys::render_lua(&config.hotkeys));
+    out.push_str(&render_wispr(&config.wispr));
     out
 }
 
@@ -219,6 +230,31 @@ fn render_animations(look: &LookExport) -> String {
 }
 
 /// Render `hypridle.conf` (hyprlang; hypridle has its own config format).
+/// Wispr Flow: Caps Lock (by keycode, since `caps:none` turns its keysym off) reports press and
+/// release to eDEX, which decides tap, double tap or hold; Wispr's overlay window is made
+/// invisible and unfocusable.
+fn render_wispr(w: &crate::config::Wispr) -> String {
+    let mut out = String::new();
+    if !w.enabled || !crate::config::Wispr::installed() {
+        return out;
+    }
+    out.push_str("\n-- Wispr Flow (Settings → Input → Wispr Flow).\n");
+    if w.owns_caps() {
+        out.push_str(
+            "hl.bind(\"code:66\", hl.dsp.exec_cmd(\"edex-de ipc action wispr-down\"), { description = \"Wispr Flow dictation (Caps Lock)\" })\n",
+        );
+        out.push_str(
+            "hl.bind(\"code:66\", hl.dsp.exec_cmd(\"edex-de ipc action wispr-up\"), { release = true, description = \"Wispr Flow dictation (Caps Lock released)\" })\n",
+        );
+    }
+    if w.hide_overlay {
+        out.push_str(
+            "hl.window_rule({ name = \"wispr-overlay\", match = { class = \"^wispr-flow$\", initial_title = \"^Flow Status Indicator$\" }, opacity = \"0 override\", no_focus = true, no_shadow = true, no_blur = true, no_anim = true, border_size = 0 })\n",
+        );
+    }
+    out
+}
+
 pub fn render_hypridle(config: &Config, lock_cmd: &str) -> String {
     let p = &config.power;
     let mut out = String::new();
