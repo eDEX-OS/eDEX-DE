@@ -84,7 +84,16 @@ impl Default for NotificationStore {
 
 impl NotificationStore {
     /// Record a notification. Returns whether a toast should be shown.
-    pub fn push(&mut self, mut n: Notification) -> bool {
+    pub fn push(&mut self, n: Notification) -> bool {
+        self.push_with(n, true)
+    }
+
+    /// Record a notification in the history only, without a toast (it is held elsewhere).
+    pub fn push_quiet(&mut self, n: Notification) {
+        self.push_with(n, false);
+    }
+
+    fn push_with(&mut self, mut n: Notification, may_show: bool) -> bool {
         // Replace an existing notification with the same id.
         self.active.retain(|a| a.id != n.id);
         n.wall_time = SystemTime::now()
@@ -95,7 +104,7 @@ impl NotificationStore {
             .muted_apps
             .iter()
             .any(|m| m.eq_ignore_ascii_case(&n.app));
-        let show = !muted && (!self.dnd || n.urgency == Urgency::Critical);
+        let show = may_show && !muted && (!self.dnd || n.urgency == Urgency::Critical);
         if !n.transient {
             self.history.push_front(HistoryEntry {
                 id: n.id,

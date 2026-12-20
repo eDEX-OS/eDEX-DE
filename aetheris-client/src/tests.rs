@@ -391,3 +391,53 @@ fn error_display() {
     );
     let _: &dyn std::error::Error = &Error::NotFound;
 }
+
+#[test]
+fn parse_presence_documented_and_lenient() {
+    let doc = json!({"ok": true, "hold": true, "held_until": 1797600180, "pushes_held_until": null,
+        "active": [{"client": "web", "kind": "browser", "device_id": null, "self": false, "until": 1797600180},
+                   {"client": "android", "kind": "phone", "device_id": 7, "self": false, "until": 1797600100.4}]});
+    let p = parse_presence(&doc).unwrap();
+    assert!(p.hold);
+    assert_eq!(p.held_until, Some(1797600180));
+    assert_eq!(p.pushes_held_until, None);
+    assert_eq!(p.active.len(), 2);
+    assert_eq!(p.active[0].client, "web");
+    assert_eq!(p.active[0].device_id, None);
+    assert_eq!(p.active[1].device_id, Some(7));
+    assert_eq!(p.active[1].until, Some(1797600100));
+    assert!(p.holds_at(1797600179));
+    assert!(!p.holds_at(1797600180));
+
+    // Older servers: only pushes_held_until. Odd types fall back instead of failing.
+    let old = parse_presence(&json!({"ok": true, "pushes_held_until": 1797600000.5})).unwrap();
+    assert!(!old.hold && old.held_until.is_none() && old.active.is_empty());
+    assert_eq!(old.pushes_held_until, Some(1797600000.5));
+    let odd = parse_presence(&json!({"hold": "true", "held_until": "1797600180", "active": [1, {"device_id": "3", "self": 1}]})).unwrap();
+    assert!(odd.hold);
+    assert_eq!(odd.held_until, Some(1797600180));
+    assert_eq!(odd.active.len(), 1);
+    assert_eq!(odd.active[0].device_id, Some(3));
+    assert!(odd.active[0].is_self);
+    // hold without held_until holds.
+    assert!(parse_presence(&json!({"hold": true}))
+        .unwrap()
+        .holds_at(u64::MAX));
+    assert!(parse_presence(&json!([1])).is_none());
+}
+
+#[test]
+fn parse_channel_presence() {
+    let data = r#"{"ts": 1.0, "thread": "device", "kind": "presence", "data": {"ok": true, "hold": false, "held_until": null, "pushes_held_until": 1797600180, "active": []}}"#;
+    match parse_channel_event("presence", data) {
+        Some(ChannelEvent::Presence(p)) => {
+            assert!(!p.hold);
+            assert_eq!(p.pushes_held_until, Some(1797600180.0));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        parse_channel_event("presence", r#"{"kind": "presence", "data": "x"}"#),
+        None
+    );
+}
