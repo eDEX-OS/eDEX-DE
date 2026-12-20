@@ -1,0 +1,22 @@
+//! `edex-linkd`: the eDEX Link daemon (systemd user unit `edex-linkd.service`).
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("EDEX_LINK_LOG")
+                .unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+    let mut cfg = link_daemon::Config::from_env();
+    if let Ok(port) = std::env::var("EDEX_LINK_PORT") {
+        cfg.listen.set_port(port.parse()?);
+    }
+    if let Ok(dir) = std::env::var("EDEX_LINK_STATE") {
+        cfg.state_dir = dir.into();
+    }
+    if let Ok(sock) = std::env::var("EDEX_LINK_SOCKET") {
+        cfg.control_socket = sock.into();
+    }
+    link_daemon::run(cfg).await
+}

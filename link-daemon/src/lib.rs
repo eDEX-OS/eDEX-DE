@@ -1,0 +1,727 @@
+//! `edex-linkd`: the laptop side of eDEX Link (docs/link/PROTOCOL.md).
+//!
+//! One task, the [`Manager`], owns the pairing store, each pair's session and the set of
+//! authenticated links. Link tasks (LAN/tailnet TCP today; Bluetooth and relay plug in the same
+//! way) do TLS and framing and pass frames to the manager over a channel. The manager picks the
+//! active link (lan → bt → tailnet → relay), replays the outbox after every `hello`, sends acks
+//! and keepalives, persists the session, and publishes what the phone sends as JSON events on the
+//! control socket (`edex-de` and the `edex-link` CLI).
+
+pub mod control;
+pub mod net;
+pub mod phone;
+pub mod store;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tracing::{info, warn};
+
+use link_proto::frame::Frame;
+use link_proto::session::{HelloOutcome, Incoming, Session};
+use link_proto::{
+    Envelope, Hello, LinkCandidates, LinkUse, Message, PairRequest, PairResult, Ping,
+};
+
+use store::{random_hex, Pair, Store};
+
+pub const FEATURES: &[&str] = &[
+    "status", "notif", "clip", "files", "find", "texts", "media", "calls",
+];
+
+/// Link types in priority order (PROTOCOL.md §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LinkKind {
+    Lan,
+    Bt,
+    P2p,
+    Tailnet,
+    Relay,
+}
+
+impl LinkKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LinkKind::Lan => "lan",
+            LinkKind::Bt => "bt",
+            LinkKind::P2p => "p2p",
+            LinkKind::Tailnet => "tailnet",
+            LinkKind::Relay => "relay",
+        }
+    }
+}
+
+/// What goes to a link task.
+#[derive(Debug)]
+pub enum LinkOut {
+    Json(String),
+    Frame(Frame),
+    Close,
+}
+
+/// Daemon settings.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub state_dir: PathBuf,
+    pub control_socket: PathBuf,
+    pub listen: std::net::SocketAddr,
+    pub relay: Option<String>,
+    /// Keepalive interval on links (PROTOCOL.md §5.4).
+    pub keepalive: Duration,
+    /// Address candidates override (tests); `None` = discover from the system.
+    pub candidates: Option<LinkCandidates>,
+}
+
+impl Config {
+    pub fn from_env() -> Config {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+        let data =
+            std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{home}/.local/share"));
+        let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+        Config {
+            state_dir: PathBuf::from(data).join("edex-link"),
+            control_socket: PathBuf::from(runtime).join("edex-link.sock"),
+            listen: std::net::SocketAddr::from(([0, 0, 0, 0], link_proto::PORT)),
+            relay: Some(link_proto::RELAY_URL.to_string()),
+            keepalive: Duration::from_secs(link_proto::KEEPALIVE_ACTIVE_S),
+            candidates: None,
+        }
+    }
+}
+
+/// The open pairing window (PROTOCOL.md §7).
+#[derive(Debug, Clone)]
+pub struct PairWindow {
+    pub code: String,
+    pub expires: Instant,
+}
+
+/// What TLS may accept right now, shared with the link tasks' verifier.
+#[derive(Default)]
+pub struct Policy {
+    pub paired: Vec<String>,
+    pub window: Option<PairWindow>,
+}
+
+impl Policy {
+    pub fn window_open(&self) -> Option<&PairWindow> {
+        self.window.as_ref().filter(|w| Instant::now() < w.expires)
+    }
+}
+
+/// Manager input.
+pub enum Ev {
+    /// A link authenticated as a paired phone.
+    Up {
+        id: u64,
+        kind: LinkKind,
+        fp: String,
+        tx: mpsc::Sender<LinkOut>,
+    },
+    In {
+        id: u64,
+        frame: Frame,
+    },
+    Down {
+        id: u64,
+    },
+    /// A pairing request passed the code check; the user must confirm (reply: the pair.result body).
+    PairPending {
+        fp: String,
+        req: PairRequest,
+        sas: String,
+        reply: oneshot::Sender<Option<PairResult>>,
+    },
+    Control {
+        req: Value,
+        reply: oneshot::Sender<Value>,
+    },
+}
+
+struct LinkHandle {
+    kind: LinkKind,
+    fp: String,
+    tx: mpsc::Sender<LinkOut>,
+    ready: bool,
+    last_rx: Instant,
+    last_ping: Instant,
+    ping_n: u32,
+}
+
+struct PendingPair {
+    fp: String,
+    req: PairRequest,
+    sas: String,
+    reply: oneshot::Sender<Option<PairResult>>,
+}
+
+pub struct Manager {
+    cfg: Config,
+    store: Store,
+    policy: Arc<RwLock<Policy>>,
+    events: broadcast::Sender<String>,
+    sessions: HashMap<String, Session>,
+    links: HashMap<u64, LinkHandle>,
+    active: HashMap<String, u64>,
+    status: HashMap<String, Value>,
+    pending: Option<PendingPair>,
+    dirty: bool,
+}
+
+/// Handles the rest of the daemon uses.
+#[derive(Clone)]
+pub struct Shared {
+    pub tx: mpsc::Sender<Ev>,
+    pub policy: Arc<RwLock<Policy>>,
+    pub events: broadcast::Sender<String>,
+    pub identity: link_net::Identity,
+}
+
+impl Manager {
+    pub fn new(cfg: Config) -> anyhow::Result<(Manager, Shared, mpsc::Receiver<Ev>)> {
+        let store = Store::open(&cfg.state_dir)?;
+        let policy = Arc::new(RwLock::new(Policy {
+            paired: store.state.pairs.iter().map(|p| p.fp.clone()).collect(),
+            window: None,
+        }));
+        let (tx, rx) = mpsc::channel(1024);
+        let (events, _) = broadcast::channel(1024);
+        let sessions = store
+            .state
+            .pairs
+            .iter()
+            .map(|p| (p.fp.clone(), Session::restore(p.session.clone())))
+            .collect();
+        let shared = Shared {
+            tx,
+            policy: policy.clone(),
+            events: events.clone(),
+            identity: store.identity.clone(),
+        };
+        Ok((
+            Manager {
+                cfg,
+                store,
+                policy,
+                events,
+                sessions,
+                links: HashMap::new(),
+                active: HashMap::new(),
+                status: HashMap::new(),
+                pending: None,
+                dirty: false,
+            },
+            shared,
+            rx,
+        ))
+    }
+
+    fn emit(&self, event: &str, mut v: Value) {
+        v["event"] = json!(event);
+        let _ = self.events.send(v.to_string());
+    }
+
+    pub async fn run(mut self, mut rx: mpsc::Receiver<Ev>) {
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        let mut last_save = Instant::now();
+        loop {
+            tokio::select! {
+                ev = rx.recv() => match ev {
+                    Some(ev) => self.handle(ev).await,
+                    None => break,
+                },
+                _ = tick.tick() => {
+                    self.on_tick().await;
+                    if self.dirty && last_save.elapsed() > Duration::from_secs(1) {
+                        self.persist();
+                        last_save = Instant::now();
+                    }
+                }
+            }
+        }
+        self.persist();
+    }
+
+    fn persist(&mut self) {
+        for p in self.store.state.pairs.iter_mut() {
+            if let Some(s) = self.sessions.get(&p.fp) {
+                p.session = s.snapshot();
+            }
+        }
+        if let Err(e) = self.store.save() {
+            warn!("saving state: {e:#}");
+        }
+        self.dirty = false;
+    }
+
+    fn sync_policy(&self) {
+        let mut p = self.policy.write().expect("policy lock");
+        p.paired = self
+            .store
+            .state
+            .pairs
+            .iter()
+            .map(|p| p.fp.clone())
+            .collect();
+    }
+
+    async fn send_link(&self, id: u64, out: LinkOut) {
+        if let Some(l) = self.links.get(&id) {
+            let _ = l.tx.send(out).await;
+        }
+    }
+
+    /// Send a message to the phone `fp`: reliable ones are sequenced and kept for replay; they go
+    /// out now on the active link if there is one.
+    async fn send_msg(&mut self, fp: &str, msg: Message) {
+        let Some(s) = self.sessions.get_mut(fp) else {
+            return;
+        };
+        let env = s.send(msg);
+        self.dirty = true;
+        if let Some(id) = self.active.get(fp).copied() {
+            self.send_link(id, LinkOut::Json(env.to_json())).await;
+        }
+    }
+
+    fn base_hello(&self, kind: LinkKind) -> Hello {
+        Hello {
+            proto: link_proto::PROTO,
+            min_proto: link_proto::MIN_PROTO,
+            device_id: self.store.state.device_id.clone(),
+            name: self.store.state.name.clone(),
+            kind: "laptop".into(),
+            app: format!("edex-linkd {}", env!("CARGO_PKG_VERSION")),
+            link: kind.as_str().into(),
+            session: String::new(),
+            last_rx: 0,
+            features: FEATURES.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    async fn handle(&mut self, ev: Ev) {
+        match ev {
+            Ev::Up { id, kind, fp, tx } => {
+                info!(id, kind = kind.as_str(), "link up");
+                let now = Instant::now();
+                self.links.insert(
+                    id,
+                    LinkHandle {
+                        kind,
+                        fp: fp.clone(),
+                        tx,
+                        ready: false,
+                        last_rx: now,
+                        last_ping: now,
+                        ping_n: 0,
+                    },
+                );
+                if let Some(s) = self.sessions.get(&fp) {
+                    let hello = s.hello(self.base_hello(kind));
+                    self.send_link(
+                        id,
+                        LinkOut::Json(
+                            Envelope::new(0, Some(s.last_rx()), Message::Hello(hello)).to_json(),
+                        ),
+                    )
+                    .await;
+                }
+            }
+            Ev::Down { id } => {
+                if let Some(l) = self.links.remove(&id) {
+                    info!(id, kind = l.kind.as_str(), "link down");
+                    if self.active.get(&l.fp) == Some(&id) {
+                        self.active.remove(&l.fp);
+                        self.select_active(&l.fp).await;
+                    }
+                }
+            }
+            Ev::In { id, frame } => self.on_frame(id, frame).await,
+            Ev::PairPending {
+                fp,
+                req,
+                sas,
+                reply,
+            } => {
+                self.emit(
+                    "pair.sas",
+                    json!({"sas": sas, "name": req.name, "model": req.model}),
+                );
+                self.pending = Some(PendingPair {
+                    fp,
+                    req,
+                    sas,
+                    reply,
+                });
+            }
+            Ev::Control { req, reply } => {
+                let answer = self.control(req).await;
+                let _ = reply.send(answer);
+            }
+        }
+    }
+
+    async fn on_frame(&mut self, id: u64, frame: Frame) {
+        let Some(link) = self.links.get_mut(&id) else {
+            return;
+        };
+        link.last_rx = Instant::now();
+        let (fp, kind) = (link.fp.clone(), link.kind);
+        let Frame::Json(text) = frame else {
+            // File chunks (M6) aren't accepted yet.
+            return;
+        };
+        let env = match Envelope::parse(&text) {
+            Ok(e) => e,
+            Err(e) => {
+                warn!(id, "bad envelope: {e}");
+                self.send_link(id, LinkOut::Close).await;
+                return;
+            }
+        };
+        let Some(session) = self.sessions.get_mut(&fp) else {
+            return;
+        };
+        let incoming = session.receive(env);
+        self.dirty = true;
+        let msg = match incoming {
+            Incoming::Deliver(m) => m,
+            Incoming::Duplicate | Incoming::Gap => return,
+        };
+        match msg {
+            Message::Hello(peer) => {
+                if peer.proto < link_proto::MIN_PROTO {
+                    warn!(id, proto = peer.proto, "peer protocol too old");
+                    self.send_link(id, LinkOut::Close).await;
+                    return;
+                }
+                let new_id = random_hex(16);
+                let outcome = session.on_peer_hello(&peer, true, &new_id);
+                if let Some(l) = self.links.get_mut(&id) {
+                    l.ready = true;
+                }
+                match outcome {
+                    HelloOutcome::Resume(frames) => {
+                        info!(id, replay = frames.len(), "session resumed");
+                        for f in frames {
+                            self.send_link(id, LinkOut::Json(f)).await;
+                        }
+                    }
+                    HelloOutcome::Reset(env) => {
+                        info!(id, "session reset");
+                        self.send_link(id, LinkOut::Json(env.to_json())).await;
+                    }
+                    HelloOutcome::AwaitReset => {}
+                }
+                let cands = self.candidates();
+                self.send_link(
+                    id,
+                    LinkOut::Json(Envelope::new(0, None, Message::LinkCandidates(cands)).to_json()),
+                )
+                .await;
+                if let Some(p) = self.store.pair_by_fp_mut(&fp) {
+                    p.last_seen = now_ms();
+                }
+                self.select_active(&fp).await;
+            }
+            Message::Ping(p) => {
+                self.send_link(
+                    id,
+                    LinkOut::Json(Envelope::new(0, None, Message::Pong(p)).to_json()),
+                )
+                .await;
+            }
+            Message::Pong(_) | Message::Ack(_) => {}
+            Message::PairRevoke(_) => {
+                info!("phone unpaired");
+                self.remove_pair(&fp).await;
+            }
+            other => {
+                let (t, b) = other.to_parts();
+                if t.starts_with("status.") {
+                    self.status.insert(t.clone(), b.clone());
+                }
+                self.emit("phone", json!({"t": t, "b": b, "link": kind.as_str()}));
+            }
+        }
+    }
+
+    async fn remove_pair(&mut self, fp: &str) {
+        self.store.state.pairs.retain(|p| p.fp != fp);
+        self.sessions.remove(fp);
+        self.active.remove(fp);
+        let ids: Vec<u64> = self
+            .links
+            .iter()
+            .filter(|(_, l)| l.fp == fp)
+            .map(|(i, _)| *i)
+            .collect();
+        for id in ids {
+            self.send_link(id, LinkOut::Close).await;
+            self.links.remove(&id);
+        }
+        self.sync_policy();
+        self.persist();
+        self.emit("unpaired", json!({}));
+    }
+
+    /// The laptop leads: the best ready link becomes active (make-before-break: the old link
+    /// stays open, it just stops carrying reliable frames).
+    async fn select_active(&mut self, fp: &str) {
+        let best = self
+            .links
+            .iter()
+            .filter(|(_, l)| l.fp == fp && l.ready)
+            .min_by_key(|(id, l)| (l.kind, **id))
+            .map(|(id, l)| (*id, l.kind));
+        let current = self.active.get(fp).copied();
+        match best {
+            Some((id, kind)) if current != Some(id) => {
+                self.active.insert(fp.to_string(), id);
+                info!(id, kind = kind.as_str(), "active link");
+                self.send_link(
+                    id,
+                    LinkOut::Json(
+                        Envelope::new(
+                            0,
+                            None,
+                            Message::LinkUse(LinkUse {
+                                link: kind.as_str().into(),
+                            }),
+                        )
+                        .to_json(),
+                    ),
+                )
+                .await;
+                // Anything still unacked goes out on the new link too (seq dedupes it).
+                if let Some(s) = self.sessions.get_mut(fp) {
+                    let frames = s.replay(0);
+                    for f in frames {
+                        self.send_link(id, LinkOut::Json(f)).await;
+                    }
+                }
+                self.emit("link", json!({"state": "connected", "link": kind.as_str()}));
+            }
+            None if current.is_none() => {
+                self.emit("link", json!({"state": "offline"}));
+            }
+            _ => {}
+        }
+    }
+
+    async fn on_tick(&mut self) {
+        let now = Instant::now();
+        let dead_after = self.cfg.keepalive * 2 + Duration::from_secs(5);
+        let mut dead = Vec::new();
+        let mut pings = Vec::new();
+        for (id, l) in self.links.iter_mut() {
+            if now.duration_since(l.last_rx) > dead_after {
+                dead.push(*id);
+            } else if now.duration_since(l.last_ping) >= self.cfg.keepalive {
+                l.last_ping = now;
+                l.ping_n = l.ping_n.wrapping_add(1);
+                pings.push((*id, l.ping_n));
+            }
+        }
+        for (id, n) in pings {
+            self.send_link(
+                id,
+                LinkOut::Json(Envelope::new(0, None, Message::Ping(Ping { n })).to_json()),
+            )
+            .await;
+        }
+        for id in dead {
+            warn!(id, "link silent too long: closing");
+            self.send_link(id, LinkOut::Close).await;
+            self.handle(Ev::Down { id }).await;
+        }
+        // Acks owed for more than a tick go out on their own.
+        let owed: Vec<(String, u64)> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.ack_owed())
+            .filter_map(|(fp, _)| self.active.get(fp).map(|id| (fp.clone(), *id)))
+            .collect();
+        for (fp, id) in owed {
+            if let Some(s) = self.sessions.get_mut(&fp) {
+                let env = s.send(Message::Ack(Default::default()));
+                self.send_link(id, LinkOut::Json(env.to_json())).await;
+            }
+        }
+        // An expired pairing window closes by itself.
+        let expired = self
+            .policy
+            .read()
+            .expect("policy")
+            .window
+            .as_ref()
+            .is_some_and(|w| now >= w.expires);
+        if expired {
+            self.policy.write().expect("policy").window = None;
+            self.emit("pair.closed", json!({"reason": "expired"}));
+        }
+    }
+
+    fn candidates(&self) -> LinkCandidates {
+        if let Some(c) = &self.cfg.candidates {
+            return c.clone();
+        }
+        let mut c = net::local_candidates(self.cfg.listen.port());
+        c.relay = self
+            .cfg
+            .relay
+            .clone()
+            .map(|url| link_proto::RelayCandidate { url });
+        c
+    }
+
+    fn first_fp(&self) -> Option<String> {
+        self.store.state.pairs.first().map(|p| p.fp.clone())
+    }
+
+    async fn control(&mut self, req: Value) -> Value {
+        let cmd = req["cmd"].as_str().unwrap_or_default().to_string();
+        match cmd.as_str() {
+            "status" => {
+                let pairs: Vec<Value> = self
+                    .store
+                    .state
+                    .pairs
+                    .iter()
+                    .map(|p| {
+                        let link = self.active.get(&p.fp).and_then(|id| self.links.get(id)).map(|l| l.kind.as_str());
+                        let standby: Vec<&str> = self.links.values().filter(|l| l.fp == p.fp && l.ready && Some(l.kind.as_str()) != link).map(|l| l.kind.as_str()).collect();
+                        json!({"name": p.name, "device_id": p.device_id, "link": link, "standby": standby,
+                               "pending": self.sessions.get(&p.fp).map(|s| s.pending()), "last_seen": p.last_seen})
+                    })
+                    .collect();
+                json!({"ok": true, "device_id": self.store.state.device_id, "name": self.store.state.name,
+                       "fp": self.store.identity.fp, "pairs": pairs, "status": self.status,
+                       "pairing": self.policy.read().expect("policy").window_open().is_some()})
+            }
+            "pair.start" => {
+                let mut rnd = [0u8; 16];
+                getrandom::getrandom(&mut rnd).expect("randomness");
+                let code = link_proto::pairing::code_from_random(&rnd);
+                self.policy.write().expect("policy").window = Some(PairWindow {
+                    code: code.clone(),
+                    expires: Instant::now() + Duration::from_secs(600),
+                });
+                let c = self.candidates();
+                let uri = link_proto::pairing::PairUri {
+                    device_id: self.store.state.device_id.clone(),
+                    name: self.store.state.name.clone(),
+                    fp: self.store.identity.fp.clone(),
+                    code: code.clone(),
+                    port: self.cfg.listen.port(),
+                    hosts: c
+                        .lan
+                        .iter()
+                        .chain(c.tailnet.iter())
+                        .map(|h| h.host.clone())
+                        .collect(),
+                    bt: None,
+                    relay: self.cfg.relay.clone(),
+                }
+                .to_uri();
+                self.emit("pair.open", json!({"uri": uri}));
+                json!({"ok": true, "uri": uri, "code": code, "expires_s": 600})
+            }
+            "pair.confirm" | "pair.reject" => {
+                let Some(p) = self.pending.take() else {
+                    return json!({"ok": false, "error": "no pairing waiting"});
+                };
+                if cmd == "pair.reject" {
+                    let _ = p.reply.send(None);
+                    self.policy.write().expect("policy").window = None;
+                    self.emit("pair.closed", json!({"reason": "rejected"}));
+                    return json!({"ok": true});
+                }
+                let session_id = random_hex(16);
+                let pair_id = link_proto::pairing::pair_id(&self.store.identity.fp, &p.fp)
+                    .unwrap_or_default();
+                // One phone: a new pairing replaces an old one.
+                self.store.state.pairs.retain(|x| x.fp != p.fp);
+                self.store.state.pairs.push(Pair {
+                    fp: p.fp.clone(),
+                    device_id: p.req.device_id.clone(),
+                    name: p.req.name.clone(),
+                    pair_id: pair_id.clone(),
+                    session: Session::new(session_id.clone()).snapshot(),
+                    last_seen: now_ms(),
+                });
+                self.sessions
+                    .insert(p.fp.clone(), Session::new(session_id.clone()));
+                self.sync_policy();
+                self.policy.write().expect("policy").window = None;
+                self.persist();
+                let _ = p.reply.send(Some(PairResult {
+                    ok: true,
+                    error: None,
+                    device_id: Some(self.store.state.device_id.clone()),
+                    name: Some(self.store.state.name.clone()),
+                    session: Some(session_id),
+                    pair_id: Some(pair_id),
+                    relay: self.cfg.relay.clone(),
+                }));
+                self.emit("paired", json!({"name": p.req.name, "sas": p.sas}));
+                json!({"ok": true})
+            }
+            "unpair" => match self.first_fp() {
+                Some(fp) => {
+                    self.send_msg(&fp, Message::PairRevoke(Default::default()))
+                        .await;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    self.remove_pair(&fp).await;
+                    json!({"ok": true})
+                }
+                None => json!({"ok": false, "error": "not paired"}),
+            },
+            // Any feature message to the phone: {"cmd":"send","t":"find.ring","b":{"on":true}}.
+            "send" => {
+                let Some(fp) = self.first_fp() else {
+                    return json!({"ok": false, "error": "not paired"});
+                };
+                let t = req["t"].as_str().unwrap_or_default();
+                match Message::from_parts(t, req.get("b").cloned().unwrap_or_else(|| json!({}))) {
+                    Ok(Message::Unknown { .. }) => {
+                        json!({"ok": false, "error": format!("unknown type {t}")})
+                    }
+                    Ok(m) if !m.is_reliable() => {
+                        json!({"ok": false, "error": "control messages can't be sent"})
+                    }
+                    Ok(m) => {
+                        let queued = !self.active.contains_key(&fp);
+                        self.send_msg(&fp, m).await;
+                        json!({"ok": true, "queued": queued})
+                    }
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            _ => json!({"ok": false, "error": format!("unknown cmd {cmd}")}),
+        }
+    }
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Run the daemon until the process ends.
+pub async fn run(cfg: Config) -> anyhow::Result<()> {
+    let (mgr, shared, rx) = Manager::new(cfg.clone())?;
+    info!(fp = %shared.identity.fp, "edex-linkd starting");
+    let lan = net::serve_tcp(cfg.listen, shared.clone()).await?;
+    let ctl = control::serve(cfg.control_socket.clone(), shared.clone()).await?;
+    tokio::spawn(lan);
+    tokio::spawn(ctl);
+    mgr.run(rx).await;
+    Ok(())
+}

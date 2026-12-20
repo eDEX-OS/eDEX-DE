@@ -18,6 +18,7 @@ members = [
     "aetheris-client",
     "link-proto",
     "link-net",
+    "link-daemon",
 ]
 resolver = "2"
 
