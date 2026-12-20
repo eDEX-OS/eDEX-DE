@@ -1293,17 +1293,6 @@ pub fn overview_click(app: &mut App, platform: &mut Platform<AppEvent>, id: u32)
     app.close_overlay(platform);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn desktop_overlays() {
-        assert!(is_desktop_overlay(OverlayKind::Terminal));
-        assert!(!is_desktop_overlay(OverlayKind::Settings));
-    }
-}
-
 /// A look change queued for the next start (`~/.config/edex-de/pending-look`, lines
 /// `theme = NAME` and `accent = #RRGGBB`): applied to the active preset once, then the file is
 /// removed. Used when a theme ships in an update that the running eDEX can't load yet.
@@ -1341,5 +1330,16 @@ pub fn apply_pending_look(app: &mut App, platform: &mut Platform<AppEvent>) {
             app.mark_all_dirty();
         }
         Err(e) => tracing::warn!("pending look: {e:#}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_overlays() {
+        assert!(is_desktop_overlay(OverlayKind::Terminal));
+        assert!(!is_desktop_overlay(OverlayKind::Settings));
     }
 }
