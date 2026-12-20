@@ -20,6 +20,7 @@ fn target_kind(t: &Target) -> OverlayKind {
         Target::Cheatsheet => OverlayKind::Cheatsheet,
         Target::Overview => OverlayKind::Overview,
         Target::Gallery => OverlayKind::Gallery,
+        Target::Aetheris => OverlayKind::AetherisApp,
     }
 }
 

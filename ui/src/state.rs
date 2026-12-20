@@ -251,6 +251,10 @@ pub struct AeThreadView {
     /// Worker state (`running`, `background`, `idle`, …) or empty.
     pub state: String,
     pub pending_questions: u32,
+    /// What the worker is doing right now (one line), when it says.
+    pub activity: String,
+    /// The newest event's preview line.
+    pub preview: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -373,6 +377,8 @@ pub enum OverlayKind {
     Privacy,
     Notifications,
     Power,
+    /// The full Aetheris app: threads, the conversation and live activity side by side.
+    AetherisApp,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

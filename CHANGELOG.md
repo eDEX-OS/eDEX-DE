@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.9.0 — 2026-12-20
+
+* **The Aetheris app, built into eDEX.** A full window (SUPER+SHIFT+A, "Aetheris" in the
+  launcher, or `edex-de ipc show aetheris`) next to the side panels, laid out like the Aetheris
+  web app and drawn in the eDEX theme:
+  - left: the main conversation and every project with its worker state (RUNNING, WAITING,
+    SUSPENDED…), what it is doing, and a "?" when it has an open question; the weekly usage
+    and a live/offline mark;
+  - middle: the open conversation with the full composer (screenshots, region, window,
+    clipboard, dictation, send / stop);
+  - right: live activity of the running turn (every tool step, the thinking line), the last
+    turn's details, and the workers that are busy.
+  It talks to your instance directly, like the panels; typing goes straight to the message
+  box, Escape closes it, and while it is open eDEX counts the chat as in use (no toasts,
+  phone pushes held).
+* **Calmer tints.** Chat bubbles and highlights are opaque tints mixed in sRGB; translucent
+  fills were blended in linear light, so a "10 %" accent tint read as a bright slab.
+
 ## 4.8.4 — 2026-12-20
 
 * **Navy Deep theme.** Navy's hues, darker and lower in contrast: a deeper background, softer

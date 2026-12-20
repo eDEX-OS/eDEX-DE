@@ -1,3 +1,9 @@
+edex-de (4.9.0-1) unstable; urgency=medium
+
+  * The Aetheris app built into eDEX; calmer opaque tints.
+
+ -- eDEX-OS <edex-de@github.com>  Sun, 20 Dec 2026 16:00:00 +0000
+
 edex-de (4.8.4-1) unstable; urgency=medium
 
   * Navy Deep theme; quieter Aetheris chat bubbles.

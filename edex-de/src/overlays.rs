@@ -17,6 +17,11 @@ use crate::{app::App, events::AppEvent};
 /// Called right before an overlay surface is created.
 pub fn prepare(app: &mut App, kind: OverlayKind) {
     match kind {
+        OverlayKind::AetherisApp => {
+            // Typing goes straight to the message box; the thread list refreshes.
+            app.state.ae.editing = true;
+            crate::aetheris::touch(app);
+        }
         OverlayKind::Launcher => {
             app.state.launcher.reset();
             app.providers.opened();
@@ -280,6 +285,13 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
     {
         return;
     }
+    if kind == OverlayKind::AetherisApp
+        && key.keysym != ks::KEY_Escape
+        && crate::aetheris_ui::composer_key(app, platform, key)
+    {
+        app.mark_overlay_dirty();
+        return;
+    }
     // The drop-down terminal gets every key (Escape included: vim needs it); SUPER+` closes it.
     if kind == OverlayKind::Terminal {
         crate::input::shell_key(app, platform, key);
@@ -345,7 +357,8 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
         | OverlayKind::TrayMenu
         | OverlayKind::Overview
         | OverlayKind::Approval
-        | OverlayKind::Gallery => {}
+        | OverlayKind::Gallery
+        | OverlayKind::AetherisApp => {}
         OverlayKind::Launcher => {
             let l = &mut app.state.launcher;
             match key.keysym {
@@ -573,6 +586,11 @@ pub fn click(
             crate::forms::click(app, platform, crate::forms::Which::Privacy, target, x, y)
         }
         OverlayKind::Popover => crate::popover::click(app, platform, target, x, y),
+        OverlayKind::AetherisApp => {
+            if let HitTarget::Sidebar(item) = target {
+                crate::desktop::sidebar_click(app, platform, item, x, None);
+            }
+        }
         OverlayKind::LeftSidebar | OverlayKind::RightSidebar | OverlayKind::Terminal => {
             match target {
                 HitTarget::Bar(item) => {

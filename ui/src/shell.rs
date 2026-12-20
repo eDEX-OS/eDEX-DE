@@ -401,6 +401,7 @@ pub fn render_overlay(state: &ShellState, width: f32, height: f32) -> Option<Ren
             OverlayKind::TrayMenu => overlays::sidebar::draw_tray_menu(&mut ctx, screen, state),
             OverlayKind::Overview => overlays::sidebar::draw_overview(&mut ctx, screen, state),
             OverlayKind::Approval => overlays::aetheris::draw_approval(&mut ctx, screen, state),
+            OverlayKind::AetherisApp => overlays::aetheris_app::draw(&mut ctx, screen, state),
             OverlayKind::Gallery => overlays::sidebar::draw_gallery(&mut ctx, screen, state),
             OverlayKind::Launcher => overlays::launcher::draw(&mut ctx, screen, state),
             OverlayKind::Popover => overlays::popover::draw(&mut ctx, screen, state),

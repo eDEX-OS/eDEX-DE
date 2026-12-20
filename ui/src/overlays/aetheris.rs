@@ -1,7 +1,7 @@
 //! The Aetheris chat (left sidebar tab) and the approval card for desktop actions.
 
 use crate::{
-    geometry::{with_alpha, Rect},
+    geometry::{mix, with_alpha, Rect},
     hit::{HitTarget, PanelItem, SidebarItem},
     panels::bar::glyph,
     rich,
@@ -419,13 +419,34 @@ pub fn draw_agents(ctx: &mut Ctx, body: Rect, state: &ShellState) {
 
 /// The chat with the composer drawn focused when `editing`.
 pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing: bool) {
+    draw_chat_impl(ctx, body, state, editing, true);
+}
+
+/// The conversation alone (timeline and composer), for the Aetheris app, which shows the
+/// threads and the status in its own columns.
+pub fn draw_conversation(ctx: &mut Ctx, body: Rect, state: &ShellState, editing: bool) {
+    draw_chat_impl(ctx, body, state, editing, false);
+}
+
+fn draw_chat_impl(ctx: &mut Ctx, body: Rect, state: &ShellState, editing: bool, header: bool) {
+    if unpaired(ctx, body, state) {
+        return;
+    }
+    let gap = 4.0;
+    let header_bottom = if header {
+        draw_chat_header(ctx, body, state)
+    } else {
+        body.y
+    };
+    draw_chat_body(ctx, body, state, editing, header_bottom, gap);
+}
+
+/// Thread chips and status lines at the top of the chat panel; returns where they end.
+fn draw_chat_header(ctx: &mut Ctx, body: Rect, state: &ShellState) -> f32 {
     let t = ctx.theme;
     let line = ctx.line();
     let ae = &state.ae;
     let small = ctx.small();
-    if unpaired(ctx, body, state) {
-        return;
-    }
     // Thread chips: measured, wrapped onto at most three rows, never wider than the panel.
     // The open thread is always shown; threads that don't fit collapse into a "+N" chip that
     // opens the next hidden one.
@@ -541,7 +562,22 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
         ctx.label_small(Rect::new(body.x, y, body.w, line), &fitted, status_color);
         y += line;
     }
-    let header_bottom = y;
+    y
+}
+
+/// Composer and timeline below `header_bottom`.
+fn draw_chat_body(
+    ctx: &mut Ctx,
+    body: Rect,
+    state: &ShellState,
+    editing: bool,
+    header_bottom: f32,
+    gap: f32,
+) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let ae = &state.ae;
+    let small = ctx.small();
     // Composer at the bottom: pending attachments, input, buttons. The six buttons take one
     // row with full labels when they fit, then short labels, then two rows of three.
     let btn_h = (line * 1.2).round();
@@ -791,14 +827,21 @@ pub fn draw_chat_focused(ctx: &mut Ctx, body: Rect, state: &ShellState, editing:
                 let mine = role == "user" && source != "aetheris";
                 // Quiet bubbles: a light tint over the panel, so the text carries the contrast
                 // (the stronger tints read as bright slabs on dark themes).
+                // Opaque tints mixed in sRGB: translucent fills are blended in linear light,
+                // which made a 10 % tint of the accent read as a bright slab.
+                let tint = |c: crate::geometry::Color, a: f32| {
+                    let mut m = mix(t.panel_bg, c, a);
+                    m[3] = 1.0;
+                    m
+                };
                 let (bg, who, c) = if mine {
-                    (with_alpha(t.accent, 0.05), "YOU", t.accent)
+                    (tint(t.accent, 0.07), "YOU", t.accent)
                 } else if role == "system" {
-                    (with_alpha(t.text_dim, 0.04), "SYSTEM", t.text_dim)
+                    (tint(t.text_dim, 0.06), "SYSTEM", t.text_dim)
                 } else if source == "worker" {
-                    (with_alpha(t.border, 0.035), "WORKER", t.border)
+                    (tint(t.border, 0.05), "WORKER", t.border)
                 } else {
-                    (with_alpha(t.border, 0.06), "AETHERIS", t.border)
+                    (tint(t.border, 0.08), "AETHERIS", t.border)
                 };
                 ctx.scene.fill_rounded(shown, bg, 4.0);
                 let ly = r.y + PAD;
