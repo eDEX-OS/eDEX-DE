@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.12.3 — 2026-12-20
+
+* **Wispr Flow dictation into the Aetheris app.** The full Aetheris app's composer never received
+  the dictated text (its overlay had no paste route), while the bubble still said "typed". The
+  app and the sidebar chat now share the paste route.
+* The Wispr bubble only says "typed" when an eDEX text field took the text; otherwise the text is
+  put on the clipboard and the bubble says so.
+
 ## 4.12.2 — 2026-12-20
 
 * The keyboard layout indicator no longer shows ERR after Wispr Flow pastes: virtual keyboards

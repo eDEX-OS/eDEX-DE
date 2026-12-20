@@ -257,6 +257,8 @@ fn draw_wispr(ctx: &mut Ctx, r: Rect, w: &crate::state::WisprView, now: std::tim
             "✓",
             if w.detail.is_empty() {
                 "WISPR · pasted".to_string()
+            } else if w.detail == "the clipboard" {
+                "WISPR · copied to the clipboard".to_string()
             } else {
                 format!("WISPR · pasted into {}", w.detail)
             },

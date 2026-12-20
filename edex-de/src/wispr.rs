@@ -390,10 +390,22 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: WisprEvent
                         chars = text.chars().count(),
                         "wispr: typing the transcript into eDEX"
                     );
-                    app.insert_text(&text);
                     app.wispr.delivered = true;
                     app.wispr.swallow_until = Some(Instant::now() + PASTE_GRACE);
-                    view(app, platform, WisprPhase::Typed, clip(&text), String::new());
+                    if app.insert_text(&text) {
+                        view(app, platform, WisprPhase::Typed, clip(&text), String::new());
+                    } else {
+                        // The focused eDEX surface has no text field: never claim it was typed.
+                        warn!(session = id, overlay = ?app.state.overlay, "wispr: no text field in focus, transcript copied to the clipboard");
+                        platform.copy_to_clipboard(text.clone());
+                        view(
+                            app,
+                            platform,
+                            WisprPhase::Sent,
+                            clip(&text),
+                            "the clipboard".into(),
+                        );
+                    }
                 } else {
                     info!(session = id, front, "wispr: Wispr pastes into another app");
                     app.wispr.swallow_until = None;

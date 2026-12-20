@@ -710,7 +710,8 @@ pub fn scroll(app: &mut App, lines: i32) {
     }
 }
 
-pub fn paste(app: &mut App, text: &str) {
+/// Text into the open overlay's input. `false` when the overlay has no text input.
+pub fn paste(app: &mut App, text: &str) -> bool {
     let text: String = text.chars().filter(|c| !c.is_control()).collect();
     match app.state.overlay {
         Some(OverlayKind::Launcher) => {
@@ -724,7 +725,8 @@ pub fn paste(app: &mut App, text: &str) {
             l.anchor = cur.anchor;
             refresh_launcher(app);
         }
-        Some(OverlayKind::LeftSidebar) => {
+        // The sidebar's chat and the full Aetheris app share the composer.
+        Some(OverlayKind::LeftSidebar) | Some(OverlayKind::AetherisApp) => {
             let ae = &mut app.state.ae;
             let mut cur = crate::textedit::Cursor {
                 caret: ae.caret,
@@ -741,11 +743,11 @@ pub fn paste(app: &mut App, text: &str) {
         Some(OverlayKind::Privacy) => {
             crate::forms::insert_text(app, crate::forms::Which::Privacy, &text)
         }
-        Some(OverlayKind::Popover) => {
-            if let Some(w) = crate::popover::which(app) {
-                crate::forms::insert_text(app, w, &text)
-            }
-        }
-        _ => {}
+        Some(OverlayKind::Popover) => match crate::popover::which(app) {
+            Some(w) => crate::forms::insert_text(app, w, &text),
+            None => return false,
+        },
+        _ => return false,
     }
+    true
 }
