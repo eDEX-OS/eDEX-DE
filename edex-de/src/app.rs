@@ -2178,17 +2178,21 @@ impl App {
             PlatformEvent::DragEnded { dropped, moved } => {
                 crate::dnd::drag_ended(self, dropped, moved)
             }
-            PlatformEvent::Paste { text, primary: _ } => self.insert_text(&text),
+            PlatformEvent::Paste { text, primary: _ } => {
+                self.insert_text(&text);
+            }
             PlatformEvent::App(app_event) => self.handle_app_event(platform, app_event),
         }
     }
 
     /// Text into whatever eDEX has focused (an open overlay, the chat composer, notes, or the
     /// terminal as a bracketed paste): clipboard pastes and Wispr Flow dictation.
-    pub fn insert_text(&mut self, text: &str) {
+    /// `false` when nothing focused takes text (an overlay without a text input).
+    pub fn insert_text(&mut self, text: &str) -> bool {
         if self.state.overlay.is_some() {
-            crate::overlays::paste(self, text);
+            let taken = crate::overlays::paste(self, text);
             self.mark_overlay_dirty();
+            return taken;
         } else if self.state.focus == ui::state::PanelFocus::Aetheris {
             crate::panels::paste(self, text);
         } else if self.state.focus == ui::state::PanelFocus::Notes {
@@ -2196,6 +2200,7 @@ impl App {
         } else {
             self.terminal.paste(text);
         }
+        true
     }
 
     fn handle_app_event(&mut self, platform: &mut Platform<AppEvent>, event: AppEvent) {

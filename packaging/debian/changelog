@@ -1,3 +1,9 @@
+edex-de (4.12.3-1) unstable; urgency=medium
+
+  * Wispr dictation into the Aetheris app; honest 'typed' state.
+
+ -- eDEX-OS <edex-de@github.com>  Mon, 21 Dec 2026 00:30:00 +0000
+
 edex-de (4.12.2-1) unstable; urgency=medium
 
   * Layout indicator ignores virtual keyboards (no ERR after Wispr pastes).
