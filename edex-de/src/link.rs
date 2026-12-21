@@ -59,6 +59,24 @@ fn request(req: &Value) -> Result<Value, String> {
     serde_json::from_str(&line).map_err(|e| e.to_string())
 }
 
+/// Turn the daemon on or off (`systemctl --user enable|disable --now edex-linkd`).
+pub fn set_enabled(app: &mut App, on: bool) {
+    let verb = if on { "enable" } else { "disable" };
+    match std::process::Command::new("systemctl")
+        .args(["--user", verb, "--now", "edex-linkd.service"])
+        .status()
+    {
+        Ok(s) if s.success() => info!(on, "eDEX Link daemon {verb}d"),
+        Ok(s) => warn!("systemctl {verb} edex-linkd: {s}"),
+        Err(e) => warn!("systemctl: {e}"),
+    }
+    if on {
+        start(app);
+    } else {
+        app.state.link.daemon = false;
+    }
+}
+
 /// Start following the daemon (once).
 pub fn start(app: &mut App) {
     if app.link.jobs.is_some() {
