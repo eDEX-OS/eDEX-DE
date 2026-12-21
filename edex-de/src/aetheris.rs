@@ -960,7 +960,22 @@ pub fn send_input(app: &mut App) {
     app.state.ae.scroll = 0.0;
 }
 
+/// Where the owner is writing from (Aetheris protocol "Surfaces"): the full app window, or the
+/// chat sidebar / classic side panel.
+fn surface(app: &App) -> &'static str {
+    if app.state.overlay == Some(OverlayKind::AetherisApp) {
+        "desktop-app"
+    } else {
+        "desktop-sidebar"
+    }
+}
+
 pub fn send_text(app: &mut App, thread: &str, text: &str) {
+    let s = surface(app);
+    send_text_from(app, thread, text, s);
+}
+
+fn send_text_from(app: &mut App, thread: &str, text: &str, surface: &'static str) {
     let attachments = std::mem::take(&mut app.ae.pending_ids);
     let client_id = format!(
         "edex-{}",
@@ -968,9 +983,16 @@ pub fn send_text(app: &mut App, thread: &str, text: &str) {
     );
     let (thread, text) = (thread.to_string(), text.to_string());
     job(app, move |c| {
-        c.send_message(&thread, &text, &client_id, None, &attachments)
-            .err()
-            .map(|e| AeEvent::Error(format!("send: {e}")))
+        c.send_message(
+            &thread,
+            &text,
+            &client_id,
+            None,
+            &attachments,
+            Some(surface),
+        )
+        .err()
+        .map(|e| AeEvent::Error(format!("send: {e}")))
     });
 }
 
@@ -985,7 +1007,8 @@ pub fn ask(app: &mut App, platform: &mut Platform<AppEvent>, query: &str) {
         );
         return;
     }
-    send_text(app, "main", query);
+    // The launcher's one-shot question (answered in 1–3 plain sentences).
+    send_text_from(app, "main", query, "launcher-search");
     open_thread(app, platform, "main");
 }
 

@@ -87,6 +87,15 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Mon Dec 21 2026 eDEX-OS <edex-de@github.com> - 4.12.4-1
+- Aetheris message surfaces; eDEX Link groundwork
+
+* Mon Dec 21 2026 eDEX-OS <edex-de@github.com> - 4.12.3-1
+- Wispr dictation into the Aetheris app
+
+* Mon Dec 21 2026 eDEX-OS <edex-de@github.com> - 4.12.2-1
+- Layout indicator ignores virtual keyboards
+
 * Sun Dec 20 2026 eDEX-OS <edex-de@github.com> - 4.12.1-1
 - Super+Alt no longer opens the launcher; Wispr processing state
 

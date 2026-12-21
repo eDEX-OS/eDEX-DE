@@ -351,6 +351,10 @@ impl Client {
     /// `POST /api/a/threads/{id}/messages` → the stored message's event id. `to` is `"worker"` or
     /// `"aetheris"` (project threads); `attachments` are ids from [`Client::upload`] (at most 8).
     /// Resend a failed message with the same `client_id` so the backend can dedupe.
+    /// `POST /api/a/threads/{id}/messages` → the event id. `surface` says where the owner wrote it
+    /// (`desktop-sidebar`, `desktop-app`, `launcher-search`; protocol "Surfaces"); a server that
+    /// doesn't know the field (`422`) gets the message again without it.
+    #[allow(clippy::too_many_arguments)]
     pub fn send_message(
         &self,
         thread: &str,
@@ -358,6 +362,7 @@ impl Client {
         client_id: &str,
         to: Option<&str>,
         attachments: &[String],
+        surface: Option<&str>,
     ) -> Result<u64> {
         let mut body = json!({"text": text, "client_id": client_id});
         if let Some(to) = to {
@@ -367,7 +372,19 @@ impl Client {
             body["attachments"] = json!(attachments);
         }
         let path = format!("/api/a/threads/{}/messages", percent_encode(thread));
-        let sent: SentBody = read_json(self.post_json(&path, &body)?)?;
+        let with_surface = surface.map(|s| {
+            let mut b = body.clone();
+            b["surface"] = json!(s);
+            b
+        });
+        let resp = match with_surface {
+            Some(b) => match self.post_json(&path, &b) {
+                Err(Error::Http(422, _)) => self.post_json(&path, &body),
+                other => other,
+            },
+            None => self.post_json(&path, &body),
+        };
+        let sent: SentBody = read_json(resp?)?;
         sent.event_id
             .ok_or_else(|| Error::Parse("no event_id in the reply".into()))
     }
