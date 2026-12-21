@@ -130,9 +130,10 @@ pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInpu
             "switch-panel" => {
                 app.state.focus = match app.state.focus {
                     PanelFocus::Terminal => PanelFocus::Filesystem,
-                    PanelFocus::Filesystem | PanelFocus::Aetheris | PanelFocus::Notes => {
-                        PanelFocus::Terminal
-                    }
+                    PanelFocus::Filesystem
+                    | PanelFocus::Aetheris
+                    | PanelFocus::Notes
+                    | PanelFocus::Link => PanelFocus::Terminal,
                 };
                 app.mark_canvas_dirty();
             }
@@ -180,6 +181,7 @@ pub fn shell_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInpu
         PanelFocus::Filesystem => filesystem_key(app, key),
         PanelFocus::Aetheris => crate::panels::composer_key(app, platform, key),
         PanelFocus::Notes => crate::notes::key(app, platform, key),
+        PanelFocus::Link => crate::link::key(app, platform, key),
         PanelFocus::Terminal => {
             if app.terminal.active_exited()
                 && matches!(key.keysym, ks::KEY_Return | ks::KEY_KP_Enter)

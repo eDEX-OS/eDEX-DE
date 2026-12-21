@@ -27,6 +27,7 @@ pub fn tab_label(id: &str) -> &'static str {
         "media" => "MEDIA",
         "quick-toggles" => "TOGGLES",
         "notes" => "NOTES",
+        "link" => "PHONE",
         _ => "?",
     }
 }
@@ -41,6 +42,7 @@ pub fn menu_label(id: &str) -> &'static str {
         "media" => "Media player",
         "quick-toggles" => "Quick toggles and sliders",
         "notes" => "Quick notes",
+        "link" => "eDEX Link: phone, texts, files",
         // System panel sections
         "host" => "HOST: name, uptime, kernel, load",
         "cpu" => "CPU: model, frequency, per-core load",
@@ -324,6 +326,10 @@ fn draw_tab(
             }
         }
         "quick-toggles" => sidebar::toggles(ctx, inner, state),
+        "link" => {
+            let editing = state.focus == PanelFocus::Link && state.shell_focused;
+            crate::panels::link::draw(ctx, inner, state, editing)
+        }
         _ => {}
     }
 }

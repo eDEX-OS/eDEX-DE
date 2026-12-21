@@ -1,6 +1,6 @@
 //! `edex-link`: command line for the eDEX Link daemon (also used by Hyprland binds).
 //!
-//!   edex-link status | pair | confirm | reject | unpair | ring | clip <text> | events
+//!   edex-link status | pair [--ttl SECONDS] | confirm | reject | unpair | ring | clip <text> | events
 //!   edex-link send <type> '<json body>'
 
 use std::io::{BufRead, BufReader, Write};
@@ -21,7 +21,13 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let req = match args.first().map(String::as_str) {
         Some("status") | None => json!({"cmd": "status"}),
-        Some("pair") => json!({"cmd": "pair.start"}),
+        Some("pair") => match (
+            args.get(1).map(String::as_str),
+            args.get(2).and_then(|s| s.parse::<u64>().ok()),
+        ) {
+            (Some("--ttl"), Some(ttl)) => json!({"cmd": "pair.start", "ttl_s": ttl}),
+            _ => json!({"cmd": "pair.start"}),
+        },
         Some("confirm") => json!({"cmd": "pair.confirm"}),
         Some("reject") => json!({"cmd": "pair.reject"}),
         Some("unpair") => json!({"cmd": "unpair"}),
@@ -33,6 +39,10 @@ fn main() -> anyhow::Result<()> {
             json!({"cmd": "send", "t": "clip.set", "b": {"text": text, "time": now_ms()}})
         }
         Some("events") => json!({"cmd": "subscribe"}),
+        Some("send-file") if args.len() >= 2 => {
+            let p = std::fs::canonicalize(&args[1])?;
+            json!({"cmd": "file.send", "path": p})
+        }
         Some("send") if args.len() >= 2 => {
             let body: Value = args
                 .get(2)

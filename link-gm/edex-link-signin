@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+# edex-link-signin: the small Google sign-in window for eDEX Link's texts pairing.
+# SPDX-License-Identifier: AGPL-3.0-or-later  (it runs libgm's botguard.js)
+#
+# Opens Google's account chooser in a fresh, temporary browser profile (only the account signed in
+# here exists, so the pairing acts as that account). When the window reaches
+# messages.google.com/web/config with an account, it mints the BotGuard token in the page, reads
+# the Google cookies, prints ONE JSON line {"cookies": {...}, "botguard": "...", "email": "..."}
+# on stdout and exits. Nothing is written to disk: the profile lives in a temporary directory that
+# is removed on exit. Exit code 1 = cancelled (window closed), 2 = error.
+#
+# Optional: --email <address> prefills the account. For unattended use a password may be given on
+# stdin (one line); it is typed into Google's page and never logged or stored.
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("WebKit2", "4.1")
+from gi.repository import GLib, Gtk, WebKit2  # noqa: E402
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+START = "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fmessages.google.com%2Fweb%2Fconfig"
+MESSAGES = "https://messages.google.com/web/config"
+
+
+def find_botguard():
+    for p in (os.path.join(HERE, "botguard.js"), "/usr/lib/edex-de/botguard.js"):
+        if os.path.exists(p):
+            return open(p).read()
+    sys.stderr.write("edex-link-signin: botguard.js not found\n")
+    sys.exit(2)
+
+
+class SignIn:
+    def __init__(self, email, password):
+        self.email, self.password = email, password
+        self.tmp = tempfile.mkdtemp(prefix="edex-link-signin-")
+        self.result = None
+        self.typed = set()
+        self.minting = False
+        self.polling = False
+        dm = WebKit2.WebsiteDataManager(base_data_directory=self.tmp, base_cache_directory=self.tmp)
+        self.ctx = WebKit2.WebContext.new_with_website_data_manager(dm)
+        self.cookies = dm.get_cookie_manager()
+        self.view = WebKit2.WebView.new_with_context(self.ctx)
+        self.view.connect("load-changed", self.on_load)
+        self.win = Gtk.Window(title="eDEX Link · sign in to Google Messages")
+        self.win.set_default_size(520, 720)
+        self.win.add(self.view)
+        self.win.connect("destroy", self.on_close)
+        self.win.show_all()
+        url = START + (f"&Email={GLib.uri_escape_string(email, None, False)}" if email else "")
+        self.view.load_uri(url)
+
+    def on_close(self, *_):
+        Gtk.main_quit()
+
+    def on_load(self, view, event):
+        if event != WebKit2.LoadEvent.FINISHED:
+            return
+        uri = view.get_uri() or ""
+        if uri.startswith("https://messages.google.com/web/config"):
+            self.mint()
+        elif "accounts.google.com" in uri and (self.email or self.password) and not self.polling:
+            # Google changes steps without page loads: look every 1.5 s until both are used.
+            self.polling = True
+            GLib.timeout_add(1500, self.autofill)
+
+    def autofill(self):
+        js = """
+        (() => {
+          const set = (el, v) => { const p = Object.getPrototypeOf(el);
+            Object.getOwnPropertyDescriptor(p, 'value').set.call(el, v);
+            el.dispatchEvent(new Event('input', {bubbles: true})); };
+          const email = document.querySelector('input[type=email]');
+          const pass = document.querySelector('input[type=password]');
+          const next = () => {
+            const b = document.querySelector('#identifierNext button, #passwordNext button')
+              || [...document.querySelectorAll('button')].find(x => /^next$/i.test((x.innerText || '').trim()));
+            if (b) b.click(); };
+          if (pass && pass.offsetParent && %(havepw)s) { set(pass, %(pw)s); next(); return 'password'; }
+          if (email && email.offsetParent && %(haveemail)s) { set(email, %(email)s); next(); return 'email'; }
+          return 'none';
+        })()
+        """ % {
+            "havepw": "true" if self.password and "password" not in self.typed else "false",
+            "pw": json.dumps(self.password or ""),
+            "haveemail": "true" if self.email and "email" not in self.typed else "false",
+            "email": json.dumps(self.email or ""),
+        }
+        self.view.evaluate_javascript(js, -1, None, None, None, self.filled, None)
+        # Keep looking while something is left to fill.
+        more = (self.email and "email" not in self.typed) or self.password
+        if not more:
+            self.polling = False
+        return bool(more)
+
+    def filled(self, view, res, _data):
+        try:
+            v = view.evaluate_javascript_finish(res)
+            step = v.to_string() if v else "none"
+        except Exception:
+            step = "none"
+        if step in ("email", "password"):
+            self.typed.add(step)
+            if step == "password":
+                self.password = None  # forget it as soon as it was used
+
+    def mint(self):
+        if self.minting:
+            return
+        self.minting = True
+        # The signed-in account, from the config JSON the page shows.
+        self.view.call_async_javascript_function(
+            "try { return JSON.parse(document.body.innerText)[4][1] || ''; } catch (e) { return ''; }",
+            -1, None, None, None, None, self.got_email, None)
+
+    def got_email(self, view, res, _data):
+        try:
+            v = view.call_async_javascript_function_finish(res)
+            self.signed_email = v.to_string() if v else ""
+        except Exception:
+            self.signed_email = ""
+        # libgm's botguard.js is an async IIFE: await it.
+        body = "return await " + find_botguard().strip().rstrip(";")
+        view.call_async_javascript_function(body, -1, None, None, None, None, self.minted, None)
+
+    def minted(self, view, res, _data):
+        botguard = ""
+        try:
+            v = view.call_async_javascript_function_finish(res)
+            obj = json.loads(v.to_json(0)) if v else {}
+            botguard = obj.get("botguard_token", "") if isinstance(obj, dict) else ""
+        except Exception as e:
+            sys.stderr.write(f"edex-link-signin: botguard: {e}\n")
+        # Exactly the cookies a browser sends to messages.google.com. get_all_cookies() also returns
+        # the SID/SAPISID copies Google sets on youtube.com and other domains, and mixing those in
+        # makes Google answer 401.
+        self.cookies.get_cookies(MESSAGES, None, self.got_cookies, (botguard, self.signed_email))
+
+    def got_cookies(self, mgr, res, data):
+        botguard, email = data
+        try:
+            all_cookies = mgr.get_cookies_finish(res)
+        except Exception as e:
+            sys.stderr.write(f"edex-link-signin: cookies: {e}\n")
+            self.finish(2)
+            return
+        cookies = {}
+        # most specific domain last, so it wins over the .google.com one of the same name
+        for c in sorted(all_cookies, key=lambda c: len(c.get_domain() or "")):
+            cookies[c.get_name()] = c.get_value()
+        sys.stderr.write("edex-link-signin: cookies for messages.google.com: "
+                         + ",".join(sorted(cookies)) + "\n")
+        if not {"SID", "SAPISID"} <= cookies.keys():
+            sys.stderr.write("edex-link-signin: not signed in\n")
+            self.finish(2)
+            return
+        self.result = {"cookies": cookies, "botguard": botguard, "email": email}
+        self.finish(0)
+
+    def finish(self, code):
+        self.code = code
+        Gtk.main_quit()
+
+
+def main():
+    email = None
+    args = sys.argv[1:]
+    if "--email" in args:
+        email = args[args.index("--email") + 1]
+    password = None
+    if not sys.stdin.isatty():
+        line = sys.stdin.readline().rstrip("\n")
+        password = line or None
+    s = SignIn(email, password)
+    s.code = 1
+    try:
+        Gtk.main()
+    finally:
+        shutil.rmtree(s.tmp, ignore_errors=True)
+    if s.code == 0 and s.result:
+        sys.stdout.write(json.dumps(s.result) + "\n")
+        sys.stdout.flush()
+    sys.exit(s.code)
+
+
+if __name__ == "__main__":
+    main()

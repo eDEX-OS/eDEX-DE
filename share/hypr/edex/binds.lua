@@ -20,6 +20,7 @@ hl.bind(mod .. " + N", ipc("toggle notifications"), { description = "Notificatio
 -- Desktop mode (Hybrid/Modern/Minimal presets): sidebars, drop-down terminal, cheatsheet.
 hl.bind(mod .. " + A", ipc("toggle sidebar-left"), { description = "Left sidebar" })
 hl.bind(mod .. " + SHIFT + A", ipc("toggle aetheris"), { description = "Aetheris app" })
+hl.bind(mod .. " + SHIFT + P", ipc("toggle link"), { description = "eDEX Link (phone) app" })
 hl.bind(mod .. " + grave", ipc("toggle terminal"), { description = "Drop-down terminal" })
 hl.bind(mod .. " + slash", ipc("toggle cheatsheet"), { description = "Keybinding cheatsheet" })
 hl.bind(mod .. " + CTRL + P", ipc("action next-preset"), { description = "Next look preset" })

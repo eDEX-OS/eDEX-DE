@@ -1,0 +1,516 @@
+//! File transfer (PROTOCOL.md §9.6): resumable both ways, identified by SHA-256.
+//!
+//! - **Incoming**: `file.offer` → `file.accept {offset}` (bytes already held in a `.part` file with
+//!   the same name, size and hash) → binary chunks written in order → `file.progress` every MiB →
+//!   SHA-256 check → rename into the download folder → `file.done`.
+//! - **Outgoing**: `file.offer` with the hash → on `file.accept`, a sender task streams chunks
+//!   from the offset, at most [`WINDOW`] ahead of the receiver's `file.progress`, over the link the
+//!   manager gives it; after a link switch it restarts from the last acknowledged byte.
+
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+use tokio::sync::{mpsc, watch};
+
+use link_proto::frame::Frame;
+use link_proto::{ChunkHeader, FileAccept, FileDone, FileOffer, FileProgress, FileReject, Message};
+
+use crate::LinkOut;
+
+/// How far a sender may run ahead of the receiver's acknowledged bytes.
+pub const WINDOW: u64 = 8 * 1024 * 1024;
+/// `file.progress` at least this often.
+const PROGRESS_EVERY: u64 = 1024 * 1024;
+
+pub fn download_dir() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let dl = std::process::Command::new("xdg-user-dir")
+        .arg("DOWNLOAD")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        // XDG_DOWNLOAD_DIR set to $HOME (xdg-user-dir prints it with a trailing slash) means
+        // "no download folder": use ~/Downloads.
+        .filter(|s| !s.is_empty() && s.trim_end_matches('/') != home.trim_end_matches('/'))
+        .unwrap_or_else(|| format!("{home}/Downloads"));
+    PathBuf::from(dl).join("eDEX Link")
+}
+
+/// A file name safe to create: no path parts, no leading dots, not empty.
+pub fn safe_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = base.chars().filter(|c| !c.is_control()).collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').to_string();
+    if cleaned.is_empty() {
+        "file".into()
+    } else {
+        cleaned.chars().take(200).collect()
+    }
+}
+
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(link_proto::hex(&h.finalize()))
+}
+
+struct Incoming {
+    offer: FileOffer,
+    part: PathBuf,
+    file: std::fs::File,
+    received: u64,
+    last_progress: u64,
+}
+
+/// Outgoing transfer state shared with its sender task.
+struct Outgoing {
+    path: PathBuf,
+    size: u64,
+    /// The receiver's acknowledged bytes; `None` until `file.accept`.
+    acked: watch::Sender<Option<u64>>,
+    /// The link to send chunks on (changes on a switch: the task restarts from `acked`).
+    link: watch::Sender<Option<(mpsc::Sender<LinkOut>, usize)>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// What a transfer step produced for the manager.
+pub enum Out {
+    /// Reliable messages to send to the phone.
+    Send(Message),
+    /// A user-facing event.
+    Event(serde_json::Value),
+}
+
+#[derive(Default)]
+pub struct Files {
+    dir: Option<PathBuf>,
+    incoming: HashMap<String, Incoming>,
+    outgoing: HashMap<String, Outgoing>,
+}
+
+impl Files {
+    pub fn with_dir(dir: PathBuf) -> Files {
+        Files {
+            dir: Some(dir),
+            ..Default::default()
+        }
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.dir.clone().unwrap_or_else(download_dir)
+    }
+
+    /// `file.offer` from the phone.
+    pub fn on_offer(&mut self, o: FileOffer) -> Vec<Out> {
+        let reject = |reason: &str| {
+            vec![Out::Send(Message::FileReject(FileReject {
+                xfer_id: o.xfer_id.clone(),
+                reason: reason.into(),
+            }))]
+        };
+        let dir = self.dir();
+        if std::fs::create_dir_all(&dir).is_err() {
+            return reject("space");
+        }
+        let name = safe_name(&o.name);
+        // The .part file carries name, size and hash, so a re-offer of the same content resumes.
+        let part = dir.join(format!(
+            ".{name}.{}.{}.part",
+            o.size,
+            o.sha256.get(..16).unwrap_or("")
+        ));
+        let file = match std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&part)
+        {
+            Ok(f) => f,
+            Err(_) => return reject("space"),
+        };
+        let held = file.metadata().map(|m| m.len()).unwrap_or(0).min(o.size);
+        let _ = file.set_len(held);
+        let offset = held;
+        let xfer = o.xfer_id.clone();
+        let mut out = vec![
+            Out::Event(
+                serde_json::json!({"event": "file.incoming", "xfer_id": xfer, "name": name, "size": o.size, "offset": offset}),
+            ),
+            Out::Send(Message::FileAccept(FileAccept {
+                xfer_id: xfer.clone(),
+                offset,
+            })),
+        ];
+        let done_now = offset == o.size;
+        self.incoming.insert(
+            xfer.clone(),
+            Incoming {
+                offer: o,
+                part,
+                file,
+                received: offset,
+                last_progress: offset,
+            },
+        );
+        if done_now {
+            out.extend(self.finish(&xfer));
+        }
+        out
+    }
+
+    /// A binary chunk frame.
+    pub fn on_chunk(&mut self, header: &serde_json::Value, data: &[u8]) -> Vec<Out> {
+        let Ok(h) = serde_json::from_value::<ChunkHeader>(header.clone()) else {
+            return vec![];
+        };
+        let Some(t) = self.incoming.get_mut(&h.xfer_id) else {
+            return vec![];
+        };
+        // Only contiguous data counts; anything else is a stale or early chunk (resent later).
+        if h.offset != t.received || t.received + data.len() as u64 > t.offer.size {
+            return vec![];
+        }
+        if t.file
+            .seek(SeekFrom::Start(h.offset))
+            .and_then(|_| t.file.write_all(data))
+            .is_err()
+        {
+            let x = h.xfer_id.clone();
+            self.incoming.remove(&x);
+            return vec![Out::Send(Message::FileDone(FileDone {
+                xfer_id: x,
+                ok: false,
+                error: Some("write".into()),
+            }))];
+        }
+        t.received += data.len() as u64;
+        let mut out = Vec::new();
+        if t.received - t.last_progress >= PROGRESS_EVERY || t.received == t.offer.size {
+            t.last_progress = t.received;
+            out.push(Out::Send(Message::FileProgress(FileProgress {
+                xfer_id: h.xfer_id.clone(),
+                received: t.received,
+            })));
+        }
+        if t.received == t.offer.size {
+            out.extend(self.finish(&h.xfer_id));
+        }
+        out
+    }
+
+    fn finish(&mut self, xfer: &str) -> Vec<Out> {
+        let Some(t) = self.incoming.remove(xfer) else {
+            return vec![];
+        };
+        let _ = t.file.sync_all();
+        drop(t.file);
+        let ok = sha256_file(&t.part).ok().as_deref() == Some(t.offer.sha256.as_str());
+        if !ok {
+            let _ = std::fs::remove_file(&t.part);
+            return vec![
+                Out::Send(Message::FileDone(FileDone {
+                    xfer_id: xfer.into(),
+                    ok: false,
+                    error: Some("sha256".into()),
+                })),
+                Out::Event(
+                    serde_json::json!({"event": "file.failed", "xfer_id": xfer, "error": "sha256"}),
+                ),
+            ];
+        }
+        let name = safe_name(&t.offer.name);
+        let mut dest = self.dir().join(&name);
+        let mut n = 1;
+        while dest.exists() {
+            let (stem, ext) = match name.rsplit_once('.') {
+                Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+                _ => (name.clone(), String::new()),
+            };
+            dest = self.dir().join(format!("{stem} ({n}){ext}"));
+            n += 1;
+        }
+        let _ = std::fs::rename(&t.part, &dest);
+        vec![
+            Out::Send(Message::FileDone(FileDone {
+                xfer_id: xfer.into(),
+                ok: true,
+                error: None,
+            })),
+            Out::Event(
+                serde_json::json!({"event": "file.received", "xfer_id": xfer, "path": dest, "size": t.offer.size}),
+            ),
+        ]
+    }
+
+    /// Start sending `path`: the offer to send (hashing happens here, call it off the hot path
+    /// for big files).
+    pub fn offer(&mut self, path: &Path) -> std::io::Result<Message> {
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_file() {
+            return Err(std::io::Error::other("not a file"));
+        }
+        let sha = sha256_file(path)?;
+        let xfer = crate::store::random_hex(16);
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as i64);
+        let (acked, _) = watch::channel(None);
+        let (link, _) = watch::channel(None);
+        self.outgoing.insert(
+            xfer.clone(),
+            Outgoing {
+                path: path.into(),
+                size: meta.len(),
+                acked,
+                link,
+                task: None,
+            },
+        );
+        Ok(Message::FileOffer(FileOffer {
+            xfer_id: xfer,
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "file".into()),
+            size: meta.len(),
+            mime: String::new(),
+            sha256: sha,
+            mtime,
+        }))
+    }
+
+    /// The link chunks should go on now (`None`: no link; the senders pause).
+    pub fn set_link(&mut self, link: Option<(mpsc::Sender<LinkOut>, usize)>) {
+        for o in self.outgoing.values() {
+            o.link.send_replace(link.clone());
+        }
+    }
+
+    pub fn on_accept(
+        &mut self,
+        a: FileAccept,
+        link: Option<(mpsc::Sender<LinkOut>, usize)>,
+    ) -> Vec<Out> {
+        let Some(o) = self.outgoing.get_mut(&a.xfer_id) else {
+            return vec![];
+        };
+        o.acked.send_replace(Some(a.offset));
+        o.link.send_replace(link);
+        if o.task.is_none() {
+            o.task = Some(tokio::spawn(sender(
+                a.xfer_id.clone(),
+                o.path.clone(),
+                o.size,
+                o.acked.subscribe(),
+                o.link.subscribe(),
+            )));
+        }
+        vec![Out::Event(
+            serde_json::json!({"event": "file.sending", "xfer_id": a.xfer_id, "offset": a.offset, "size": o.size}),
+        )]
+    }
+
+    pub fn on_progress(&mut self, p: FileProgress) -> Vec<Out> {
+        if let Some(o) = self.outgoing.get(&p.xfer_id) {
+            o.acked.send_replace(Some(p.received));
+            return vec![Out::Event(
+                serde_json::json!({"event": "file.progress", "xfer_id": p.xfer_id, "received": p.received, "size": o.size}),
+            )];
+        }
+        vec![]
+    }
+
+    pub fn on_done(&mut self, d: FileDone) -> Vec<Out> {
+        self.end_outgoing(&d.xfer_id);
+        vec![Out::Event(
+            serde_json::json!({"event": if d.ok { "file.sent" } else { "file.failed" }, "xfer_id": d.xfer_id, "error": d.error}),
+        )]
+    }
+
+    pub fn on_reject(&mut self, r: FileReject) -> Vec<Out> {
+        self.end_outgoing(&r.xfer_id);
+        vec![Out::Event(
+            serde_json::json!({"event": "file.rejected", "xfer_id": r.xfer_id, "reason": r.reason}),
+        )]
+    }
+
+    pub fn on_cancel(&mut self, xfer: &str) -> Vec<Out> {
+        self.end_outgoing(xfer);
+        if let Some(t) = self.incoming.remove(xfer) {
+            drop(t.file);
+            // The .part stays: a later offer of the same file resumes from it.
+        }
+        vec![Out::Event(
+            serde_json::json!({"event": "file.cancelled", "xfer_id": xfer}),
+        )]
+    }
+
+    fn end_outgoing(&mut self, xfer: &str) {
+        if let Some(o) = self.outgoing.remove(xfer) {
+            if let Some(t) = o.task {
+                t.abort();
+            }
+        }
+    }
+}
+
+/// Stream `path` from the acknowledged offset over the current link, within [`WINDOW`]; restart
+/// from the acknowledged offset whenever the link changes.
+async fn sender(
+    xfer: String,
+    path: PathBuf,
+    size: u64,
+    mut acked: watch::Receiver<Option<u64>>,
+    mut link: watch::Receiver<Option<(mpsc::Sender<LinkOut>, usize)>>,
+) {
+    let Ok(mut file) = std::fs::File::open(&path) else {
+        return;
+    };
+    let mut next = acked.borrow().unwrap_or(0);
+    let mut current: Option<(mpsc::Sender<LinkOut>, usize)> = None;
+    loop {
+        // Always follow the manager's current link; on a change, resend from what the receiver
+        // confirmed (waiting on `changed()` marks a change seen, so compare the channel itself).
+        let latest = link.borrow_and_update().clone();
+        let same = match (&latest, &current) {
+            (Some((a, _)), Some((b, _))) => a.same_channel(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            current = latest;
+            next = acked.borrow().unwrap_or(0);
+        }
+        let confirmed = acked.borrow().unwrap_or(0);
+        if confirmed >= size {
+            return;
+        }
+        let Some((tx, chunk)) = current.clone() else {
+            if link.changed().await.is_err() {
+                return;
+            }
+            continue;
+        };
+        if next >= size || next >= confirmed + WINDOW {
+            // Wait for progress (or a link change).
+            tokio::select! {
+                r = acked.changed() => if r.is_err() { return },
+                r = link.changed() => if r.is_err() { return },
+            }
+            continue;
+        }
+        let len = (chunk as u64).min(size - next) as usize;
+        let mut buf = vec![0u8; len];
+        if file
+            .seek(SeekFrom::Start(next))
+            .and_then(|_| file.read_exact(&mut buf))
+            .is_err()
+        {
+            return;
+        }
+        let header = serde_json::json!({"xfer_id": xfer, "offset": next});
+        if tx
+            .send(LinkOut::Frame(Frame::Binary { header, data: buf }))
+            .await
+            .is_err()
+        {
+            // The link went away: wait for the manager to give another one.
+            if link.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        next += len as u64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_made_safe() {
+        assert_eq!(safe_name("../../etc/passwd"), "passwd");
+        assert_eq!(safe_name(".bashrc"), "bashrc");
+        assert_eq!(safe_name(""), "file");
+        assert_eq!(safe_name("C:\\x\\photo.jpg"), "photo.jpg");
+    }
+
+    #[tokio::test]
+    async fn receive_resume_and_verify() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("src.bin");
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7) as u8).collect();
+        std::fs::write(&src, &data).unwrap();
+        let sha = sha256_file(&src).unwrap();
+        let out = d.path().join("out");
+        let mut f = Files::with_dir(out.clone());
+        let offer = FileOffer {
+            xfer_id: "x1".into(),
+            name: "photo.bin".into(),
+            size: data.len() as u64,
+            mime: String::new(),
+            sha256: sha.clone(),
+            mtime: 0,
+        };
+        let r = f.on_offer(offer.clone());
+        assert!(r
+            .iter()
+            .any(|o| matches!(o, Out::Send(Message::FileAccept(a)) if a.offset == 0)));
+        // Half, then the link drops (the transfer is forgotten), then a re-offer resumes.
+        for off in (0..1_500_000).step_by(100_000) {
+            f.on_chunk(
+                &serde_json::json!({"xfer_id":"x1","offset":off}),
+                &data[off..off + 100_000],
+            );
+        }
+        f.on_cancel("x1");
+        let mut f = Files::with_dir(out.clone());
+        let r = f.on_offer(FileOffer {
+            xfer_id: "x2".into(),
+            ..offer
+        });
+        let resume = r
+            .iter()
+            .find_map(|o| match o {
+                Out::Send(Message::FileAccept(a)) => Some(a.offset),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(resume, 1_500_000);
+        // A stale chunk is ignored; the rest completes and verifies.
+        assert!(f
+            .on_chunk(
+                &serde_json::json!({"xfer_id":"x2","offset":0}),
+                &data[..100]
+            )
+            .is_empty());
+        let mut done = false;
+        for off in (1_500_000..3_000_000).step_by(100_000) {
+            for o in f.on_chunk(
+                &serde_json::json!({"xfer_id":"x2","offset":off}),
+                &data[off..off + 100_000],
+            ) {
+                if let Out::Send(Message::FileDone(d)) = o {
+                    assert!(d.ok);
+                    done = true;
+                }
+            }
+        }
+        assert!(done);
+        assert_eq!(std::fs::read(out.join("photo.bin")).unwrap(), data);
+    }
+}

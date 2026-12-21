@@ -117,6 +117,31 @@ pub enum PanelItem {
     SystemAdd(usize),
     /// Open Settings → Look → System panel.
     SystemSettings,
+    /// A control of the PHONE (eDEX Link) panel.
+    Link(LinkAction),
+}
+
+/// What the PHONE panel's controls do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkAction {
+    Pair,
+    CancelPair,
+    /// The check code matches: accept the phone.
+    ConfirmPair,
+    Ring,
+    SendClipboard,
+    Unpair,
+    /// Conversation `i` of the list.
+    Conversation(usize),
+    /// Back from a conversation to the list.
+    Back,
+    /// The reply box.
+    Input,
+    Send,
+    /// The panel's background: a drop zone for files to send to the phone.
+    Area,
+    /// Sign in to Google and pair Google Messages for texts.
+    PairTexts,
 }
 
 /// What a pointer position resolves to.

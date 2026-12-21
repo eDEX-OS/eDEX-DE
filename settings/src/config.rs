@@ -316,6 +316,14 @@ impl Default for Privacy {
     }
 }
 
+/// eDEX Link: the phone link (daemon `edex-linkd`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Link {
+    /// Run `edex-linkd` (texts, notifications, files, clipboard with the paired phone).
+    pub enabled: bool,
+}
+
 /// Wispr Flow dictation. Wispr runs stock (its own hotkey, recording and text insertion); eDEX
 /// hides its floating overlay, draws its own bubble from Wispr's real state, and keeps Caps Lock
 /// from latching when Wispr uses it as its push-to-talk key.
@@ -420,6 +428,8 @@ pub struct Config {
     pub hotkeys: crate::hotkeys::Hotkeys,
     pub updates: Updates,
     pub wispr: Wispr,
+    #[serde(default)]
+    pub link: Link,
 }
 
 impl Config {

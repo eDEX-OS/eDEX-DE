@@ -89,6 +89,7 @@ mod id {
     pub const UPD_AUTO: u32 = 1400;
     pub const WISPR_ON: u32 = 1410;
     pub const WISPR_CAPS: u32 = 1411;
+    pub const LINK_ON: u32 = 1420;
     pub const WISPR_HIDE: u32 = 1413;
     pub const UPD_CHECK: u32 = 1401;
     pub const UPD_INSTALL: u32 = 1402;
@@ -899,6 +900,32 @@ fn bluetooth(app: &App) -> Form {
             ],
         )
         .section("Devices", dev_controls)
+        .section("eDEX Link (phone)", link_controls(app))
+}
+
+fn link_controls(app: &App) -> Vec<ui::form::Control> {
+    let l = &app.state.link;
+    let mut v = vec![toggle(
+        id::LINK_ON,
+        "Connect a phone with eDEX Link",
+        app.config.link.enabled,
+    )];
+    if app.config.link.enabled {
+        let state = match (&l.paired, &l.link, l.daemon) {
+            (_, _, false) => "starting…".to_string(),
+            (None, _, true) => {
+                "no phone paired: add the PHONE panel (+) and press PAIR".to_string()
+            }
+            (Some(n), None, true) => format!("{n}: offline"),
+            (Some(n), Some(k), true) => format!("{n}: connected ({k})"),
+        };
+        v.push(info(0, "Phone", state));
+    }
+    v.push(note(
+        0,
+        "Texts (Google Messages), notifications, files, clipboard, ring, with the eDEX Launcher on the phone. Works on the same Wi-Fi, over Bluetooth, Tailscale, or the eDEX relay (end-to-end encrypted).",
+    ));
+    v
 }
 
 const CLICK_METHODS: [&str; 2] = ["clickfinger", "areas"];
@@ -1585,6 +1612,13 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
             if *v {
                 crate::wispr::start(app);
             }
+            rebuild(app);
+            return;
+        }
+        (id::LINK_ON, Change::Toggle(v)) => {
+            app.config.link.enabled = *v;
+            app.commit_config(platform, false);
+            crate::link::set_enabled(app, *v);
             rebuild(app);
             return;
         }

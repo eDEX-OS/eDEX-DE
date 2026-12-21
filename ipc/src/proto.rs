@@ -24,6 +24,9 @@ pub enum Target {
     /// The full Aetheris app (threads, chat, live activity).
     #[serde(rename = "aetheris")]
     Aetheris,
+    /// The full eDEX Link (phone) app.
+    #[serde(rename = "link")]
+    Link,
 }
 
 impl std::str::FromStr for Target {
@@ -42,8 +45,9 @@ impl std::str::FromStr for Target {
             "overview" => Ok(Target::Overview),
             "gallery" | "looks" => Ok(Target::Gallery),
             "aetheris" | "aetheris-app" => Ok(Target::Aetheris),
+            "link" | "phone" => Ok(Target::Link),
             other => Err(format!(
-                "unknown target `{other}` (launcher|settings|privacy|notifications|power|sidebar-left|sidebar-right|terminal|cheatsheet|overview|gallery|aetheris)"
+                "unknown target `{other}` (launcher|settings|privacy|notifications|power|sidebar-left|sidebar-right|terminal|cheatsheet|overview|gallery|aetheris|link)"
             )),
         }
     }

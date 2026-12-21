@@ -229,6 +229,42 @@ pub async fn run_link<R, W>(
 }
 
 /// This laptop's LAN and tailnet addresses (from `ip -j addr`) and MagicDNS name.
+/// Advertise `_edexlink._tcp` on the LAN (PROTOCOL.md §6.1) through Avahi's publisher, which
+/// follows address changes by itself. Restarted if it exits; quietly off without Avahi.
+pub async fn advertise_mdns(name: String, device_id: String, port: u16) {
+    let mut backoff = Duration::from_secs(5);
+    loop {
+        let child = tokio::process::Command::new("avahi-publish-service")
+            .args([
+                &format!("eDEX Link {name}"),
+                "_edexlink._tcp",
+                &port.to_string(),
+                &format!("id={device_id}"),
+                "v=1",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::info!("mdns: avahi-publish-service unavailable ({e}); LAN discovery off");
+                return;
+            }
+        };
+        tracing::info!("mdns: advertising _edexlink._tcp");
+        let started = std::time::Instant::now();
+        let _ = child.wait().await;
+        if started.elapsed() > Duration::from_secs(60) {
+            backoff = Duration::from_secs(5);
+        }
+        tracing::warn!("mdns: publisher exited, restarting in {backoff:?}");
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(300));
+    }
+}
+
 pub fn local_candidates(port: u16) -> LinkCandidates {
     let mut c = LinkCandidates::default();
     let out = std::process::Command::new("ip")

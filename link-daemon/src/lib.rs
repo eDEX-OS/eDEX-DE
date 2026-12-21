@@ -7,11 +7,15 @@
 //! and keepalives, persists the session, and publishes what the phone sends as JSON events on the
 //! control socket (`edex-de` and the `edex-link` CLI).
 
+pub mod actions;
+pub mod bt;
 pub mod control;
+pub mod files;
 pub mod net;
 pub mod phone;
 pub mod relay;
 pub mod store;
+pub mod texts;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -77,6 +81,11 @@ pub struct Config {
     pub candidates: Option<LinkCandidates>,
     /// Confirm pairings without the user (interop testing only; `EDEX_LINK_AUTO_CONFIRM=1`).
     pub auto_confirm: bool,
+    /// Where received files go (`None`: ~/Downloads/eDEX Link).
+    pub download_dir: Option<PathBuf>,
+    /// Act on the desktop: the phone's clipboard onto the Wayland clipboard, ringing for
+    /// "find my laptop". Off in tests.
+    pub desktop_actions: bool,
 }
 
 impl Config {
@@ -93,6 +102,8 @@ impl Config {
             keepalive: Duration::from_secs(link_proto::KEEPALIVE_ACTIVE_S),
             candidates: None,
             auto_confirm: false,
+            download_dir: None,
+            desktop_actions: true,
         }
     }
 }
@@ -174,6 +185,12 @@ pub struct Manager {
     status: HashMap<String, Value>,
     pending: Option<PendingPair>,
     dirty: bool,
+    files: files::Files,
+    ringer: Option<actions::Ringer>,
+    /// The addresses last sent in `link.candidates`, re-checked every few seconds so the phone
+    /// learns a new LAN address (another Wi-Fi, DHCP renew) without a new pairing offer.
+    announced: Option<LinkCandidates>,
+    next_addr_check: Instant,
 }
 
 /// Handles the rest of the daemon uses.
@@ -183,6 +200,8 @@ pub struct Shared {
     pub policy: Arc<RwLock<Policy>>,
     pub events: broadcast::Sender<String>,
     pub identity: link_net::Identity,
+    /// Texts through Google Messages (the sidecar), when it is installed.
+    pub texts: Option<texts::Texts>,
 }
 
 impl Manager {
@@ -205,7 +224,13 @@ impl Manager {
             policy: policy.clone(),
             events: events.clone(),
             identity: store.identity.clone(),
+            texts: None,
         };
+        let files = cfg
+            .download_dir
+            .clone()
+            .map(files::Files::with_dir)
+            .unwrap_or_default();
         Ok((
             Manager {
                 cfg,
@@ -218,6 +243,10 @@ impl Manager {
                 status: HashMap::new(),
                 pending: None,
                 dirty: false,
+                files,
+                ringer: None,
+                announced: None,
+                next_addr_check: Instant::now(),
             },
             shared,
             rx,
@@ -379,9 +408,14 @@ impl Manager {
         };
         link.last_rx = Instant::now();
         let (fp, kind) = (link.fp.clone(), link.kind);
-        let Frame::Json(text) = frame else {
-            // File chunks (M6) aren't accepted yet.
-            return;
+        let text = match frame {
+            Frame::Json(t) => t,
+            // File chunks: unsequenced, from any authenticated link.
+            Frame::Binary { header, data } => {
+                let outs = self.files.on_chunk(&header, &data);
+                self.apply_files(&fp, outs).await;
+                return;
+            }
         };
         let env = match Envelope::parse(&text) {
             Ok(e) => e,
@@ -426,6 +460,7 @@ impl Manager {
                     HelloOutcome::AwaitReset => {}
                 }
                 let cands = self.candidates();
+                self.announced = Some(cands.clone());
                 self.send_link(
                     id,
                     LinkOut::Json(Envelope::new(0, None, Message::LinkCandidates(cands)).to_json()),
@@ -444,6 +479,53 @@ impl Manager {
                 .await;
             }
             Message::Pong(_) | Message::Ack(_) => {}
+            Message::ClipSet(c) => {
+                if self.cfg.desktop_actions {
+                    actions::set_clipboard(&c.text);
+                }
+                self.emit("phone", json!({"t": "clip.set", "b": {"text": c.text, "time": c.time}, "link": kind.as_str()}));
+            }
+            Message::FindRing(r) => {
+                if self.cfg.desktop_actions {
+                    self.ringer
+                        .get_or_insert_with(actions::Ringer::default)
+                        .set(r.on);
+                }
+                self.send_msg(
+                    &fp,
+                    Message::FindState(link_proto::FindState { ringing: r.on }),
+                )
+                .await;
+                self.emit(
+                    "phone",
+                    json!({"t": "find.ring", "b": {"on": r.on}, "link": kind.as_str()}),
+                );
+            }
+            Message::FileOffer(o) => {
+                let outs = self.files.on_offer(o);
+                self.apply_files(&fp, outs).await;
+            }
+            Message::FileAccept(a) => {
+                let link = self.chunk_link(&fp);
+                let outs = self.files.on_accept(a, link);
+                self.apply_files(&fp, outs).await;
+            }
+            Message::FileProgress(p) => {
+                let outs = self.files.on_progress(p);
+                self.apply_files(&fp, outs).await;
+            }
+            Message::FileDone(d) => {
+                let outs = self.files.on_done(d);
+                self.apply_files(&fp, outs).await;
+            }
+            Message::FileReject(r) => {
+                let outs = self.files.on_reject(r);
+                self.apply_files(&fp, outs).await;
+            }
+            Message::FileCancel(c) => {
+                let outs = self.files.on_cancel(&c.xfer_id);
+                self.apply_files(&fp, outs).await;
+            }
             Message::PairRevoke(_) => {
                 info!("phone unpaired");
                 self.remove_pair(&fp).await;
@@ -454,6 +536,28 @@ impl Manager {
                     self.status.insert(t.clone(), b.clone());
                 }
                 self.emit("phone", json!({"t": t, "b": b, "link": kind.as_str()}));
+            }
+        }
+    }
+
+    /// The link file chunks go on, with its chunk size (smaller on Bluetooth).
+    fn chunk_link(&self, fp: &str) -> Option<(mpsc::Sender<LinkOut>, usize)> {
+        let l = self.active.get(fp).and_then(|id| self.links.get(id))?;
+        let size = if l.kind == LinkKind::Bt {
+            link_proto::CHUNK_BT
+        } else {
+            link_proto::CHUNK
+        };
+        Some((l.tx.clone(), size))
+    }
+
+    async fn apply_files(&mut self, fp: &str, outs: Vec<files::Out>) {
+        for o in outs {
+            match o {
+                files::Out::Send(m) => self.send_msg(fp, m).await,
+                files::Out::Event(v) => {
+                    let _ = self.events.send(v.to_string());
+                }
             }
         }
     }
@@ -513,16 +617,60 @@ impl Manager {
                     }
                 }
                 self.emit("link", json!({"state": "connected", "link": kind.as_str()}));
+                let link = self.chunk_link(fp);
+                self.files.set_link(link);
             }
             None if current.is_none() => {
                 self.emit("link", json!({"state": "offline"}));
+                self.files.set_link(None);
             }
             _ => {}
         }
     }
 
+    /// Re-announce our addresses on every ready link when they changed (PROTOCOL.md §6.1).
+    async fn check_addresses(&mut self) {
+        if self.cfg.candidates.is_some() || !self.links.values().any(|l| l.ready) {
+            return;
+        }
+        let port = self.cfg.listen.port();
+        let Ok(mut c) = tokio::task::spawn_blocking(move || net::local_candidates(port)).await
+        else {
+            return;
+        };
+        c.bt = bt::local_address().map(|addr| link_proto::BtCandidate {
+            addr,
+            rfcomm_uuid: link_proto::BT_RFCOMM_UUID.into(),
+            psm: 0,
+        });
+        c.relay = self
+            .cfg
+            .relay
+            .clone()
+            .map(|url| link_proto::RelayCandidate { url });
+        if self.announced.as_ref() == Some(&c) {
+            return;
+        }
+        info!(lan = ?c.lan.iter().map(|h| h.host.as_str()).collect::<Vec<_>>(), "addresses changed, re-announcing");
+        self.announced = Some(c.clone());
+        let ids: Vec<u64> = self
+            .links
+            .iter()
+            .filter(|(_, l)| l.ready)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            let env = Envelope::new(0, None, Message::LinkCandidates(c.clone()));
+            self.send_link(id, LinkOut::Json(env.to_json())).await;
+        }
+    }
+
     async fn on_tick(&mut self) {
         let now = Instant::now();
+        if now >= self.next_addr_check {
+            self.next_addr_check = now + Duration::from_secs(10);
+            self.check_addresses().await;
+        }
         let dead_after = self.cfg.keepalive * 2 + Duration::from_secs(5);
         let mut dead = Vec::new();
         let mut pings = Vec::new();
@@ -579,6 +727,11 @@ impl Manager {
             return c.clone();
         }
         let mut c = net::local_candidates(self.cfg.listen.port());
+        c.bt = bt::local_address().map(|addr| link_proto::BtCandidate {
+            addr,
+            rfcomm_uuid: link_proto::BT_RFCOMM_UUID.into(),
+            psm: 0,
+        });
         c.relay = self
             .cfg
             .relay
@@ -615,9 +768,11 @@ impl Manager {
                 let mut rnd = [0u8; 16];
                 getrandom::getrandom(&mut rnd).expect("randomness");
                 let code = link_proto::pairing::code_from_random(&rnd);
+                // the offer stays open 10 min by default; `ttl_s` (1 min .. 24 h) for pairing later
+                let ttl = req["ttl_s"].as_u64().unwrap_or(600).clamp(60, 86_400);
                 self.policy.write().expect("policy").window = Some(PairWindow {
                     code: code.clone(),
-                    expires: Instant::now() + Duration::from_secs(600),
+                    expires: Instant::now() + Duration::from_secs(ttl),
                 });
                 let c = self.candidates();
                 let uri = link_proto::pairing::PairUri {
@@ -637,7 +792,15 @@ impl Manager {
                 }
                 .to_uri();
                 self.emit("pair.open", json!({"uri": uri}));
-                json!({"ok": true, "uri": uri, "code": code, "expires_s": 600})
+                json!({"ok": true, "uri": uri, "code": code, "expires_s": ttl})
+            }
+            "pair.cancel" => {
+                self.policy.write().expect("policy").window = None;
+                if let Some(p) = self.pending.take() {
+                    let _ = p.reply.send(None);
+                }
+                self.emit("pair.closed", json!({"reason": "cancelled"}));
+                json!({"ok": true})
             }
             "pair.confirm" | "pair.reject" => {
                 let Some(p) = self.pending.take() else {
@@ -699,6 +862,25 @@ impl Manager {
                 }
                 None => json!({"ok": false, "error": "not paired"}),
             },
+            "file.send" => {
+                let Some(fp) = self.first_fp() else {
+                    return json!({"ok": false, "error": "not paired"});
+                };
+                let path = std::path::PathBuf::from(req["path"].as_str().unwrap_or_default());
+                // Hashing a big file takes a moment: off the async workers.
+                let offer = tokio::task::block_in_place(|| self.files.offer(&path));
+                match offer {
+                    Ok(m) => {
+                        let xfer = match &m {
+                            Message::FileOffer(o) => o.xfer_id.clone(),
+                            _ => String::new(),
+                        };
+                        self.send_msg(&fp, m).await;
+                        json!({"ok": true, "xfer_id": xfer})
+                    }
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             // Any feature message to the phone: {"cmd":"send","t":"find.ring","b":{"on":true}}.
             "send" => {
                 let Some(fp) = self.first_fp() else {
@@ -734,14 +916,40 @@ pub fn now_ms() -> i64 {
 
 /// Run the daemon until the process ends.
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
-    let (mgr, shared, rx) = Manager::new(cfg.clone())?;
+    let (mgr, mut shared, rx) = Manager::new(cfg.clone())?;
     info!(fp = %shared.identity.fp, "edex-linkd starting");
+    match texts::sidecar_path() {
+        Some(bin) => {
+            info!(bin = %bin.display(), "texts: Google Messages sidecar");
+            // EDEX_LINK_TEXTS_MEMORY=1 (tests): keep the session in memory, not in the keyring.
+            let store: std::sync::Arc<dyn texts::SessionStore> =
+                if std::env::var("EDEX_LINK_TEXTS_MEMORY").is_ok_and(|v| v == "1") {
+                    std::sync::Arc::new(texts::MemoryStore::default())
+                } else {
+                    std::sync::Arc::new(texts::Keyring)
+                };
+            shared.texts = Some(texts::Texts::start(bin, store, shared.events.clone()));
+        }
+        None => info!("texts: edex-link-gm not installed; texts through Google Messages are off"),
+    }
     let lan = net::serve_tcp(cfg.listen, shared.clone()).await?;
     let ctl = control::serve(cfg.control_socket.clone(), shared.clone()).await?;
     tokio::spawn(lan);
     tokio::spawn(ctl);
     if let Some(url) = cfg.relay.clone() {
         tokio::spawn(relay::laptop_task(url, shared.clone()));
+    }
+    // LAN discovery (PROTOCOL.md §6.1) through Avahi; EDEX_LINK_MDNS=0 keeps it off.
+    if std::env::var("EDEX_LINK_MDNS").map_or(true, |v| v != "0") {
+        tokio::spawn(net::advertise_mdns(
+            mgr.store.state.name.clone(),
+            mgr.store.state.device_id.clone(),
+            cfg.listen.port(),
+        ));
+    }
+    // EDEX_LINK_BT=0 keeps Bluetooth off.
+    if std::env::var("EDEX_LINK_BT").map_or(true, |v| v != "0") {
+        tokio::spawn(bt::serve(shared.clone()));
     }
     mgr.run(rx).await;
     Ok(())

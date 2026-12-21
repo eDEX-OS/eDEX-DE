@@ -57,6 +57,8 @@ async fn pair_then_survive_link_failures() {
         keepalive: Duration::from_secs(25),
         candidates: Some(Default::default()),
         auto_confirm: false,
+        download_dir: None,
+        desktop_actions: false,
     };
     let (mgr, shared, rx) = Manager::new(cfg).unwrap();
     let mut events = shared.events.subscribe();
@@ -211,6 +213,8 @@ async fn relay_only_session() {
         keepalive: Duration::from_secs(25),
         candidates: Some(Default::default()),
         auto_confirm: false,
+        download_dir: None,
+        desktop_actions: false,
     };
     let (mgr, shared, rx) = Manager::new(cfg).unwrap();
     let mut events = shared.events.subscribe();
@@ -297,6 +301,8 @@ async fn new_pairing_replaces_the_old_one() {
         keepalive: Duration::from_secs(25),
         candidates: Some(Default::default()),
         auto_confirm: true,
+        download_dir: None,
+        desktop_actions: false,
     };
     let (mgr, shared, rx) = Manager::new(cfg).unwrap();
     tokio::spawn(mgr.run(rx));
@@ -340,4 +346,102 @@ async fn new_pairing_replaces_the_old_one() {
         }
     }
     assert!(rang, "the command reached the phone paired last");
+}
+
+/// Files both ways (PROTOCOL.md §9.6): phone→laptop lands in the download folder with a matching
+/// hash; laptop→phone survives the active link dying mid-transfer (resumes on the next link).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_both_ways_with_a_link_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let dl = dir.path().join("downloads");
+    let cfg = Config {
+        state_dir: dir.path().join("state"),
+        control_socket: dir.path().join("sock"),
+        listen: "127.0.0.1:0".parse().unwrap(),
+        relay: None,
+        keepalive: Duration::from_secs(25),
+        candidates: Some(Default::default()),
+        auto_confirm: true,
+        download_dir: Some(dl.clone()),
+        desktop_actions: false,
+    };
+    let (mgr, shared, rx) = Manager::new(cfg).unwrap();
+    let mut events = shared.events.subscribe();
+    tokio::spawn(mgr.run(rx));
+    let uri = control(&shared, json!({"cmd":"pair.start"})).await["uri"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let s2 = shared.clone();
+    tokio::spawn(async move {
+        let _ = link_daemon::net::accept_link(a, LinkKind::Lan, s2).await;
+    });
+    let (phone, mut got) = Phone::new(pair(b, &uri, "files", |_| {}).await.unwrap());
+    let lan = link(&phone, &shared, LinkKind::Lan).await;
+    let _tail = link(&phone, &shared, LinkKind::Tailnet).await;
+    wait_for(async || active(&shared).await.as_deref() == Some("lan"), 5).await;
+
+    // Phone → laptop: 5 MB.
+    let data: Vec<u8> = (0..5_000_000u32)
+        .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+        .collect();
+    phone.send_file("photo.jpg", data.clone()).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut saved = None;
+    while saved.is_none() && Instant::now() < deadline {
+        if let Ok(Ok(e)) = tokio::time::timeout(Duration::from_millis(200), events.recv()).await {
+            let e: Value = serde_json::from_str(&e).unwrap();
+            if e["event"] == "file.received" {
+                saved = Some(e["path"].as_str().unwrap().to_string());
+            }
+        }
+    }
+    let saved = saved.expect("the laptop received the file");
+    assert_eq!(std::fs::read(&saved).unwrap(), data);
+    assert!(saved.starts_with(dl.to_str().unwrap()));
+
+    // Laptop → phone: 20 MB; the LAN link dies part-way, the rest goes over tailnet.
+    let src = dir.path().join("big.bin");
+    let big: Vec<u8> = (0..20_000_000u32)
+        .map(|i| (i.wrapping_mul(40503) >> 7) as u8)
+        .collect();
+    std::fs::write(&src, &big).unwrap();
+    let r = control(&shared, json!({"cmd":"file.send","path": src})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    // Wait until some progress, then kill the active link.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(Instant::now() < deadline, "no progress");
+        if let Ok(Ok(e)) = tokio::time::timeout(Duration::from_millis(200), events.recv()).await {
+            let e: Value = serde_json::from_str(&e).unwrap();
+            if e["event"] == "file.progress" && e["received"].as_u64().unwrap() >= 2 * 1024 * 1024 {
+                break;
+            }
+        }
+    }
+    phone.kill(lan).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut ok = None;
+    while ok.is_none() && Instant::now() < deadline {
+        while let Ok(e) = events.try_recv() {
+            if std::env::var("LINK_DEBUG").is_ok() {
+                eprintln!("laptop event: {e}");
+            }
+        }
+        if let Ok(Some(Message::Unknown { t, b })) =
+            tokio::time::timeout(Duration::from_millis(200), got.recv()).await
+        {
+            if t == "fake.file_received" {
+                assert_eq!(b["size"], 20_000_000);
+                ok = b["ok"].as_bool();
+            }
+        }
+    }
+    assert_eq!(
+        ok,
+        Some(true),
+        "the phone got the whole file with a matching hash"
+    );
+    assert_eq!(active(&shared).await.as_deref(), Some("tailnet"));
 }

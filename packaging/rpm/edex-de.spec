@@ -87,6 +87,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Mon Dec 21 2026 eDEX-OS <edex-de@github.com> - 4.13.0-1
+- eDEX Link: phone link (PHONE panel, Link app, Settings switch)
+
 * Mon Dec 21 2026 eDEX-OS <edex-de@github.com> - 4.12.4-1
 - Aetheris message surfaces; eDEX Link groundwork
 
