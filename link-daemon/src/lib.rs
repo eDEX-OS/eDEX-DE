@@ -187,6 +187,10 @@ pub struct Manager {
     dirty: bool,
     files: files::Files,
     ringer: Option<actions::Ringer>,
+    /// The addresses last sent in `link.candidates`, re-checked every few seconds so the phone
+    /// learns a new LAN address (another Wi-Fi, DHCP renew) without a new pairing offer.
+    announced: Option<LinkCandidates>,
+    next_addr_check: Instant,
 }
 
 /// Handles the rest of the daemon uses.
@@ -241,6 +245,8 @@ impl Manager {
                 dirty: false,
                 files,
                 ringer: None,
+                announced: None,
+                next_addr_check: Instant::now(),
             },
             shared,
             rx,
@@ -454,6 +460,7 @@ impl Manager {
                     HelloOutcome::AwaitReset => {}
                 }
                 let cands = self.candidates();
+                self.announced = Some(cands.clone());
                 self.send_link(
                     id,
                     LinkOut::Json(Envelope::new(0, None, Message::LinkCandidates(cands)).to_json()),
@@ -621,8 +628,39 @@ impl Manager {
         }
     }
 
+    /// Re-announce our addresses on every ready link when they changed (PROTOCOL.md §6.1).
+    async fn check_addresses(&mut self) {
+        if self.cfg.candidates.is_some() || !self.links.values().any(|l| l.ready) {
+            return;
+        }
+        let port = self.cfg.listen.port();
+        let Ok(mut c) = tokio::task::spawn_blocking(move || net::local_candidates(port)).await else {
+            return;
+        };
+        c.bt = bt::local_address().map(|addr| link_proto::BtCandidate {
+            addr,
+            rfcomm_uuid: link_proto::BT_RFCOMM_UUID.into(),
+            psm: 0,
+        });
+        c.relay = self.cfg.relay.clone().map(|url| link_proto::RelayCandidate { url });
+        if self.announced.as_ref() == Some(&c) {
+            return;
+        }
+        info!(lan = ?c.lan.iter().map(|h| h.host.as_str()).collect::<Vec<_>>(), "addresses changed, re-announcing");
+        self.announced = Some(c.clone());
+        let ids: Vec<u64> = self.links.iter().filter(|(_, l)| l.ready).map(|(id, _)| *id).collect();
+        for id in ids {
+            let env = Envelope::new(0, None, Message::LinkCandidates(c.clone()));
+            self.send_link(id, LinkOut::Json(env.to_json())).await;
+        }
+    }
+
     async fn on_tick(&mut self) {
         let now = Instant::now();
+        if now >= self.next_addr_check {
+            self.next_addr_check = now + Duration::from_secs(10);
+            self.check_addresses().await;
+        }
         let dead_after = self.cfg.keepalive * 2 + Duration::from_secs(5);
         let mut dead = Vec::new();
         let mut pings = Vec::new();
@@ -890,6 +928,14 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     tokio::spawn(ctl);
     if let Some(url) = cfg.relay.clone() {
         tokio::spawn(relay::laptop_task(url, shared.clone()));
+    }
+    // LAN discovery (PROTOCOL.md §6.1) through Avahi; EDEX_LINK_MDNS=0 keeps it off.
+    if std::env::var("EDEX_LINK_MDNS").map_or(true, |v| v != "0") {
+        tokio::spawn(net::advertise_mdns(
+            mgr.store.state.name.clone(),
+            mgr.store.state.device_id.clone(),
+            cfg.listen.port(),
+        ));
     }
     // EDEX_LINK_BT=0 keeps Bluetooth off.
     if std::env::var("EDEX_LINK_BT").map_or(true, |v| v != "0") {
