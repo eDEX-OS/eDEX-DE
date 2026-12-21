@@ -96,6 +96,24 @@ async fn main() -> anyhow::Result<()> {
             runner.abort();
             Ok(())
         }
+        Some("run-bt") => {
+            // The laptop's eDEX Link RFCOMM profile, on its fixed channel.
+            let addr: bluer::Address = args
+                .get(1)
+                .ok_or_else(|| anyhow::anyhow!("run-bt needs the laptop's Bluetooth address"))?
+                .parse()?;
+            let (phone, rx) = Phone::new(load()?);
+            let stream = bluer::rfcomm::Stream::connect(bluer::rfcomm::SocketAddr::new(
+                addr,
+                link_daemon::bt::RFCOMM_CHANNEL as u8,
+            ))
+            .await?;
+            println!("rfcomm connected to {addr}");
+            phone.connect(stream, "bt").await?;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            println!("active link: {:?}", phone.active_kind().await);
+            session(phone, rx).await
+        }
         Some("run-relay") => {
             let url = args.get(1).cloned().unwrap_or_else(|| link_proto::RELAY_URL.to_string());
             let (phone, rx) = Phone::new(load()?);

@@ -8,6 +8,7 @@
 //! control socket (`edex-de` and the `edex-link` CLI).
 
 pub mod actions;
+pub mod bt;
 pub mod control;
 pub mod files;
 pub mod net;
@@ -678,6 +679,11 @@ impl Manager {
             return c.clone();
         }
         let mut c = net::local_candidates(self.cfg.listen.port());
+        c.bt = bt::local_address().map(|addr| link_proto::BtCandidate {
+            addr,
+            rfcomm_uuid: link_proto::BT_RFCOMM_UUID.into(),
+            psm: 0,
+        });
         c.relay = self
             .cfg
             .relay
@@ -882,6 +888,10 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     tokio::spawn(ctl);
     if let Some(url) = cfg.relay.clone() {
         tokio::spawn(relay::laptop_task(url, shared.clone()));
+    }
+    // EDEX_LINK_BT=0 keeps Bluetooth off.
+    if std::env::var("EDEX_LINK_BT").map_or(true, |v| v != "0") {
+        tokio::spawn(bt::serve(shared.clone()));
     }
     mgr.run(rx).await;
     Ok(())
