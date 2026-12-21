@@ -125,7 +125,7 @@ impl Files {
         let part = dir.join(format!(
             ".{name}.{}.{}.part",
             o.size,
-            &o.sha256.get(..16).unwrap_or("")
+            o.sha256.get(..16).unwrap_or("")
         ));
         let file = match std::fs::OpenOptions::new()
             .create(true)
@@ -293,7 +293,7 @@ impl Files {
     /// The link chunks should go on now (`None`: no link; the senders pause).
     pub fn set_link(&mut self, link: Option<(mpsc::Sender<LinkOut>, usize)>) {
         for o in self.outgoing.values() {
-            let _ = o.link.send(link.clone());
+            o.link.send_replace(link.clone());
         }
     }
 
@@ -305,8 +305,8 @@ impl Files {
         let Some(o) = self.outgoing.get_mut(&a.xfer_id) else {
             return vec![];
         };
-        let _ = o.acked.send(Some(a.offset));
-        let _ = o.link.send(link);
+        o.acked.send_replace(Some(a.offset));
+        o.link.send_replace(link);
         if o.task.is_none() {
             o.task = Some(tokio::spawn(sender(
                 a.xfer_id.clone(),
@@ -323,7 +323,7 @@ impl Files {
 
     pub fn on_progress(&mut self, p: FileProgress) -> Vec<Out> {
         if let Some(o) = self.outgoing.get(&p.xfer_id) {
-            let _ = o.acked.send(Some(p.received));
+            o.acked.send_replace(Some(p.received));
             return vec![Out::Event(
                 serde_json::json!({"event": "file.progress", "xfer_id": p.xfer_id, "received": p.received, "size": o.size}),
             )];
@@ -378,11 +378,18 @@ async fn sender(
         return;
     };
     let mut next = acked.borrow().unwrap_or(0);
-    let mut current = link.borrow().clone();
+    let mut current: Option<(mpsc::Sender<LinkOut>, usize)> = None;
     loop {
-        if link.has_changed().unwrap_or(false) {
-            current = link.borrow_and_update().clone();
-            // A new link: resend from what the receiver confirmed.
+        // Always follow the manager's current link; on a change, resend from what the receiver
+        // confirmed (waiting on `changed()` marks a change seen, so compare the channel itself).
+        let latest = link.borrow_and_update().clone();
+        let same = match (&latest, &current) {
+            (Some((a, _)), Some((b, _))) => a.same_channel(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            current = latest;
             next = acked.borrow().unwrap_or(0);
         }
         let confirmed = acked.borrow().unwrap_or(0);

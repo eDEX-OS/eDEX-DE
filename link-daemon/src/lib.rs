@@ -78,6 +78,8 @@ pub struct Config {
     pub candidates: Option<LinkCandidates>,
     /// Confirm pairings without the user (interop testing only; `EDEX_LINK_AUTO_CONFIRM=1`).
     pub auto_confirm: bool,
+    /// Where received files go (`None`: ~/Downloads/eDEX Link).
+    pub download_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -94,6 +96,7 @@ impl Config {
             keepalive: Duration::from_secs(link_proto::KEEPALIVE_ACTIVE_S),
             candidates: None,
             auto_confirm: false,
+            download_dir: None,
         }
     }
 }
@@ -208,6 +211,11 @@ impl Manager {
             events: events.clone(),
             identity: store.identity.clone(),
         };
+        let files = cfg
+            .download_dir
+            .clone()
+            .map(files::Files::with_dir)
+            .unwrap_or_default();
         Ok((
             Manager {
                 cfg,
@@ -220,7 +228,7 @@ impl Manager {
                 status: HashMap::new(),
                 pending: None,
                 dirty: false,
-                files: files::Files::default(),
+                files,
             },
             shared,
             rx,
