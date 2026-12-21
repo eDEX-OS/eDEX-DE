@@ -90,6 +90,8 @@ async fn ring_loop(mut on: watch::Receiver<bool>) {
         if *on.borrow() {
             // Timed out: back to quiet.
             info!("find my laptop: stopped after {} s", RING_MAX.as_secs());
+        } else {
+            info!("find my laptop: stopped by the phone");
         }
         let _ = on.borrow_and_update();
         // Wait for the next request (a timed-out ring needs a new `on`).
