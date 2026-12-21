@@ -14,6 +14,7 @@ pub mod net;
 pub mod phone;
 pub mod relay;
 pub mod store;
+pub mod texts;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -194,6 +195,8 @@ pub struct Shared {
     pub policy: Arc<RwLock<Policy>>,
     pub events: broadcast::Sender<String>,
     pub identity: link_net::Identity,
+    /// Texts through Google Messages (the sidecar), when it is installed.
+    pub texts: Option<texts::Texts>,
 }
 
 impl Manager {
@@ -216,6 +219,7 @@ impl Manager {
             policy: policy.clone(),
             events: events.clone(),
             identity: store.identity.clone(),
+            texts: None,
         };
         let files = cfg
             .download_dir
@@ -848,8 +852,19 @@ pub fn now_ms() -> i64 {
 
 /// Run the daemon until the process ends.
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
-    let (mgr, shared, rx) = Manager::new(cfg.clone())?;
+    let (mgr, mut shared, rx) = Manager::new(cfg.clone())?;
     info!(fp = %shared.identity.fp, "edex-linkd starting");
+    match texts::sidecar_path() {
+        Some(bin) => {
+            info!(bin = %bin.display(), "texts: Google Messages sidecar");
+            shared.texts = Some(texts::Texts::start(
+                bin,
+                std::sync::Arc::new(texts::Keyring),
+                shared.events.clone(),
+            ));
+        }
+        None => info!("texts: edex-link-gm not installed; texts through Google Messages are off"),
+    }
     let lan = net::serve_tcp(cfg.listen, shared.clone()).await?;
     let ctl = control::serve(cfg.control_socket.clone(), shared.clone()).await?;
     tokio::spawn(lan);
