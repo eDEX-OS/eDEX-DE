@@ -20,6 +20,9 @@ override_dh_auto_install:
 	install -Dm644 -t debian/edex-de/usr/share/applications packaging/applications/*.desktop
 	install -Dm644 packaging/session/edex-de-portals.conf debian/edex-de/usr/share/xdg-desktop-portal/edex-de-portals.conf
 	install -Dm644 packaging/systemd/edex-de.service debian/edex-de/usr/lib/systemd/user/edex-de.service
+	install -Dm755 target/release/edex-linkd debian/edex-de/usr/bin/edex-linkd
+	install -Dm755 target/release/edex-link debian/edex-de/usr/bin/edex-link
+	install -Dm644 packaging/systemd/edex-linkd.service debian/edex-de/usr/lib/systemd/user/edex-linkd.service
 	install -Dm644 -t debian/edex-de/usr/share/edex-de/brave/extension share/brave/extension/*
 	install -Dm644 packaging/tmpfiles/edex-de-brave.conf debian/edex-de/usr/lib/tmpfiles.d/edex-de-brave.conf
 	install -Dm644 -t debian/edex-de/usr/lib/systemd/system packaging/systemd/edex-brave-policy.path packaging/systemd/edex-brave-policy.service
