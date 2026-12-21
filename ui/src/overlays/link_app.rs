@@ -57,18 +57,11 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     }
     let (_, pairing) = crate::panels::link::draw_device(ctx, left, state);
     let l = &state.link;
-    if pairing || !l.texts_paired {
-        if !pairing {
-            ctx.label_small(
-                Rect::new(list.x, list.y, list.w, line),
-                if l.daemon {
-                    "texts: Google Messages not paired"
-                } else {
-                    "eDEX Link is not running"
-                },
-                t.text_dim,
-            );
-        }
+    if pairing {
+        return;
+    }
+    if !l.texts_paired {
+        crate::panels::link::draw_texts_unpaired(ctx, list, state);
         return;
     }
     ctx.heading(Rect::new(list.x, list.y, list.w, line), "TEXTS");

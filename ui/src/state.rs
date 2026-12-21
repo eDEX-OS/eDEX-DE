@@ -404,6 +404,10 @@ pub struct LinkView {
     /// Texts through Google Messages: paired and connected.
     pub texts_paired: bool,
     pub texts_connected: bool,
+    /// Texts pairing in progress: the emoji to tap on the phone, once Google shows it.
+    pub texts_emoji: Option<String>,
+    /// The Google sign-in window is open / pairing runs.
+    pub texts_pairing: bool,
     pub conversations: Vec<LinkConversation>,
     pub selected: Option<usize>,
     pub messages: Vec<LinkMessage>,

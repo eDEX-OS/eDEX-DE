@@ -350,9 +350,57 @@ pub fn draw_thread(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool,
     );
 }
 
+/// Texts not paired yet: the pairing button, or the emoji to tap while pairing runs.
+pub fn draw_texts_unpaired(ctx: &mut Ctx, area: Rect, state: &ShellState) {
+    let t = ctx.theme;
+    let l = &state.link;
+    let line = ctx.line();
+    let (x, w) = (area.x, area.w);
+    if !l.daemon {
+        ctx.label_small(
+            Rect::new(x, area.y, w, line),
+            "eDEX Link is not running",
+            t.text_dim,
+        );
+        return;
+    }
+    if let Some(emoji) = &l.texts_emoji {
+        ctx.label_small(
+            Rect::new(x, area.y, w, line),
+            "On your phone, in Google Messages, tap:",
+            t.text_secondary,
+        );
+        ctx.label(
+            Rect::new(x, area.y + line + 4.0, w, line),
+            emoji,
+            t.text_primary,
+        );
+        return;
+    }
+    if l.texts_pairing {
+        ctx.label_small(
+            Rect::new(x, area.y, w, line),
+            "sign in to Google in the window that opened…",
+            t.text_secondary,
+        );
+        return;
+    }
+    ctx.label_small(
+        Rect::new(x, area.y, w, line),
+        "Texts come from Google Messages on your phone.",
+        t.text_dim,
+    );
+    ctx.button(
+        Rect::new(x, area.y + line + 4.0, w, line + 8.0),
+        "PAIR GOOGLE MESSAGES",
+        target(LinkAction::PairTexts),
+        false,
+        true,
+    );
+}
+
 /// The PHONE side panel: device and actions, then texts (list or the open thread).
 pub fn draw(ctx: &mut Ctx, inner: Rect, state: &ShellState, editing: bool) {
-    let t = ctx.theme;
     let l = &state.link;
     let line = ctx.line();
     let pad = 6.0;
@@ -369,13 +417,7 @@ pub fn draw(ctx: &mut Ctx, inner: Rect, state: &ShellState, editing: bool) {
         return;
     }
     if !l.texts_paired {
-        if l.daemon {
-            ctx.label_small(
-                Rect::new(area.x, y, area.w, line),
-                "texts: Google Messages not paired",
-                t.text_dim,
-            );
-        }
+        draw_texts_unpaired(ctx, Rect::new(area.x, y, area.w, area.bottom() - y), state);
         return;
     }
     ctx.heading(Rect::new(area.x, y, area.w, line), "TEXTS");

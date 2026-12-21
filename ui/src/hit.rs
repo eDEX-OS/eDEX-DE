@@ -140,6 +140,8 @@ pub enum LinkAction {
     Send,
     /// The panel's background: a drop zone for files to send to the phone.
     Area,
+    /// Sign in to Google and pair Google Messages for texts.
+    PairTexts,
 }
 
 /// What a pointer position resolves to.

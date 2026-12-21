@@ -245,6 +245,23 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
                 conversations(app);
             }
         }
+        "texts.emoji" => {
+            app.state.link.texts_emoji = v["emoji"].as_str().map(str::to_string);
+        }
+        "texts.paired" => {
+            app.state.link.texts_pairing = false;
+            app.state.link.texts_emoji = None;
+            app.state.link.status = "Google Messages paired".into();
+            refresh(app);
+        }
+        "texts.error" if app.state.link.texts_pairing => {
+            app.state.link.texts_pairing = false;
+            app.state.link.texts_emoji = None;
+            app.state.link.status = format!(
+                "texts pairing failed: {}",
+                v["error"].as_str().unwrap_or("?")
+            );
+        }
         "texts.message" => {
             let m = &v["message"];
             let conv = m["conversation"].as_str().unwrap_or_default().to_string();
@@ -282,6 +299,10 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
 
 fn on_reply(app: &mut App, what: &str, v: Value) {
     let l = &mut app.state.link;
+    if what == "texts.pair" && v["ok"] != true {
+        l.texts_pairing = false;
+        l.texts_emoji = None;
+    }
     if v["ok"] == false {
         if let Some(e) = v["error"].as_str() {
             if what != "status" && what != "texts.status" {
@@ -348,6 +369,15 @@ fn on_reply(app: &mut App, what: &str, v: Value) {
             msgs.sort_by_key(|m| m.time);
             l.messages = msgs;
         }
+        "texts.pair" => {
+            if v["ok"] != true {
+                l.texts_pairing = false;
+                l.status = format!(
+                    "texts pairing failed: {}",
+                    v["error"].as_str().unwrap_or("?")
+                );
+            }
+        }
         "texts.send" => {
             l.status = if v["status"] == "SUCCESS" || v["ok"] == true {
                 "sent".into()
@@ -411,9 +441,55 @@ pub fn click(app: &mut App, platform: &mut Platform<AppEvent>, a: LinkAction) {
         }
         LinkAction::Send => send_reply(app),
         LinkAction::Area => {}
+        LinkAction::PairTexts => pair_texts(app),
     }
     app.mark_canvas_dirty();
     app.mark_overlay_dirty();
+}
+
+/// The Google sign-in window (`edex-link-signin`): where it is installed.
+fn signin_path() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("EDEX_LINK_SIGNIN") {
+        return Some(p.into());
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    [
+        "/usr/lib/edex-de/edex-link-signin".to_string(),
+        format!("{home}/.local/share/edex-link/bin/edex-link-signin"),
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .find(|p| p.exists())
+}
+
+/// Sign in to Google in the small window, then let the daemon pair Google Messages with that
+/// session (the emoji to tap arrives as `texts.emoji`). The cookies go straight from the window
+/// to the daemon; eDEX never stores them.
+fn pair_texts(app: &mut App) {
+    let Some(bin) = signin_path() else {
+        app.state.link.status =
+            "the Google sign-in window isn't installed (edex-link-signin)".into();
+        return;
+    };
+    app.state.link.texts_pairing = true;
+    app.state.link.texts_emoji = None;
+    let tx = app.tx.clone();
+    std::thread::spawn(move || {
+        let out = std::process::Command::new(&bin)
+            .stdin(std::process::Stdio::null())
+            .output();
+        let answer = match out {
+            Ok(o) if o.status.success() => match serde_json::from_slice::<Value>(&o.stdout) {
+                Ok(r) => request(&json!({"cmd": "texts.pair_google", "cookies": r["cookies"], "botguard": r["botguard"]}))
+                    .unwrap_or_else(|e| json!({"ok": false, "error": e})),
+                Err(e) => json!({"ok": false, "error": format!("sign-in result: {e}")}),
+            },
+            Ok(o) if o.status.code() == Some(1) => json!({"ok": false, "error": "sign-in cancelled"}),
+            Ok(o) => json!({"ok": false, "error": String::from_utf8_lossy(&o.stderr).trim().to_string()}),
+            Err(e) => json!({"ok": false, "error": e.to_string()}),
+        };
+        send_app(&tx, LinkEvent::Reply("texts.pair", answer));
+    });
 }
 
 fn send_reply(app: &mut App) {

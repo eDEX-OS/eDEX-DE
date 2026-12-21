@@ -63,6 +63,8 @@ optdepends=(
     'jq: window screenshots shared with Aetheris'
     'inter-font: the Modern preset UI font'
     'brave-bin: Brave follows the eDEX theme (edex-de brave-setup)'
+    'webkit2gtk-4.1: eDEX Link Google sign-in window (texts pairing)'
+    'python-gobject: eDEX Link Google sign-in window (texts pairing)'
 )
 # aws-lc-sys (rustls crypto) builds C code; makepkg's LTO flags break linking it.
 options=('!lto')
@@ -127,6 +129,8 @@ package() {
     install -Dm755 -t "$pkgdir/usr/bin" target/release/edex-linkd target/release/edex-link
     install -Dm644 packaging/systemd/edex-linkd.service "$pkgdir/usr/lib/systemd/user/edex-linkd.service"
     install -Dm755 "$srcdir/edex-link-gm" "$pkgdir/usr/lib/edex-de/edex-link-gm"
+    install -Dm755 link-gm/edex-link-signin "$pkgdir/usr/lib/edex-de/edex-link-signin"
+    install -Dm644 link-gm/botguard.js "$pkgdir/usr/lib/edex-de/botguard.js"
     install -Dm644 link-gm/LICENSE "$pkgdir/usr/share/licenses/$pkgname/edex-link-gm-AGPL-3.0"
     install -Dm644 docs/link/PROTOCOL.md "$pkgdir/usr/share/doc/$pkgname/link-protocol.md"
     # Tor modes: eDEX's own tor instance, the mode/bridge helpers (pkexec, polkit rule for wheel)
