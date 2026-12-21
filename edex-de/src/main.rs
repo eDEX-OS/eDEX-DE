@@ -5,6 +5,7 @@ mod aetheris;
 mod aetheris_ui;
 mod app;
 mod brave;
+mod bt_agent;
 mod desktop;
 mod dnd;
 mod events;

@@ -273,14 +273,28 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
                 .selected
                 .and_then(|i| app.state.link.conversations.get(i))
                 .map(|c| c.id.clone());
+            // Google sends a message again on every status change (sending, sent, delivered,
+            // read), and a message sent from here first under a temporary id: one entry each.
+            let msg = LinkMessage {
+                id: m["id"].as_str().unwrap_or_default().into(),
+                tmp_id: m["tmp_id"].as_str().unwrap_or_default().into(),
+                text: text.clone(),
+                from_me,
+                time: m["time"].as_i64().unwrap_or(0),
+            };
+            let seen = app
+                .state
+                .link
+                .messages
+                .iter()
+                .position(|x| same_message(x, &msg));
             if selected_id.as_deref() == Some(conv.as_str()) {
-                app.state.link.messages.push(LinkMessage {
-                    text: text.clone(),
-                    from_me,
-                    time: m["time"].as_i64().unwrap_or(0),
-                });
+                match seen {
+                    Some(i) => app.state.link.messages[i] = msg,
+                    None => app.state.link.messages.push(msg),
+                }
             }
-            if !from_me && !text.is_empty() {
+            if !from_me && !text.is_empty() && seen.is_none() {
                 let name = app
                     .state
                     .link
@@ -361,6 +375,8 @@ fn on_reply(app: &mut App, what: &str, v: Value) {
                 .into_iter()
                 .flatten()
                 .map(|m| LinkMessage {
+                    id: m["id"].as_str().unwrap_or_default().into(),
+                    tmp_id: m["tmp_id"].as_str().unwrap_or_default().into(),
                     text: m["text"].as_str().unwrap_or_default().into(),
                     from_me: m["from_me"] == true,
                     time: m["time"].as_i64().unwrap_or(0),
@@ -492,6 +508,11 @@ fn pair_texts(app: &mut App) {
     });
 }
 
+/// Two events about the same message (by id, or by the temporary id of our own sends).
+fn same_message(a: &LinkMessage, b: &LinkMessage) -> bool {
+    (!a.id.is_empty() && a.id == b.id) || (!a.tmp_id.is_empty() && a.tmp_id == b.tmp_id)
+}
+
 fn send_reply(app: &mut App) {
     let l = &mut app.state.link;
     let text = l.input.trim().to_string();
@@ -577,4 +598,24 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_updates_are_one_message() {
+        let m = |id: &str, tmp: &str| LinkMessage {
+            id: id.into(),
+            tmp_id: tmp.into(),
+            text: "hi".into(),
+            from_me: true,
+            time: 1,
+        };
+        assert!(same_message(&m("1", ""), &m("1", "")));
+        assert!(same_message(&m("tmp_5", "tmp_5"), &m("9", "tmp_5")));
+        assert!(!same_message(&m("1", ""), &m("2", "")));
+        assert!(!same_message(&m("", ""), &m("", "")));
+    }
 }

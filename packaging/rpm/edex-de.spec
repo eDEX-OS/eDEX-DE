@@ -94,6 +94,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Mon Dec 21 2026 eDEX-OS <edex-de@github.com> - 4.13.1-1
+- Bluetooth pairing agent and Make discoverable; eDEX Link texts shown once
+
 * Mon Dec 21 2026 eDEX-OS <edex-de@github.com> - 4.13.0-1
 - eDEX Link: phone link (PHONE panel, Link app, Settings switch)
 

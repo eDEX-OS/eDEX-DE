@@ -55,8 +55,27 @@ async fn run(shared: Shared) -> bluer::Result<()> {
             Ok(stream) => {
                 info!(%device, "bluetooth: connection");
                 let s = shared.clone();
+                let dev = adapter.device(device);
                 tokio::spawn(async move {
-                    if let Err(e) = crate::net::accept_link(stream, LinkKind::Bt, s).await {
+                    // The paired phone is a known Bluetooth device from now on: trusted, so
+                    // BlueZ lets it reconnect (and use audio or hands-free) without asking.
+                    let trust = move || {
+                        tokio::spawn(async move {
+                            if let Ok(dev) = dev {
+                                if !dev.is_trusted().await.unwrap_or(true) {
+                                    match dev.set_trusted(true).await {
+                                        Ok(()) => {
+                                            info!(device = %dev.address(), "bluetooth: phone trusted")
+                                        }
+                                        Err(e) => warn!("bluetooth: trust: {e}"),
+                                    }
+                                }
+                            }
+                        });
+                    };
+                    if let Err(e) =
+                        crate::net::accept_link_then(stream, LinkKind::Bt, s, trust).await
+                    {
                         info!(%device, "bluetooth link ended: {e:#}");
                     }
                 });

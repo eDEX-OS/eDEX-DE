@@ -1866,6 +1866,7 @@ impl App {
                 crate::aetheris::retry_tick(self);
                 crate::notes::autosave(self, false);
                 crate::overlays::dnd_tick(self, platform);
+                crate::forms::settings::bt_tick(self);
                 self.sync_reveal(platform);
                 if self.watcher.as_ref().is_some_and(|w| w.changed()) {
                     self.reload_config(platform);
@@ -2258,6 +2259,7 @@ impl App {
             AppEvent::Update(ev) => crate::updater::on_event(self, platform, ev),
             AppEvent::Wispr(ev) => crate::wispr::on_event(self, platform, ev),
             AppEvent::Link(ev) => crate::link::on_event(self, platform, ev),
+            AppEvent::BtPrompt(p) => crate::forms::settings::bt_prompt(self, platform, p),
             AppEvent::FileOp(done) => crate::dnd::op_done(self, platform, done),
             AppEvent::LaunchFailed(f) => {
                 let (summary, body) = launch_failure_text(&f);
@@ -2400,6 +2402,11 @@ pub fn run(opts: RunOptions) -> Result<i32> {
     crate::desktop::apply_pending_look(&mut app, &mut platform);
     crate::wispr::start(&mut app);
     crate::link::start(&mut app);
+    if smoke.is_none() {
+        if let Ok(tx) = app.tx.lock() {
+            crate::bt_agent::start(tx.clone());
+        }
+    }
     let mut last_flush = Instant::now();
     while !app.quit && !platform.should_exit() {
         platform.dispatch(&mut event_loop, Some(Duration::from_millis(50)))?;

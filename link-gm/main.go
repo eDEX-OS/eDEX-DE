@@ -133,6 +133,7 @@ func messageJSON(m *gmproto.Message) map[string]any {
 	}
 	return map[string]any{
 		"id":           m.GetMessageID(),
+		"tmp_id":       m.GetTmpID(), // our own sends: the id before Google assigns the real one
 		"conversation": m.GetConversationID(),
 		"from_me":      m.GetSenderParticipant().GetIsMe(),
 		"sender":       m.GetParticipantID(),

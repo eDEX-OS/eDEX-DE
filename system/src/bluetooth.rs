@@ -20,6 +20,9 @@ pub struct BluetoothState {
     pub available: bool,
     pub powered: bool,
     pub discovering: bool,
+    /// Visible to nearby devices (they can find and pair with the laptop).
+    pub discoverable: bool,
+    pub pairable: bool,
     pub adapter_name: String,
     pub devices: Vec<BtDevice>,
 }
@@ -62,6 +65,10 @@ pub fn query(r: &dyn CommandRunner) -> BluetoothState {
             st.powered = v.trim() == "yes";
         } else if let Some(v) = l.strip_prefix("Discovering:") {
             st.discovering = v.trim() == "yes";
+        } else if let Some(v) = l.strip_prefix("Discoverable:") {
+            st.discoverable = v.trim() == "yes";
+        } else if let Some(v) = l.strip_prefix("Pairable:") {
+            st.pairable = v.trim() == "yes";
         } else if let Some(v) = l.strip_prefix("Alias:") {
             st.adapter_name = v.trim().to_string();
         }
@@ -109,9 +116,61 @@ pub fn scan(r: &dyn CommandRunner, on: bool) -> Result<()> {
     }
 }
 
-pub fn pair(r: &dyn CommandRunner, mac: &str) -> Result<()> {
-    r.run_ok("bluetoothctl", &["--timeout", "30", "pair", mac])?;
-    r.run_ok("bluetoothctl", &["trust", mac]).map(|_| ())
+/// Let nearby devices find and pair with the laptop for `secs` seconds (BlueZ turns it off
+/// again by itself), or stop now.
+pub fn discoverable(r: &dyn CommandRunner, on: bool, secs: u32) -> Result<()> {
+    if on {
+        r.run_ok("bluetoothctl", &["pairable", "on"])?;
+        r.run_ok("bluetoothctl", &["discoverable-timeout", &secs.to_string()])?;
+        r.run_ok("bluetoothctl", &["discoverable", "on"])
+            .map(|_| ())
+    } else {
+        r.run_ok("bluetoothctl", &["discoverable", "off"])
+            .map(|_| ())
+    }
+}
+
+/// Pair with a nearby device through BlueZ's D-Bus API, so the pairing code is confirmed with
+/// the shell's own agent (bluetoothctl would answer it with its own), then trust it so it can
+/// reconnect and use its profiles (audio, hands-free) without asking again.
+pub fn pair(_r: &dyn CommandRunner, mac: &str) -> Result<()> {
+    let conn = zbus::blocking::Connection::system()?;
+    let path = device_path(&conn, mac)?;
+    let dev = zbus::blocking::Proxy::new(&conn, "org.bluez", path.as_str(), "org.bluez.Device1")?;
+    let paired: bool = dev.get_property("Paired").unwrap_or(false);
+    if !paired {
+        dev.call_method("Pair", &())?;
+    }
+    set_trusted(&conn, mac, true)
+}
+
+/// Mark a known device trusted (or not) in BlueZ.
+pub fn set_trusted(conn: &zbus::blocking::Connection, mac: &str, on: bool) -> Result<()> {
+    let path = device_path(conn, mac)?;
+    let props = zbus::blocking::fdo::PropertiesProxy::builder(conn)
+        .destination("org.bluez")?
+        .path(path.as_str())?
+        .build()?;
+    props.set(
+        zbus::names::InterfaceName::from_static_str_unchecked("org.bluez.Device1"),
+        "Trusted",
+        zbus::zvariant::Value::from(on),
+    )?;
+    Ok(())
+}
+
+/// BlueZ's object path of the device with address `mac` (on whichever adapter knows it).
+fn device_path(conn: &zbus::blocking::Connection, mac: &str) -> Result<String> {
+    let om = zbus::blocking::fdo::ObjectManagerProxy::builder(conn)
+        .destination("org.bluez")?
+        .path("/")?
+        .build()?;
+    let want = format!("/dev_{}", mac.replace(':', "_").to_uppercase());
+    om.get_managed_objects()?
+        .into_keys()
+        .map(|p| p.to_string())
+        .find(|p| p.ends_with(&want))
+        .ok_or_else(|| anyhow::anyhow!("{mac}: not a known Bluetooth device"))
 }
 
 pub fn connect(r: &dyn CommandRunner, mac: &str) -> Result<()> {
