@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -34,6 +35,8 @@ type request struct {
 	BotGuard string            `json:"botguard,omitempty"`
 	// Index of the Google account in a multi-login browser session ("1" for /u/1/).
 	AuthUser string `json:"auth_user,omitempty"`
+	// pair_google after an "attestation" event: the fresh BotGuard token for the same attempt
+	Retry bool `json:"retry,omitempty"`
 }
 
 var (
@@ -55,12 +58,14 @@ func emit(event string, id string, fields map[string]any) {
 }
 
 type sidecar struct {
-	log    zerolog.Logger
-	cli    *libgm.Client
-	mu     sync.Mutex
-	sims   []*gmproto.SIMCard
-	ctx    context.Context
-	cancel context.CancelFunc
+	log  zerolog.Logger
+	cli  *libgm.Client
+	mu   sync.Mutex
+	sims []*gmproto.SIMCard
+	// a Google pairing is waiting for a BotGuard token (pair_google retry)
+	attestPending bool
+	ctx           context.Context
+	cancel        context.CancelFunc
 }
 
 func (s *sidecar) newClient(auth *libgm.AuthData) {
@@ -172,17 +177,43 @@ func (s *sidecar) pair(id string) {
 	emit("error", id, map[string]any{"error": "pairing timed out"})
 }
 
-// pairGoogle pairs through the Google account (Google Messages' "Device pairing" with account
-// sign-in): an emoji is shown here and the user taps the same emoji on the phone.
-func (s *sidecar) pairGoogle(id string, cookies map[string]string, botguard, authUser string) {
+func (s *sidecar) phoneCount(cookies map[string]string, authUser string) (int, error) {
+	auth := libgm.NewAuthData()
+	copied := make(map[string]string, len(cookies))
+	for k, v := range cookies {
+		copied[k] = v
+	}
+	auth.SetCookies(copied)
+	auth.AuthUser = authUser
+	cli := libgm.NewClient(auth, nil, s.log, exhttp.ClientSettings{})
+	if err := cli.FetchConfig(s.ctx); err != nil {
+		return 0, err
+	}
+	return cli.GaiaPhoneCount(s.ctx)
+}
+
+// checkGoogle tests Google cookies without starting a pairing: it reports how many phones
+// Google lists for the account (0 means the account has no phone with Messages paired to it).
+func (s *sidecar) checkGoogle(id string, cookies map[string]string, authUser string) {
 	auth := libgm.NewAuthData()
 	auth.SetCookies(cookies)
 	auth.AuthUser = authUser
-	s.newClient(auth)
-	if err := s.cli.FetchConfig(s.ctx); err != nil {
+	cli := libgm.NewClient(auth, nil, s.log, exhttp.ClientSettings{})
+	if err := cli.FetchConfig(s.ctx); err != nil {
 		emit("error", id, map[string]any{"error": "config: " + err.Error()})
 		return
 	}
+	n, err := cli.GaiaPhoneCount(s.ctx)
+	if err != nil {
+		emit("error", id, map[string]any{"error": "check: " + err.Error()})
+		return
+	}
+	emit("checked", id, map[string]any{"phones": n})
+}
+
+// pairGoogle pairs through the Google account (Google Messages' "Device pairing" with account
+// sign-in): an emoji is shown here and the user taps the same emoji on the phone.
+func (s *sidecar) pairGoogle(id string, cookies map[string]string, botguard, authUser string, retry bool) {
 	var token *libgm.BotGuardToken
 	if botguard != "" {
 		t, err := libgm.ParseBotGuardToken(botguard)
@@ -192,7 +223,50 @@ func (s *sidecar) pairGoogle(id string, cookies map[string]string, botguard, aut
 		}
 		token = t
 	}
+	s.mu.Lock()
+	pending := s.attestPending
+	s.attestPending = false
+	s.mu.Unlock()
+	if retry {
+		// Google asked for attestation on the previous call: answer it on the same client (same
+		// keys), with a token minted after that answer, marked as the retry.
+		if !pending || s.cli == nil || token == nil {
+			emit("error", id, map[string]any{"error": "no pairing waiting for a BotGuard token"})
+			return
+		}
+		token.Token.IsRetry = 1
+	} else {
+		auth := libgm.NewAuthData()
+		auth.SetCookies(cookies)
+		auth.AuthUser = authUser
+		s.newClient(auth)
+		if err := s.cli.FetchConfig(s.ctx); err != nil {
+			emit("error", id, map[string]any{"error": "config: " + err.Error()})
+			return
+		}
+		// Check the cookies first (on a separate client, so the pairing client stays untouched):
+		// a bad session or an account without the phone fails here with a clear message.
+		if n, err := s.phoneCount(cookies, authUser); err != nil {
+			emit("error", id, map[string]any{"error": "google session rejected: " + err.Error()})
+			return
+		} else if n == 0 {
+			emit("error", id, map[string]any{"error": "this Google account has no phone with Google Messages (wrong account?)"})
+			return
+		}
+	}
 	emoji, sess, err := s.cli.StartGaiaPairing(s.ctx, s.ctx, token)
+	if err != nil && errors.Is(err, events.ErrAttestationRequired) && token != nil {
+		emit("error", id, map[string]any{"error": "Google refused the pairing (error 49, attestation required); try again later"})
+		return
+	}
+	if err != nil && errors.Is(err, events.ErrAttestationRequired) && !retry {
+		// Google wants a BotGuard token minted now; the caller answers with pair_google retry.
+		s.mu.Lock()
+		s.attestPending = true
+		s.mu.Unlock()
+		emit("attestation", id, map[string]any{})
+		return
+	}
 	if err != nil {
 		emit("error", id, map[string]any{"error": "start: " + err.Error()})
 		return
@@ -329,7 +403,7 @@ func main() {
 		level = zerolog.DebugLevel
 	}
 	s := &sidecar{log: zerolog.New(os.Stderr).Level(level).With().Timestamp().Logger()}
-	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.ctx, s.cancel = context.WithCancel(s.log.WithContext(context.Background()))
 	emit("hello", "", map[string]any{"version": "0.1.0", "libgm": "v0.2612.0"})
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 1<<20), 16<<20)
@@ -339,7 +413,7 @@ func main() {
 			emit("error", "", map[string]any{"error": "bad request: " + err.Error()})
 			continue
 		}
-		if r.Cmd != "pair" && r.Cmd != "pair_google" && r.Cmd != "load" && (s.cli == nil || !s.cli.IsLoggedIn()) {
+		if r.Cmd != "pair" && r.Cmd != "pair_google" && r.Cmd != "check_google" && r.Cmd != "load" && (s.cli == nil || !s.cli.IsLoggedIn()) {
 			emit("error", r.ID, map[string]any{"error": "not paired"})
 			continue
 		}
@@ -347,7 +421,9 @@ func main() {
 		case "pair":
 			go s.pair(r.ID)
 		case "pair_google":
-			go s.pairGoogle(r.ID, r.Cookies, r.BotGuard, r.AuthUser)
+			go s.pairGoogle(r.ID, r.Cookies, r.BotGuard, r.AuthUser, r.Retry)
+		case "check_google":
+			go s.checkGoogle(r.ID, r.Cookies, r.AuthUser)
 		case "load":
 			s.load(r.ID, r.Session)
 		case "conversations":

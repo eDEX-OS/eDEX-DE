@@ -1,0 +1,19 @@
+--- /dev/null
++++ b/vendor/go.mau.fi/mautrix-gmessages/pkg/libgm/gaia_check.go
+@@ -0,0 +1,16 @@
++package libgm
++
++import "context"
++
++// GaiaPhoneCount (eDEX patch) asks Google which phones carry Messages for the signed-in account,
++// without starting a pairing (nothing is shown on the phone). It checks that the cookies work.
++func (c *Client) GaiaPhoneCount(ctx context.Context) (int, error) {
++	if c == nil {
++		return 0, ErrClientIsNil
++	}
++	resp, err := c.signInGaiaInitial(ctx)
++	if err != nil {
++		return 0, err
++	}
++	return len(gaiaPrimaryDevices(ctx, resp)), nil
++}

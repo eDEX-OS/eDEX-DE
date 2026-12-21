@@ -162,7 +162,8 @@ async fn supervise(
         let mut child = match tokio::process::Command::new(&bin)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            // The sidecar's own log (warnings, libgm errors) lands in the daemon's journal.
+            .stderr(Stdio::inherit())
             .kill_on_drop(true)
             .spawn()
         {
@@ -271,15 +272,23 @@ async fn on_event(
         "settings" | "hello" => {}
         _ => {}
     }
-    // Answers to requests carry their id.
-    if let Some(id) = v["id"].as_str() {
-        if let Some(tx) = pending.lock().await.remove(id) {
+    // Answers to requests carry their id; anything nobody waits for (pairing runs without a
+    // waiter) is published, errors included, so nothing is lost silently.
+    let waiter = match v["id"].as_str() {
+        Some(id) => pending.lock().await.remove(id),
+        None => None,
+    };
+    match waiter {
+        Some(tx) => {
             let mut answer = v.clone();
             answer["ok"] = json!(ev != "error" && answer.get("ok") != Some(&json!(false)));
             let _ = tx.send(answer);
         }
-    } else if ev == "error" {
-        emit("texts.error", json!({"error": v["error"]}));
+        None if ev == "error" => {
+            warn!(error = %v["error"], "texts: sidecar error");
+            emit("texts.error", json!({"error": v["error"]}));
+        }
+        None => {}
     }
 }
 
