@@ -720,9 +720,11 @@ impl Manager {
                 let mut rnd = [0u8; 16];
                 getrandom::getrandom(&mut rnd).expect("randomness");
                 let code = link_proto::pairing::code_from_random(&rnd);
+                // the offer stays open 10 min by default; `ttl_s` (1 min .. 24 h) for pairing later
+                let ttl = req["ttl_s"].as_u64().unwrap_or(600).clamp(60, 86_400);
                 self.policy.write().expect("policy").window = Some(PairWindow {
                     code: code.clone(),
-                    expires: Instant::now() + Duration::from_secs(600),
+                    expires: Instant::now() + Duration::from_secs(ttl),
                 });
                 let c = self.candidates();
                 let uri = link_proto::pairing::PairUri {
@@ -742,7 +744,7 @@ impl Manager {
                 }
                 .to_uri();
                 self.emit("pair.open", json!({"uri": uri}));
-                json!({"ok": true, "uri": uri, "code": code, "expires_s": 600})
+                json!({"ok": true, "uri": uri, "code": code, "expires_s": ttl})
             }
             "pair.cancel" => {
                 self.policy.write().expect("policy").window = None;
