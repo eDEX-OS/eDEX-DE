@@ -58,6 +58,7 @@ async fn pair_then_survive_link_failures() {
         candidates: Some(Default::default()),
         auto_confirm: false,
         download_dir: None,
+        desktop_actions: false,
     };
     let (mgr, shared, rx) = Manager::new(cfg).unwrap();
     let mut events = shared.events.subscribe();
@@ -213,6 +214,7 @@ async fn relay_only_session() {
         candidates: Some(Default::default()),
         auto_confirm: false,
         download_dir: None,
+        desktop_actions: false,
     };
     let (mgr, shared, rx) = Manager::new(cfg).unwrap();
     let mut events = shared.events.subscribe();
@@ -300,6 +302,7 @@ async fn new_pairing_replaces_the_old_one() {
         candidates: Some(Default::default()),
         auto_confirm: true,
         download_dir: None,
+        desktop_actions: false,
     };
     let (mgr, shared, rx) = Manager::new(cfg).unwrap();
     tokio::spawn(mgr.run(rx));
@@ -360,6 +363,7 @@ async fn files_both_ways_with_a_link_switch() {
         candidates: Some(Default::default()),
         auto_confirm: true,
         download_dir: Some(dl.clone()),
+        desktop_actions: false,
     };
     let (mgr, shared, rx) = Manager::new(cfg).unwrap();
     let mut events = shared.events.subscribe();

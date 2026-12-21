@@ -31,7 +31,9 @@ pub fn download_dir() -> PathBuf {
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty() && s != &home)
+        // XDG_DOWNLOAD_DIR set to $HOME (xdg-user-dir prints it with a trailing slash) means
+        // "no download folder": use ~/Downloads.
+        .filter(|s| !s.is_empty() && s.trim_end_matches('/') != home.trim_end_matches('/'))
         .unwrap_or_else(|| format!("{home}/Downloads"));
     PathBuf::from(dl).join("eDEX Link")
 }

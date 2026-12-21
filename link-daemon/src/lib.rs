@@ -7,6 +7,7 @@
 //! and keepalives, persists the session, and publishes what the phone sends as JSON events on the
 //! control socket (`edex-de` and the `edex-link` CLI).
 
+pub mod actions;
 pub mod control;
 pub mod files;
 pub mod net;
@@ -80,6 +81,9 @@ pub struct Config {
     pub auto_confirm: bool,
     /// Where received files go (`None`: ~/Downloads/eDEX Link).
     pub download_dir: Option<PathBuf>,
+    /// Act on the desktop: the phone's clipboard onto the Wayland clipboard, ringing for
+    /// "find my laptop". Off in tests.
+    pub desktop_actions: bool,
 }
 
 impl Config {
@@ -97,6 +101,7 @@ impl Config {
             candidates: None,
             auto_confirm: false,
             download_dir: None,
+            desktop_actions: true,
         }
     }
 }
@@ -179,6 +184,7 @@ pub struct Manager {
     pending: Option<PendingPair>,
     dirty: bool,
     files: files::Files,
+    ringer: Option<actions::Ringer>,
 }
 
 /// Handles the rest of the daemon uses.
@@ -229,6 +235,7 @@ impl Manager {
                 pending: None,
                 dirty: false,
                 files,
+                ringer: None,
             },
             shared,
             rx,
@@ -460,6 +467,28 @@ impl Manager {
                 .await;
             }
             Message::Pong(_) | Message::Ack(_) => {}
+            Message::ClipSet(c) => {
+                if self.cfg.desktop_actions {
+                    actions::set_clipboard(&c.text);
+                }
+                self.emit("phone", json!({"t": "clip.set", "b": {"text": c.text, "time": c.time}, "link": kind.as_str()}));
+            }
+            Message::FindRing(r) => {
+                if self.cfg.desktop_actions {
+                    self.ringer
+                        .get_or_insert_with(actions::Ringer::default)
+                        .set(r.on);
+                }
+                self.send_msg(
+                    &fp,
+                    Message::FindState(link_proto::FindState { ringing: r.on }),
+                )
+                .await;
+                self.emit(
+                    "phone",
+                    json!({"t": "find.ring", "b": {"on": r.on}, "link": kind.as_str()}),
+                );
+            }
             Message::FileOffer(o) => {
                 let outs = self.files.on_offer(o);
                 self.apply_files(&fp, outs).await;
