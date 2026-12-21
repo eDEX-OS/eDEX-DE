@@ -26,10 +26,15 @@ pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The lookup attributes of the token for `url`.
 pub fn attributes(url: &str) -> HashMap<String, String> {
+    attributes_for("aetheris", url)
+}
+
+/// Lookup attributes of an eDEX-DE secret: `application=edex-de`, `service`, `url` (the key).
+pub fn attributes_for(service: &str, key: &str) -> HashMap<String, String> {
     HashMap::from([
         ("application".to_string(), "edex-de".to_string()),
-        ("service".to_string(), "aetheris".to_string()),
-        ("url".to_string(), url.to_string()),
+        ("service".to_string(), service.to_string()),
+        ("url".to_string(), key.to_string()),
     ])
 }
 
@@ -157,11 +162,11 @@ impl<'c> Service<'c> {
         Ok(collection)
     }
 
-    /// Items matching the attributes of `url`, unlocked.
-    fn search(&self, url: &str) -> Result<Vec<OwnedObjectPath>> {
+    /// Items matching `attrs`, unlocked.
+    fn search(&self, attrs: &HashMap<String, String>) -> Result<Vec<OwnedObjectPath>> {
         let (mut unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = self
             .service
-            .call("SearchItems", &(attributes(url),))
+            .call("SearchItems", &(attrs,))
             .context("searching the keyring")?;
         if !locked.is_empty() {
             self.unlock(&locked)?;
@@ -170,15 +175,12 @@ impl<'c> Service<'c> {
         Ok(unlocked)
     }
 
-    fn store(&self, url: &str, token: &str) -> Result<()> {
+    fn store(&self, attrs: HashMap<String, String>, label: String, token: &str) -> Result<()> {
         let collection = self.default_collection()?;
         let c = proxy(self.conn, collection.as_str(), COLLECTION_IFACE)?;
         let props: HashMap<&str, Value> = HashMap::from([
-            ("org.freedesktop.Secret.Item.Label", Value::from(label(url))),
-            (
-                "org.freedesktop.Secret.Item.Attributes",
-                Value::from(attributes(url)),
-            ),
+            ("org.freedesktop.Secret.Item.Label", Value::from(label)),
+            ("org.freedesktop.Secret.Item.Attributes", Value::from(attrs)),
         ]);
         let secret = secret_struct(self.session.clone(), token);
         let (_, prompt): (OwnedObjectPath, OwnedObjectPath) = c
@@ -190,8 +192,8 @@ impl<'c> Service<'c> {
         Ok(())
     }
 
-    fn load(&self, url: &str) -> Result<Option<String>> {
-        for item in self.search(url)? {
+    fn load(&self, attrs: &HashMap<String, String>) -> Result<Option<String>> {
+        for item in self.search(attrs)? {
             let p = proxy(self.conn, item.as_str(), ITEM_IFACE)?;
             let secret: Secret = p
                 .call("GetSecret", &(&self.session,))
@@ -204,8 +206,8 @@ impl<'c> Service<'c> {
         Ok(None)
     }
 
-    fn delete(&self, url: &str) -> Result<()> {
-        for item in self.search(url)? {
+    fn delete(&self, attrs: &HashMap<String, String>) -> Result<()> {
+        for item in self.search(attrs)? {
             let p = proxy(self.conn, item.as_str(), ITEM_IFACE)?;
             let prompt: OwnedObjectPath = p.call("Delete", &()).context("deleting the token")?;
             if !is_root(&prompt) {
@@ -249,17 +251,33 @@ pub fn delete(url: &str) -> anyhow::Result<()> {
 
 /// [`store`] on a given bus connection.
 pub fn store_on(conn: &Connection, url: &str, token: &str) -> anyhow::Result<()> {
-    Service::open(conn)?.store(url, token)
+    Service::open(conn)?.store(attributes(url), label(url), token)
 }
 
 /// [`load`] on a given bus connection.
 pub fn load_on(conn: &Connection, url: &str) -> anyhow::Result<Option<String>> {
-    Service::open(conn)?.load(url)
+    Service::open(conn)?.load(&attributes(url))
 }
 
 /// [`delete`] on a given bus connection.
 pub fn delete_on(conn: &Connection, url: &str) -> anyhow::Result<()> {
-    Service::open(conn)?.delete(url)
+    Service::open(conn)?.delete(&attributes(url))
+}
+
+/// Store (or replace) any eDEX-DE secret: `service` and `key` find it again; `label` is what
+/// wallet managers show.
+pub fn store_secret(service: &str, key: &str, label: &str, value: &str) -> anyhow::Result<()> {
+    Service::open(&session_bus()?)?.store(attributes_for(service, key), label.to_string(), value)
+}
+
+/// A secret stored with [`store_secret`].
+pub fn load_secret(service: &str, key: &str) -> anyhow::Result<Option<String>> {
+    Service::open(&session_bus()?)?.load(&attributes_for(service, key))
+}
+
+/// Delete secrets stored with [`store_secret`].
+pub fn delete_secret(service: &str, key: &str) -> anyhow::Result<()> {
+    Service::open(&session_bus()?)?.delete(&attributes_for(service, key))
 }
 
 #[cfg(test)]
