@@ -8,6 +8,7 @@
 //! control socket (`edex-de` and the `edex-link` CLI).
 
 pub mod control;
+pub mod files;
 pub mod net;
 pub mod phone;
 pub mod relay;
@@ -174,6 +175,7 @@ pub struct Manager {
     status: HashMap<String, Value>,
     pending: Option<PendingPair>,
     dirty: bool,
+    files: files::Files,
 }
 
 /// Handles the rest of the daemon uses.
@@ -218,6 +220,7 @@ impl Manager {
                 status: HashMap::new(),
                 pending: None,
                 dirty: false,
+                files: files::Files::default(),
             },
             shared,
             rx,
@@ -379,9 +382,14 @@ impl Manager {
         };
         link.last_rx = Instant::now();
         let (fp, kind) = (link.fp.clone(), link.kind);
-        let Frame::Json(text) = frame else {
-            // File chunks (M6) aren't accepted yet.
-            return;
+        let text = match frame {
+            Frame::Json(t) => t,
+            // File chunks: unsequenced, from any authenticated link.
+            Frame::Binary { header, data } => {
+                let outs = self.files.on_chunk(&header, &data);
+                self.apply_files(&fp, outs).await;
+                return;
+            }
         };
         let env = match Envelope::parse(&text) {
             Ok(e) => e,
@@ -444,6 +452,31 @@ impl Manager {
                 .await;
             }
             Message::Pong(_) | Message::Ack(_) => {}
+            Message::FileOffer(o) => {
+                let outs = self.files.on_offer(o);
+                self.apply_files(&fp, outs).await;
+            }
+            Message::FileAccept(a) => {
+                let link = self.chunk_link(&fp);
+                let outs = self.files.on_accept(a, link);
+                self.apply_files(&fp, outs).await;
+            }
+            Message::FileProgress(p) => {
+                let outs = self.files.on_progress(p);
+                self.apply_files(&fp, outs).await;
+            }
+            Message::FileDone(d) => {
+                let outs = self.files.on_done(d);
+                self.apply_files(&fp, outs).await;
+            }
+            Message::FileReject(r) => {
+                let outs = self.files.on_reject(r);
+                self.apply_files(&fp, outs).await;
+            }
+            Message::FileCancel(c) => {
+                let outs = self.files.on_cancel(&c.xfer_id);
+                self.apply_files(&fp, outs).await;
+            }
             Message::PairRevoke(_) => {
                 info!("phone unpaired");
                 self.remove_pair(&fp).await;
@@ -454,6 +487,28 @@ impl Manager {
                     self.status.insert(t.clone(), b.clone());
                 }
                 self.emit("phone", json!({"t": t, "b": b, "link": kind.as_str()}));
+            }
+        }
+    }
+
+    /// The link file chunks go on, with its chunk size (smaller on Bluetooth).
+    fn chunk_link(&self, fp: &str) -> Option<(mpsc::Sender<LinkOut>, usize)> {
+        let l = self.active.get(fp).and_then(|id| self.links.get(id))?;
+        let size = if l.kind == LinkKind::Bt {
+            link_proto::CHUNK_BT
+        } else {
+            link_proto::CHUNK
+        };
+        Some((l.tx.clone(), size))
+    }
+
+    async fn apply_files(&mut self, fp: &str, outs: Vec<files::Out>) {
+        for o in outs {
+            match o {
+                files::Out::Send(m) => self.send_msg(fp, m).await,
+                files::Out::Event(v) => {
+                    let _ = self.events.send(v.to_string());
+                }
             }
         }
     }
@@ -513,9 +568,12 @@ impl Manager {
                     }
                 }
                 self.emit("link", json!({"state": "connected", "link": kind.as_str()}));
+                let link = self.chunk_link(fp);
+                self.files.set_link(link);
             }
             None if current.is_none() => {
                 self.emit("link", json!({"state": "offline"}));
+                self.files.set_link(None);
             }
             _ => {}
         }
@@ -699,6 +757,25 @@ impl Manager {
                 }
                 None => json!({"ok": false, "error": "not paired"}),
             },
+            "file.send" => {
+                let Some(fp) = self.first_fp() else {
+                    return json!({"ok": false, "error": "not paired"});
+                };
+                let path = std::path::PathBuf::from(req["path"].as_str().unwrap_or_default());
+                // Hashing a big file takes a moment: off the async workers.
+                let offer = tokio::task::block_in_place(|| self.files.offer(&path));
+                match offer {
+                    Ok(m) => {
+                        let xfer = match &m {
+                            Message::FileOffer(o) => o.xfer_id.clone(),
+                            _ => String::new(),
+                        };
+                        self.send_msg(&fp, m).await;
+                        json!({"ok": true, "xfer_id": xfer})
+                    }
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             // Any feature message to the phone: {"cmd":"send","t":"find.ring","b":{"on":true}}.
             "send" => {
                 let Some(fp) = self.first_fp() else {

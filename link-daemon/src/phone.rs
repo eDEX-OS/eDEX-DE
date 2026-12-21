@@ -65,7 +65,7 @@ where
 }
 
 struct Link {
-    tx: mpsc::Sender<Option<String>>,
+    tx: mpsc::Sender<Option<Frame>>,
     kind: String,
 }
 
@@ -74,6 +74,10 @@ struct Inner {
     links: HashMap<u64, Link>,
     active: Option<u64>,
     next_id: u64,
+    /// Files being received: offer and the bytes so far.
+    incoming: HashMap<String, (link_proto::FileOffer, Vec<u8>)>,
+    /// Files being sent: name → bytes.
+    outgoing: HashMap<String, Vec<u8>>,
 }
 
 /// A running fake phone.
@@ -98,6 +102,8 @@ impl Phone {
                     links: HashMap::new(),
                     active: None,
                     next_id: 1,
+                    incoming: HashMap::new(),
+                    outgoing: HashMap::new(),
                 })),
                 received: tx,
             },
@@ -131,7 +137,7 @@ impl Phone {
         )
         .await?;
         let (mut rd, mut wr) = tokio::io::split(tls);
-        let (tx, mut rx) = mpsc::channel::<Option<String>>(256);
+        let (tx, mut rx) = mpsc::channel::<Option<Frame>>(256);
         let id = {
             let mut g = self.inner.lock().await;
             let id = g.next_id;
@@ -148,16 +154,12 @@ impl Phone {
                     kind: kind.into(),
                 },
             );
-            let _ = tx.send(Some(hello.to_json())).await;
+            let _ = tx.send(Some(Frame::Json(hello.to_json()))).await;
             id
         };
         tokio::spawn(async move {
-            while let Some(Some(json)) = rx.recv().await {
-                if wr
-                    .write_all(&Frame::Json(json).encode().expect("frame"))
-                    .await
-                    .is_err()
-                {
+            while let Some(Some(frame)) = rx.recv().await {
+                if wr.write_all(&frame.encode().expect("frame")).await.is_err() {
                     break;
                 }
             }
@@ -169,10 +171,13 @@ impl Phone {
             let mut buf = vec![0u8; 65536];
             'outer: loop {
                 while let Ok(Some(f)) = dec.next_frame() {
-                    if let Frame::Json(t) = f {
-                        if let Ok(env) = Envelope::parse(&t) {
-                            me.on_envelope(id, env).await;
+                    match f {
+                        Frame::Json(t) => {
+                            if let Ok(env) = Envelope::parse(&t) {
+                                me.on_envelope(id, env).await;
+                            }
                         }
+                        Frame::Binary { header, data } => me.on_chunk(header, data).await,
                     }
                 }
                 match rd.read(&mut buf).await {
@@ -218,7 +223,7 @@ impl Phone {
                 if let HelloOutcome::Resume(frames) = g.session.on_peer_hello(&peer, false, "") {
                     if let Some(l) = g.links.get(&id) {
                         for f in frames {
-                            let _ = l.tx.send(Some(f)).await;
+                            let _ = l.tx.send(Some(Frame::Json(f))).await;
                         }
                     }
                 }
@@ -234,28 +239,127 @@ impl Phone {
                 let frames = g.session.replay(0);
                 if let Some(l) = g.active.and_then(|a| g.links.get(&a)) {
                     for f in frames {
-                        let _ = l.tx.send(Some(f)).await;
+                        let _ = l.tx.send(Some(Frame::Json(f))).await;
                     }
                 }
             }
             Message::Ping(p) => {
                 let pong = Envelope::new(0, Some(g.session.last_rx()), Message::Pong(p.clone()));
                 if let Some(l) = g.links.get(&id) {
-                    let _ = l.tx.send(Some(pong.to_json())).await;
+                    let _ = l.tx.send(Some(Frame::Json(pong.to_json()))).await;
                 }
                 return;
             }
             Message::Pong(_) | Message::Ack(_) => return,
+            Message::FileOffer(o) => {
+                g.incoming
+                    .insert(o.xfer_id.clone(), (o.clone(), Vec::new()));
+                let env = g.session.send(Message::FileAccept(link_proto::FileAccept {
+                    xfer_id: o.xfer_id.clone(),
+                    offset: 0,
+                }));
+                if let Some(l) = g.active.and_then(|a| g.links.get(&a)) {
+                    let _ = l.tx.send(Some(Frame::Json(env.to_json()))).await;
+                }
+            }
+            Message::FileAccept(a) => {
+                // Stream the file from the accepted offset over the active link.
+                if let (Some(data), Some(l)) = (
+                    g.outgoing.get(&a.xfer_id).cloned(),
+                    g.active.and_then(|x| g.links.get(&x)),
+                ) {
+                    let tx = l.tx.clone();
+                    let xfer = a.xfer_id.clone();
+                    let from = a.offset as usize;
+                    tokio::spawn(async move {
+                        let mut off = from;
+                        while off < data.len() {
+                            let end = (off + link_proto::CHUNK).min(data.len());
+                            let header = serde_json::json!({"xfer_id": xfer, "offset": off});
+                            if tx
+                                .send(Some(Frame::Binary {
+                                    header,
+                                    data: data[off..end].to_vec(),
+                                }))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                            off = end;
+                        }
+                    });
+                }
+            }
             _ => {}
         }
         // Ack reliable messages at once (the real phone batches within 200 ms).
         if g.session.ack_owed() {
             let ack = g.session.send(Message::Ack(Default::default()));
             if let Some(l) = g.links.get(&id) {
-                let _ = l.tx.send(Some(ack.to_json())).await;
+                let _ = l.tx.send(Some(Frame::Json(ack.to_json()))).await;
             }
         }
         let _ = self.received.send(msg);
+    }
+
+    async fn on_chunk(&self, header: serde_json::Value, data: Vec<u8>) {
+        let Ok(h) = serde_json::from_value::<link_proto::ChunkHeader>(header) else {
+            return;
+        };
+        let mut g = self.inner.lock().await;
+        let Some((offer, buf)) = g.incoming.get_mut(&h.xfer_id) else {
+            return;
+        };
+        if h.offset as usize != buf.len() {
+            return;
+        }
+        buf.extend_from_slice(&data);
+        let (got, size) = (buf.len() as u64, offer.size);
+        let mut out = Vec::new();
+        if got % (1 << 20) < data.len() as u64 || got == size {
+            out.push(Message::FileProgress(link_proto::FileProgress {
+                xfer_id: h.xfer_id.clone(),
+                received: got,
+            }));
+        }
+        if got == size {
+            use sha2::Digest;
+            let ok = link_proto::hex(&sha2::Sha256::digest(&buf[..])) == offer.sha256;
+            out.push(Message::FileDone(link_proto::FileDone {
+                xfer_id: h.xfer_id.clone(),
+                ok,
+                error: (!ok).then(|| "sha256".into()),
+            }));
+            let (offer, bytes) = g.incoming.remove(&h.xfer_id).expect("present");
+            let _ = self.received.send(Message::Unknown {
+                t: "fake.file_received".into(),
+                b: serde_json::json!({"name": offer.name, "size": bytes.len(), "ok": ok}),
+            });
+        }
+        for m in out {
+            let env = g.session.send(m);
+            if let Some(l) = g.active.and_then(|a| g.links.get(&a)) {
+                let _ = l.tx.send(Some(Frame::Json(env.to_json()))).await;
+            }
+        }
+    }
+
+    /// Offer a file to the laptop (`file.offer`; chunks follow its `file.accept`).
+    pub async fn send_file(&self, name: &str, data: Vec<u8>) -> String {
+        use sha2::Digest;
+        let xfer = crate::store::random_hex(16);
+        let offer = link_proto::FileOffer {
+            xfer_id: xfer.clone(),
+            name: name.into(),
+            size: data.len() as u64,
+            mime: String::new(),
+            sha256: link_proto::hex(&sha2::Sha256::digest(&data)),
+            mtime: 0,
+        };
+        self.inner.lock().await.outgoing.insert(xfer.clone(), data);
+        self.send(Message::FileOffer(offer)).await;
+        xfer
     }
 
     async fn drop_link(&self, id: u64) {
@@ -282,7 +386,7 @@ impl Phone {
         let mut g = self.inner.lock().await;
         let env = g.session.send(msg);
         if let Some(l) = g.active.and_then(|a| g.links.get(&a)) {
-            let _ = l.tx.send(Some(env.to_json())).await;
+            let _ = l.tx.send(Some(Frame::Json(env.to_json()))).await;
         }
     }
 

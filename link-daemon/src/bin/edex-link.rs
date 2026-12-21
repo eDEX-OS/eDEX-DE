@@ -33,6 +33,10 @@ fn main() -> anyhow::Result<()> {
             json!({"cmd": "send", "t": "clip.set", "b": {"text": text, "time": now_ms()}})
         }
         Some("events") => json!({"cmd": "subscribe"}),
+        Some("send-file") if args.len() >= 2 => {
+            let p = std::fs::canonicalize(&args[1])?;
+            json!({"cmd": "file.send", "path": p})
+        }
         Some("send") if args.len() >= 2 => {
             let body: Value = args
                 .get(2)
