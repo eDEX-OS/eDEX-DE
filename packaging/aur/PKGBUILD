@@ -1,6 +1,6 @@
 # Maintainer: eDEX-OS <edex-de@github.com>
 pkgname=edex-de
-pkgver=4.12.4
+pkgver=4.13.0
 pkgrel=1
 pkgdesc="eDEX-DE — sci-fi desktop shell for Hyprland (Rust + wgpu); installs as a session next to your desktop"
 arch=('x86_64')
@@ -58,6 +58,8 @@ optdepends=(
     'greetd: the eDEX login screen (optional; any display manager works)'
     'greetd-tuigreet: text fallback for the eDEX login screen'
     'cage: kiosk compositor that runs the eDEX login screen'
+    'avahi: eDEX Link finds the phone on any local network (mDNS)'
+    'bluez: eDEX Link over Bluetooth'
     'gpu-screen-recorder: screen recording (quick toggle, SUPER+SHIFT+R)'
     'wf-recorder: screen recording when gpu-screen-recorder is missing'
     'jq: window screenshots shared with Aetheris'

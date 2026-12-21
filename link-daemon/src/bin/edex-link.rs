@@ -1,6 +1,6 @@
 //! `edex-link`: command line for the eDEX Link daemon (also used by Hyprland binds).
 //!
-//!   edex-link status | pair | confirm | reject | unpair | ring | clip <text> | events
+//!   edex-link status | pair [--ttl SECONDS] | confirm | reject | unpair | ring | clip <text> | events
 //!   edex-link send <type> '<json body>'
 
 use std::io::{BufRead, BufReader, Write};

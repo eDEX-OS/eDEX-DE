@@ -1,5 +1,30 @@
 # Changelog
 
+## 4.13.0 — 2026-12-21
+
+* **eDEX Link: your phone on the desktop.** Pair an Android phone running the eDEX Launcher (0.2.0
+  or newer) and the laptop shows its battery, notifications and media, takes its clipboard,
+  receives and sends files, and rings it ("find my phone"); the phone can ring the laptop too.
+  * Turn it on in **Settings → Bluetooth → eDEX Link**. That starts the `edex-linkd` user service;
+    turning it off stops it.
+  * **PHONE side panel** (status, QR pairing, ring, send clipboard, drop a file to send) and the
+    full **Link app** (SUPER+SHIFT+P, `edex-de ipc show link`, or "eDEX Link" in the app menu).
+  * The link picks the best path by itself and switches without dropping anything: local network,
+    then Bluetooth, then Tailscale, then an end-to-end encrypted relay
+    (`wss://link-relay.aricummings.com/v1`, it only forwards ciphertext). Pairing pins both
+    devices' keys; nothing else can join.
+  * Local network on any network: the laptop advertises itself over mDNS on every interface
+    (`_edexlink._tcp`, through Avahi) and sends the phone its current addresses whenever they
+    change, so a new Wi-Fi, hotspot or subnet needs no new pairing.
+  * `edex-link` command line: `status`, `pair [--ttl SECONDS]`, `unpair`, `ring`, `clip TEXT`,
+    `send-file PATH`, `events`.
+* **Texts through Google Messages** are built in but not offered yet: Google currently refuses the
+  account pairing step (attestation). They arrive in a point release once pairing works. The
+  helper (`/usr/lib/edex-de/edex-link-gm`, AGPL-3.0, built from mautrix-gmessages' libgm) and the
+  Google sign-in window are installed already.
+* Packaging: new optional dependencies `webkit2gtk-4.1` and `python-gobject` (Google sign-in
+  window), `avahi` (LAN discovery) and `bluez` (Bluetooth link).
+
 ## 4.12.4 — 2026-12-21
 
 * **Aetheris knows where you're writing from.** Messages carry the protocol's `surface`:

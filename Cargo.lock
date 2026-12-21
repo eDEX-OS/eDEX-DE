@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aetheris-client"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -778,7 +778,7 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
 name = "desktop-bus"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -852,7 +852,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "edex-de"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "aetheris-client",
  "anyhow",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "edex-greeter"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "calloop",
@@ -1448,7 +1448,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hypr"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1552,7 +1552,7 @@ dependencies = [
 
 [[package]]
 name = "ipc"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1672,7 +1672,7 @@ dependencies = [
 
 [[package]]
 name = "launcher"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "fuzzy-matcher",
@@ -1731,7 +1731,7 @@ checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
 name = "link-daemon"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "aetheris-client",
  "anyhow",
@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "link-net"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "aws-lc-rs",
  "link-proto",
@@ -1771,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "link-proto"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -1782,7 +1782,7 @@ dependencies = [
 
 [[package]]
 name = "link-relay"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1983,7 +1983,7 @@ dependencies = [
 
 [[package]]
 name = "notifications"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -2274,7 +2274,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "platform"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "calloop",
@@ -2470,7 +2470,7 @@ checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
 
 [[package]]
 name = "raster"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "image",
@@ -2566,7 +2566,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "renderer"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2802,7 +2802,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "insta",
@@ -3121,7 +3121,7 @@ dependencies = [
 
 [[package]]
 name = "sysmon"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "libc",
  "sysinfo",
@@ -3130,7 +3130,7 @@ dependencies = [
 
 [[package]]
 name = "system"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "async-io",
@@ -3163,7 +3163,7 @@ dependencies = [
 
 [[package]]
 name = "terminal"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -3519,7 +3519,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "4.12.4"
+version = "4.13.0"
 dependencies = [
  "anyhow",
  "chrono",
