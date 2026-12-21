@@ -55,6 +55,8 @@ pub enum SysRequest {
     BluetoothQuery,
     BluetoothPower(bool),
     BluetoothScan(bool),
+    /// Visible to nearby devices for this many seconds (0 = stop).
+    BluetoothDiscoverable(u32),
     BluetoothPair(String),
     BluetoothConnect(String),
     BluetoothDisconnect(String),
@@ -331,6 +333,10 @@ fn handle(
         ],
         Q::BluetoothScan(on) => vec![
             done("bluetooth", bluetooth::scan(r, on)),
+            SysReply::Bluetooth(bluetooth::query(r)),
+        ],
+        Q::BluetoothDiscoverable(secs) => vec![
+            done("bluetooth", bluetooth::discoverable(r, secs > 0, secs)),
             SysReply::Bluetooth(bluetooth::query(r)),
         ],
         Q::BluetoothPair(m) => vec![

@@ -112,8 +112,11 @@ mod id {
     pub const BT_POWER: u32 = 501;
     pub const BT_SCAN: u32 = 502;
     pub const BT_DEVICES: u32 = 503;
-    pub const BT_PAIR: u32 = 504;
     pub const BT_REMOVE: u32 = 505;
+    pub const BT_CONFIRM: u32 = 506;
+    pub const BT_REJECT: u32 = 507;
+    pub const BT_VISIBLE: u32 = 508;
+    pub const BT_NEARBY: u32 = 509;
     pub const BRIGHTNESS: u32 = 601;
     pub const PROFILE: u32 = 602;
     pub const DIM: u32 = 603;
@@ -190,6 +193,10 @@ pub struct SettingsScratch {
     pub sys_widget: usize,
     pub ae_url: String,
     pub ae_code: String,
+    /// A Bluetooth pairing waiting for the user (from the agent), and when it came.
+    pub bt_prompt: Option<(crate::bt_agent::Prompt, std::time::Instant)>,
+    /// "Make discoverable" ends at this time.
+    pub bt_visible_until: Option<std::time::Instant>,
 }
 
 pub fn open(app: &mut App) {
@@ -834,73 +841,190 @@ pub(crate) fn signal_bars(signal: u8) -> &'static str {
     }
 }
 
+/// How long "Make discoverable" keeps the laptop visible.
+const BT_VISIBLE_SECS: u32 = 180;
+
+fn bt_item(d: &system::bluetooth::BtDevice) -> ui::form::ListItem {
+    let state = if d.connected { "connected  " } else { "" };
+    let mut it = item(
+        d.name.clone(),
+        format!(
+            "{state}{}{}",
+            d.mac,
+            d.battery.map(|p| format!("  {p}%")).unwrap_or_default()
+        ),
+        d.connected,
+        None,
+    );
+    it.action = Some(
+        if d.connected {
+            "DISCONNECT"
+        } else if d.paired {
+            "CONNECT"
+        } else {
+            "PAIR"
+        }
+        .into(),
+    );
+    it
+}
+
 fn bluetooth(app: &App) -> Form {
     let b = &app.sys.bluetooth;
-    let devs = b
+    let mut form = Form::default();
+    // A device asking to pair: the code shown here must match the one on the device.
+    if let Some((p, at)) = &app.scratch.bt_prompt {
+        if at.elapsed() < std::time::Duration::from_secs(28) {
+            let mut v = vec![info(0, "Device", p.name.clone())];
+            if let Some(code) = p.code {
+                v.push(info(
+                    0,
+                    "Code",
+                    format!("{:03} {:03}", code / 1000, code % 1000),
+                ));
+                v.push(note(0, "Check that the device shows the same code."));
+            }
+            v.push(button(id::BT_CONFIRM, "Pair with this device", "CONFIRM"));
+            v.push(button(id::BT_REJECT, "Don't pair", "REJECT"));
+            form = form.section("Pairing request", v);
+        }
+    }
+    let visible = match app.scratch.bt_visible_until {
+        Some(t) if b.discoverable => Some(
+            t.saturating_duration_since(std::time::Instant::now())
+                .as_secs(),
+        ),
+        _ if b.discoverable => Some(0),
+        _ => None,
+    };
+    let mut adapter = vec![
+        info(
+            0,
+            "Adapter",
+            if b.available {
+                b.adapter_name.clone()
+            } else {
+                "none".into()
+            },
+        ),
+        toggle(id::BT_POWER, "Bluetooth", b.powered),
+    ];
+    if b.powered {
+        match visible {
+            Some(left) => {
+                let text = if left > 0 {
+                    format!(
+                        "visible to nearby devices: {}:{:02} left",
+                        left / 60,
+                        left % 60
+                    )
+                } else {
+                    "visible to nearby devices".into()
+                };
+                adapter.push(info(0, "Discoverable", text));
+                adapter.push(button(id::BT_VISIBLE, "Hide from nearby devices", "STOP"));
+            }
+            None => adapter.push(button(
+                id::BT_VISIBLE,
+                "Let a phone or headset find this laptop (3 minutes)",
+                "MAKE DISCOVERABLE",
+            )),
+        }
+        adapter.push(toggle(
+            id::BT_SCAN,
+            "Search for nearby devices",
+            b.discovering,
+        ));
+    }
+    let paired: Vec<_> = b.devices.iter().filter(|d| d.paired).map(bt_item).collect();
+    let nearby: Vec<_> = b
         .devices
         .iter()
-        .map(|d| {
-            let state = if d.connected {
-                "connected  "
-            } else if d.paired {
-                "paired  "
-            } else {
-                ""
-            };
-            let mut it = item(
-                d.name.clone(),
-                format!(
-                    "{state}{}{}",
-                    d.mac,
-                    d.battery.map(|p| format!("  {p}%")).unwrap_or_default()
-                ),
-                d.connected,
-                None,
-            );
-            it.action = Some(if d.connected { "DISCONNECT" } else { "CONNECT" }.into());
-            it
-        })
+        .filter(|d| !d.paired)
+        .map(bt_item)
         .collect();
     let mut dev_controls = vec![list(
         id::BT_DEVICES,
-        "Devices (click one to highlight it)",
-        devs,
+        "Paired devices",
+        paired,
         None,
-        if !b.powered {
-            "Bluetooth is off"
-        } else if b.discovering {
-            "searching…"
+        if b.powered {
+            "none yet"
         } else {
-            "no devices yet: turn on Discover devices to find new ones"
+            "Bluetooth is off"
         },
     )];
-    if !b.devices.is_empty() {
-        dev_controls.push(button(id::BT_PAIR, "Pair the highlighted device", "PAIR"));
+    if b.devices.iter().any(|d| d.paired) {
         dev_controls.push(button(
             id::BT_REMOVE,
             "Forget the highlighted device",
             "REMOVE",
         ));
     }
-    Form::default()
-        .section(
-            "Adapter",
-            vec![
-                info(
-                    0,
-                    "Adapter",
-                    if b.available {
-                        b.adapter_name.clone()
-                    } else {
-                        "none".into()
-                    },
-                ),
-                toggle(id::BT_POWER, "Bluetooth", b.powered),
-                toggle(id::BT_SCAN, "Discover devices", b.discovering),
-            ],
-        )
+    if b.powered {
+        dev_controls.push(list(
+            id::BT_NEARBY,
+            "Nearby",
+            nearby,
+            None,
+            if b.discovering {
+                "searching…"
+            } else {
+                "turn on Search to find devices"
+            },
+        ));
+    }
+    form.section("Adapter", adapter)
         .section("Devices", dev_controls)
         .section("eDEX Link (phone)", link_controls(app))
+}
+
+/// The agent asks: show the request on the Bluetooth page and notify.
+pub fn bt_prompt(
+    app: &mut App,
+    platform: &mut platform::Platform<crate::events::AppEvent>,
+    p: crate::bt_agent::Prompt,
+) {
+    let body = match p.code {
+        Some(c) => format!(
+            "{} wants to pair. Code {:03} {:03}: confirm in Settings → Bluetooth.",
+            p.name,
+            c / 1000,
+            c % 1000
+        ),
+        None => format!("{} wants to pair: confirm in Settings → Bluetooth.", p.name),
+    };
+    app.scratch.bt_prompt = Some((p, std::time::Instant::now()));
+    crate::status::push_local_notification(app, platform, "Bluetooth pairing", &body);
+    app.open_overlay(platform, ui::state::OverlayKind::Settings);
+    select_tab(app, TAB_BLUETOOTH);
+}
+
+/// Once a second: the discoverable countdown and an unanswered pairing request.
+pub fn bt_tick(app: &mut App) {
+    let counting = app.sys.bluetooth.discoverable && app.scratch.bt_visible_until.is_some();
+    let expired = app
+        .scratch
+        .bt_prompt
+        .as_ref()
+        .is_some_and(|(_, at)| at.elapsed() >= std::time::Duration::from_secs(28));
+    if expired {
+        app.scratch.bt_prompt = None;
+    }
+    if app
+        .scratch
+        .bt_visible_until
+        .is_some_and(|t| std::time::Instant::now() >= t)
+    {
+        app.scratch.bt_visible_until = None;
+        app.system.send(SysRequest::BluetoothQuery);
+    }
+    if (counting || expired)
+        && app.forms_shown() == Some(crate::forms::Which::Settings)
+        && app.state.settings.active == TAB_BLUETOOTH
+    {
+        rebuild(app);
+    }
 }
 
 fn link_controls(app: &App) -> Vec<ui::form::Control> {
@@ -2287,9 +2411,17 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
                 app.system.send(SysRequest::BluetoothScan(v));
             }
         }
-        id::BT_DEVICES => {
+        id::BT_DEVICES | id::BT_NEARBY => {
             if let Change::ListAction(i) = ch {
-                if let Some(d) = app.sys.bluetooth.devices.get(i) {
+                let paired = id == id::BT_DEVICES;
+                let d = app
+                    .sys
+                    .bluetooth
+                    .devices
+                    .iter()
+                    .filter(|d| d.paired == paired)
+                    .nth(i);
+                if let Some(d) = d {
                     app.system.send(if d.connected {
                         SysRequest::BluetoothDisconnect(d.mac.clone())
                     } else if d.paired {
@@ -2300,14 +2432,37 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
                 }
             }
         }
-        id::BT_PAIR | id::BT_REMOVE => {
+        id::BT_REMOVE => {
             let cur = app.state.settings.form_state.list_cursor(id::BT_DEVICES);
-            if let Some(d) = app.sys.bluetooth.devices.get(cur) {
-                app.system.send(if id == id::BT_PAIR {
-                    SysRequest::BluetoothPair(d.mac.clone())
-                } else {
-                    SysRequest::BluetoothRemove(d.mac.clone())
-                });
+            if let Some(d) = app
+                .sys
+                .bluetooth
+                .devices
+                .iter()
+                .filter(|d| d.paired)
+                .nth(cur)
+            {
+                app.system.send(SysRequest::BluetoothRemove(d.mac.clone()));
+            }
+        }
+        id::BT_CONFIRM | id::BT_REJECT => {
+            if let Some((p, _)) = app.scratch.bt_prompt.take() {
+                let _ = p.reply.send(id == id::BT_CONFIRM);
+            }
+            app.system.send(SysRequest::BluetoothQuery);
+            rebuild(app);
+        }
+        id::BT_VISIBLE => {
+            if app.sys.bluetooth.discoverable {
+                app.scratch.bt_visible_until = None;
+                app.system.send(SysRequest::BluetoothDiscoverable(0));
+            } else {
+                app.scratch.bt_visible_until = Some(
+                    std::time::Instant::now()
+                        + std::time::Duration::from_secs(BT_VISIBLE_SECS as u64),
+                );
+                app.system
+                    .send(SysRequest::BluetoothDiscoverable(BT_VISIBLE_SECS));
             }
         }
         // Power

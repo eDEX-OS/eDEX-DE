@@ -787,7 +787,7 @@ impl Manager {
                         .chain(c.tailnet.iter())
                         .map(|h| h.host.clone())
                         .collect(),
-                    bt: None,
+                    bt: c.bt.as_ref().map(|b| b.addr.clone()),
                     relay: self.cfg.relay.clone(),
                 }
                 .to_uri();

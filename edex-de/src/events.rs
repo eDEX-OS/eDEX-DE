@@ -26,6 +26,8 @@ pub enum AppEvent {
     FileOp(crate::dnd::OpDone),
     /// Wispr Flow dictation state or result.
     Wispr(crate::wispr::WisprEvent),
+    /// The Bluetooth agent asks the user to confirm a pairing.
+    BtPrompt(crate::bt_agent::Prompt),
     /// eDEX Link daemon events and answers.
     Link(crate::link::LinkEvent),
     /// An update check finished.

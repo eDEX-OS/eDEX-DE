@@ -382,6 +382,10 @@ pub struct LinkConversation {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LinkMessage {
+    /// Google Messages' message id; the same message comes again on every status change.
+    pub id: String,
+    /// The temporary id of a message sent from here, before the real id is known.
+    pub tmp_id: String,
     pub text: String,
     pub from_me: bool,
     pub time: i64,

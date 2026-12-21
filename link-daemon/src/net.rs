@@ -70,6 +70,20 @@ pub async fn accept_link<S>(io: S, kind: LinkKind, shared: Shared) -> anyhow::Re
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    accept_link_then(io, kind, shared, || {}).await
+}
+
+/// [`accept_link`], calling `on_known` once the peer has proved it is (or just became) the
+/// paired phone.
+pub async fn accept_link_then<S>(
+    io: S,
+    kind: LinkKind,
+    shared: Shared,
+    on_known: impl FnOnce() + Send,
+) -> anyhow::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let policy = shared.policy.clone();
     let accept: link_net::ClientPolicy = Arc::new(move |fp: &str| {
         let p = policy.read().expect("policy");
@@ -84,6 +98,7 @@ where
     if !paired {
         pair_exchange(&mut rd, &mut wr, &mut dec, &fp, &shared).await?;
     }
+    on_known();
     run_link(rd, wr, dec, kind, fp, shared).await;
     Ok(())
 }
