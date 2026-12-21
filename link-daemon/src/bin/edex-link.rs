@@ -21,7 +21,10 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let req = match args.first().map(String::as_str) {
         Some("status") | None => json!({"cmd": "status"}),
-        Some("pair") => match (args.get(1).map(String::as_str), args.get(2).and_then(|s| s.parse::<u64>().ok())) {
+        Some("pair") => match (
+            args.get(1).map(String::as_str),
+            args.get(2).and_then(|s| s.parse::<u64>().ok()),
+        ) {
             (Some("--ttl"), Some(ttl)) => json!({"cmd": "pair.start", "ttl_s": ttl}),
             _ => json!({"cmd": "pair.start"}),
         },

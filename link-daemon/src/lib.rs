@@ -634,7 +634,8 @@ impl Manager {
             return;
         }
         let port = self.cfg.listen.port();
-        let Ok(mut c) = tokio::task::spawn_blocking(move || net::local_candidates(port)).await else {
+        let Ok(mut c) = tokio::task::spawn_blocking(move || net::local_candidates(port)).await
+        else {
             return;
         };
         c.bt = bt::local_address().map(|addr| link_proto::BtCandidate {
@@ -642,13 +643,22 @@ impl Manager {
             rfcomm_uuid: link_proto::BT_RFCOMM_UUID.into(),
             psm: 0,
         });
-        c.relay = self.cfg.relay.clone().map(|url| link_proto::RelayCandidate { url });
+        c.relay = self
+            .cfg
+            .relay
+            .clone()
+            .map(|url| link_proto::RelayCandidate { url });
         if self.announced.as_ref() == Some(&c) {
             return;
         }
         info!(lan = ?c.lan.iter().map(|h| h.host.as_str()).collect::<Vec<_>>(), "addresses changed, re-announcing");
         self.announced = Some(c.clone());
-        let ids: Vec<u64> = self.links.iter().filter(|(_, l)| l.ready).map(|(id, _)| *id).collect();
+        let ids: Vec<u64> = self
+            .links
+            .iter()
+            .filter(|(_, l)| l.ready)
+            .map(|(id, _)| *id)
+            .collect();
         for id in ids {
             let env = Envelope::new(0, None, Message::LinkCandidates(c.clone()));
             self.send_link(id, LinkOut::Json(env.to_json())).await;
