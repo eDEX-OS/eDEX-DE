@@ -10,7 +10,8 @@
   minutes, with a countdown and a STOP button. The page lists paired devices (connect,
   disconnect, forget) and nearby ones (pair) separately.
 * **eDEX Link:** the paired phone becomes a trusted Bluetooth device the first time its eDEX Link
-  Bluetooth connection authenticates.
+  Bluetooth connection authenticates, and pairing offers now carry the laptop's Bluetooth
+  address (`bt=`), so the phone can use Bluetooth right after pairing.
 * **eDEX Link texts:** a text sent from the laptop showed up once per status update (sending,
   sent, delivered). Messages are now kept once per message id; only one text was ever sent.
 
