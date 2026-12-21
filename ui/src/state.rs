@@ -340,6 +340,8 @@ pub enum PanelFocus {
     Aetheris,
     /// The quick notes editor in a classic side panel tab.
     Notes,
+    /// The reply box of the PHONE (eDEX Link) panel.
+    Link,
 }
 
 /// Where a Wispr Flow dictation is.
@@ -365,6 +367,51 @@ pub struct WisprView {
     pub since: std::time::Instant,
     pub text: String,
     pub detail: String,
+}
+
+/// eDEX Link (phone) conversation, from the daemon's texts (Google Messages).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkConversation {
+    pub id: String,
+    pub name: String,
+    pub snippet: String,
+    pub time: i64,
+    pub unread: u32,
+    pub rcs: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkMessage {
+    pub text: String,
+    pub from_me: bool,
+    pub time: i64,
+}
+
+/// What the PHONE panel and the Link app show (filled from `edex-linkd`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkView {
+    /// The daemon answers on its control socket.
+    pub daemon: bool,
+    /// The paired phone's name.
+    pub paired: Option<String>,
+    /// Active link (`lan`, `bt`, `tailnet`, `relay`), `None` = offline.
+    pub link: Option<String>,
+    /// Phone battery: level and charging.
+    pub battery: Option<(u8, bool)>,
+    /// An open pairing window: the QR content, and the check code once a phone answered.
+    pub pairing_uri: Option<String>,
+    pub sas: Option<String>,
+    /// Texts through Google Messages: paired and connected.
+    pub texts_paired: bool,
+    pub texts_connected: bool,
+    pub conversations: Vec<LinkConversation>,
+    pub selected: Option<usize>,
+    pub messages: Vec<LinkMessage>,
+    pub input: String,
+    pub caret: usize,
+    /// One line of feedback ("sent", "file received …", errors).
+    pub status: String,
+    pub ringing: bool,
 }
 
 /// The "+" menu of a classic side panel: the panels that can be added (ids).
@@ -696,6 +743,7 @@ pub struct ShellState {
     pub osd: Option<Osd>,
     /// The Wispr Flow dictation bubble.
     pub wispr: Option<WisprView>,
+    pub link: LinkView,
     pub toasts: Vec<ToastView>,
     pub version: String,
     /// Look and layout from the active preset.
@@ -775,6 +823,7 @@ impl ShellState {
             notifications: NotificationsView::default(),
             osd: None,
             wispr: None,
+            link: LinkView::default(),
             toasts: Vec::new(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             look: crate::look::Look::default(),

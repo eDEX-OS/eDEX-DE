@@ -68,6 +68,22 @@ impl SessionStore for Keyring {
     }
 }
 
+/// In-memory session store (tests; `EDEX_LINK_TEXTS_MEMORY=1`).
+#[derive(Default)]
+pub struct MemoryStore(std::sync::Mutex<Option<String>>);
+
+impl SessionStore for MemoryStore {
+    fn load(&self) -> Option<String> {
+        self.0.lock().expect("store").clone()
+    }
+    fn store(&self, blob: &str) {
+        *self.0.lock().expect("store") = Some(blob.into());
+    }
+    fn delete(&self) {
+        *self.0.lock().expect("store") = None;
+    }
+}
+
 type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>;
 
 /// Handle to the running sidecar.

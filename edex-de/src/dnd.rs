@@ -171,6 +171,8 @@ pub fn dropped(
             };
             start_op(app, platform, paths, dest, moved);
         }
+        // Onto the PHONE panel: to the phone over eDEX Link.
+        HitTarget::Panel(ui::hit::PanelItem::Link(_)) => crate::link::send_files(app, &paths),
         _ => {}
     }
 }

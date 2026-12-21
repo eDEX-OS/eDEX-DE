@@ -221,6 +221,7 @@ pub fn click(app: &mut App, platform: &mut Platform<AppEvent>, item: PanelItem, 
             app.state.system_edit = None;
             crate::forms::look::open_system_section(app, platform);
         }
+        PanelItem::Link(a) => crate::link::click(app, platform, a),
     }
     if !chat_shown(app) {
         leave_composer(app);

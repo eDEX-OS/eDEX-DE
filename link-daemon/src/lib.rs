@@ -738,6 +738,14 @@ impl Manager {
                 self.emit("pair.open", json!({"uri": uri}));
                 json!({"ok": true, "uri": uri, "code": code, "expires_s": 600})
             }
+            "pair.cancel" => {
+                self.policy.write().expect("policy").window = None;
+                if let Some(p) = self.pending.take() {
+                    let _ = p.reply.send(None);
+                }
+                self.emit("pair.closed", json!({"reason": "cancelled"}));
+                json!({"ok": true})
+            }
             "pair.confirm" | "pair.reject" => {
                 let Some(p) = self.pending.take() else {
                     return json!({"ok": false, "error": "no pairing waiting"});
@@ -857,11 +865,14 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     match texts::sidecar_path() {
         Some(bin) => {
             info!(bin = %bin.display(), "texts: Google Messages sidecar");
-            shared.texts = Some(texts::Texts::start(
-                bin,
-                std::sync::Arc::new(texts::Keyring),
-                shared.events.clone(),
-            ));
+            // EDEX_LINK_TEXTS_MEMORY=1 (tests): keep the session in memory, not in the keyring.
+            let store: std::sync::Arc<dyn texts::SessionStore> =
+                if std::env::var("EDEX_LINK_TEXTS_MEMORY").is_ok_and(|v| v == "1") {
+                    std::sync::Arc::new(texts::MemoryStore::default())
+                } else {
+                    std::sync::Arc::new(texts::Keyring)
+                };
+            shared.texts = Some(texts::Texts::start(bin, store, shared.events.clone()));
         }
         None => info!("texts: edex-link-gm not installed; texts through Google Messages are off"),
     }

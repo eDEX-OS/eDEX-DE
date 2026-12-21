@@ -26,6 +26,8 @@ pub enum AppEvent {
     FileOp(crate::dnd::OpDone),
     /// Wispr Flow dictation state or result.
     Wispr(crate::wispr::WisprEvent),
+    /// eDEX Link daemon events and answers.
+    Link(crate::link::LinkEvent),
     /// An update check finished.
     Update(crate::updater::UpdateEvent),
     /// The wallpaper finished loading.

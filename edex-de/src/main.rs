@@ -13,6 +13,7 @@ mod hotkeys;
 mod icons;
 mod input;
 mod ipc_handler;
+mod link;
 mod notes;
 mod overlays;
 mod panels;

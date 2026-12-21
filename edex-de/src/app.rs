@@ -161,6 +161,7 @@ pub struct App {
     pub idle_watching: bool,
     pub updates: crate::updater::Updates,
     pub wispr: crate::wispr::Wispr,
+    pub link: crate::link::Link,
     /// A press on a file-panel entry that may become a drag.
     pub fs_press: Option<crate::dnd::Press>,
     /// Frames drawn per surface role (`edex-de ipc state`), to see what keeps redrawing.
@@ -388,6 +389,7 @@ impl App {
             idle_watching: false,
             updates: Default::default(),
             wispr: Default::default(),
+            link: Default::default(),
             fs_press: None,
             frames_by_role: Default::default(),
             dnd_pending: None,
@@ -2193,6 +2195,8 @@ impl App {
             crate::panels::paste(self, text);
         } else if self.state.focus == ui::state::PanelFocus::Notes {
             crate::notes::paste(self, text);
+        } else if self.state.focus == ui::state::PanelFocus::Link {
+            crate::link::paste(self, text);
         } else {
             self.terminal.paste(text);
         }
@@ -2248,6 +2252,7 @@ impl App {
             AppEvent::Ae(ev) => crate::aetheris::on_event(self, platform, ev),
             AppEvent::Update(ev) => crate::updater::on_event(self, platform, ev),
             AppEvent::Wispr(ev) => crate::wispr::on_event(self, platform, ev),
+            AppEvent::Link(ev) => crate::link::on_event(self, platform, ev),
             AppEvent::FileOp(done) => crate::dnd::op_done(self, platform, done),
             AppEvent::LaunchFailed(f) => {
                 let (summary, body) = launch_failure_text(&f);
@@ -2389,6 +2394,7 @@ pub fn run(opts: RunOptions) -> Result<i32> {
     let mut app = App::new(&mut platform, opts)?;
     crate::desktop::apply_pending_look(&mut app, &mut platform);
     crate::wispr::start(&mut app);
+    crate::link::start(&mut app);
     let mut last_flush = Instant::now();
     while !app.quit && !platform.should_exit() {
         platform.dispatch(&mut event_loop, Some(Duration::from_millis(50)))?;
