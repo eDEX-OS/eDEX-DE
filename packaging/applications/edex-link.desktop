@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=eDEX Link
+GenericName=Phone link
+Comment=Texts, notifications, files and clipboard with your phone
+Exec=edex-de ipc show link
+Icon=edex-de
+Terminal=false
+Categories=Network;Utility;
+Keywords=phone;sms;texts;messages;kdeconnect;android;
+OnlyShowIn=eDEX-DE;Hyprland;

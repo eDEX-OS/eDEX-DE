@@ -451,6 +451,8 @@ pub enum OverlayKind {
     Power,
     /// The full Aetheris app: threads, the conversation and live activity side by side.
     AetherisApp,
+    /// The full eDEX Link (phone) app.
+    LinkApp,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

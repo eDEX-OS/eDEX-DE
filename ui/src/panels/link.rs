@@ -105,17 +105,15 @@ fn status_line(l: &LinkView) -> String {
     }
 }
 
-pub fn draw(ctx: &mut Ctx, inner: Rect, state: &ShellState, editing: bool) {
+/// Status line, pairing (QR, check code) and the quick actions. Returns the y below them and
+/// whether a pairing screen took the area (nothing else should be drawn then).
+pub fn draw_device(ctx: &mut Ctx, area: Rect, state: &ShellState) -> (f32, bool) {
     let t = ctx.theme;
     let l = &state.link;
     let line = ctx.line();
-    let pad = 6.0;
-    let mut y = inner.y + 2.0;
-    let w = inner.w - pad * 2.0;
-    let x = inner.x + pad;
+    let (x, w) = (area.x, area.w);
+    let mut y = area.y;
     let online = l.link.is_some();
-    // The whole panel takes dropped files (pushed first, so controls on top still win).
-    ctx.hits.push(inner, target(LinkAction::Area));
     ctx.label(
         Rect::new(x, y, w, line),
         &status_line(l),
@@ -126,8 +124,6 @@ pub fn draw(ctx: &mut Ctx, inner: Rect, state: &ShellState, editing: bool) {
         },
     );
     y += line + 6.0;
-
-    // Pairing: the QR fills the panel width; the check code once a phone answered.
     if let Some(uri) = &l.pairing_uri {
         ctx.label_small(
             Rect::new(x, y, w, line),
@@ -135,7 +131,7 @@ pub fn draw(ctx: &mut Ctx, inner: Rect, state: &ShellState, editing: bool) {
             t.text_secondary,
         );
         y += line;
-        let side = w.min(inner.h * 0.55);
+        let side = w.min(area.h * 0.55).min(420.0);
         draw_qr(ctx, Rect::new(x, y, w, side), uri);
         y += side + 6.0;
         if let Some(sas) = &l.sas {
@@ -162,16 +158,16 @@ pub fn draw(ctx: &mut Ctx, inner: Rect, state: &ShellState, editing: bool) {
                 false,
                 true,
             );
-            return;
+        } else {
+            ctx.button(
+                Rect::new(x, y, w, line + 8.0),
+                "CANCEL",
+                target(LinkAction::CancelPair),
+                false,
+                true,
+            );
         }
-        ctx.button(
-            Rect::new(x, y, w, line + 8.0),
-            "CANCEL",
-            target(LinkAction::CancelPair),
-            false,
-            true,
-        );
-        return;
+        return (y + line + 14.0, true);
     }
     if l.daemon && l.paired.is_none() {
         ctx.button(
@@ -183,8 +179,6 @@ pub fn draw(ctx: &mut Ctx, inner: Rect, state: &ShellState, editing: bool) {
         );
         y += line + 14.0;
     }
-
-    // Quick actions.
     if l.paired.is_some() {
         let bw = (w - 8.0) / 3.0;
         let bh = line + 6.0;
@@ -216,134 +210,181 @@ pub fn draw(ctx: &mut Ctx, inner: Rect, state: &ShellState, editing: bool) {
         ctx.label_small(Rect::new(x, y, w, line), &s, t.text_dim);
         y += line;
     }
+    (y, false)
+}
 
-    // Texts.
+/// The conversation list.
+pub fn draw_list(ctx: &mut Ctx, area: Rect, state: &ShellState) {
+    let t = ctx.theme;
+    let l = &state.link;
+    let line = ctx.line();
+    let (x, w) = (area.x, area.w);
+    let mut y = area.y;
+    if l.conversations.is_empty() {
+        let msg = if l.texts_connected {
+            "loading conversations…"
+        } else {
+            "connecting to Google Messages…"
+        };
+        ctx.label_small(Rect::new(x, y, w, line), msg, t.text_dim);
+    }
+    let row_h = line * 2.0 + 4.0;
+    for (i, c) in l.conversations.iter().enumerate() {
+        if y + row_h > area.bottom() {
+            break;
+        }
+        let r = Rect::new(x - 2.0, y, w + 4.0, row_h);
+        ctx.row(
+            r,
+            l.selected == Some(i),
+            target(LinkAction::Conversation(i)),
+        );
+        let name = ctx.fit_text(&c.name, w - 40.0, ctx.font());
+        ctx.label(
+            Rect::new(x, y + 1.0, w - 40.0, line),
+            &name,
+            if c.unread > 0 {
+                t.text_primary
+            } else {
+                t.text_secondary
+            },
+        );
+        if c.unread > 0 {
+            ctx.label_right(
+                Rect::new(x, y + 1.0, w, line),
+                &c.unread.to_string(),
+                t.border,
+            );
+        }
+        let snip = ctx.fit_text(&c.snippet, w, ctx.small());
+        ctx.label_small(Rect::new(x, y + line, w, line), &snip, t.text_dim);
+        y += row_h;
+    }
+}
+
+/// The open conversation: wrapped bubbles above a reply box. `back` draws the ‹ BACK button
+/// (the panel; the app shows the list beside it).
+pub fn draw_thread(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool, back: bool) {
+    let t = ctx.theme;
+    let l = &state.link;
+    let line = ctx.line();
+    let (x, w) = (area.x, area.w);
+    let mut y = area.y;
+    let Some(conv) = l.selected.and_then(|i| l.conversations.get(i)) else {
+        ctx.label_small(
+            Rect::new(x, y, w, line),
+            "choose a conversation",
+            t.text_dim,
+        );
+        return;
+    };
+    let name_x = if back {
+        ctx.button(
+            Rect::new(x, y, 60.0, line + 4.0),
+            "‹ BACK",
+            target(LinkAction::Back),
+            false,
+            true,
+        );
+        x + 70.0
+    } else {
+        x
+    };
+    let name = ctx.fit_text(&conv.name, w - (name_x - x), ctx.font());
+    ctx.label(
+        Rect::new(name_x, y + 2.0, w - (name_x - x), line),
+        &name,
+        t.text_primary,
+    );
+    y += line + 10.0;
+    let bottom = area.bottom();
+    let input_h = line + 10.0;
+    let mut yy = bottom - input_h - 6.0;
+    let small = ctx.small();
+    let max_w = (w * 0.85).min(560.0);
+    for m in l.messages.iter().rev() {
+        let lines = wrap(ctx, &m.text, max_w - 12.0, small);
+        let lh = line * 0.9;
+        let h = lines.len() as f32 * lh + 6.0;
+        yy -= h + 3.0;
+        if yy < y {
+            break;
+        }
+        let tw = lines
+            .iter()
+            .map(|s| ctx.text_w(s, small))
+            .fold(0.0, f32::max)
+            .min(max_w - 12.0)
+            + 12.0;
+        let bx = if m.from_me { x + w - tw } else { x };
+        let fill = if m.from_me {
+            ctx.tint(t.border, 0.18)
+        } else {
+            ctx.tint(t.border, 0.07)
+        };
+        ctx.scene.fill_rounded(Rect::new(bx, yy, tw, h), fill, 4.0);
+        for (i, s) in lines.iter().enumerate() {
+            ctx.label_small(
+                Rect::new(bx + 6.0, yy + 3.0 + i as f32 * lh, tw - 12.0, lh),
+                s,
+                t.text_primary,
+            );
+        }
+    }
+    ctx.text_input_at(
+        Rect::new(x, bottom - input_h, w - 64.0, input_h),
+        &l.input,
+        "reply…",
+        editing,
+        false,
+        l.caret,
+        None,
+        target(LinkAction::Input),
+    );
+    ctx.button(
+        Rect::new(x + w - 58.0, bottom - input_h, 58.0, input_h),
+        "SEND",
+        target(LinkAction::Send),
+        false,
+        !l.input.trim().is_empty() && l.texts_connected,
+    );
+}
+
+/// The PHONE side panel: device and actions, then texts (list or the open thread).
+pub fn draw(ctx: &mut Ctx, inner: Rect, state: &ShellState, editing: bool) {
+    let t = ctx.theme;
+    let l = &state.link;
+    let line = ctx.line();
+    let pad = 6.0;
+    let area = Rect::new(
+        inner.x + pad,
+        inner.y + 2.0,
+        inner.w - pad * 2.0,
+        inner.h - 2.0,
+    );
+    // The whole panel takes dropped files (pushed first, so controls on top still win).
+    ctx.hits.push(inner, target(LinkAction::Area));
+    let (mut y, pairing) = draw_device(ctx, area, state);
+    if pairing {
+        return;
+    }
     if !l.texts_paired {
         if l.daemon {
             ctx.label_small(
-                Rect::new(x, y, w, line),
+                Rect::new(area.x, y, area.w, line),
                 "texts: Google Messages not paired",
                 t.text_dim,
             );
         }
         return;
     }
-    ctx.heading(Rect::new(x, y, w, line), "TEXTS");
+    ctx.heading(Rect::new(area.x, y, area.w, line), "TEXTS");
     y += line + 4.0;
-    let bottom = inner.bottom();
-    match l
-        .selected
-        .and_then(|i| l.conversations.get(i).map(|c| (i, c)))
-    {
-        Some((_, conv)) => {
-            ctx.button(
-                Rect::new(x, y, 60.0, line + 4.0),
-                "‹ BACK",
-                target(LinkAction::Back),
-                false,
-                true,
-            );
-            let name = ctx.fit_text(&conv.name, w - 70.0, ctx.font());
-            ctx.label(
-                Rect::new(x + 70.0, y + 2.0, w - 70.0, line),
-                &name,
-                t.text_primary,
-            );
-            y += line + 10.0;
-            // Messages, newest at the bottom, above the reply box.
-            let input_h = line + 10.0;
-            let list_bottom = bottom - input_h - 6.0;
-            let mut yy = list_bottom;
-            let small = ctx.small();
-            let max_w = w * 0.85;
-            for m in l.messages.iter().rev() {
-                let lines = wrap(ctx, &m.text, max_w - 12.0, small);
-                let lh = line * 0.9;
-                let h = lines.len() as f32 * lh + 6.0;
-                yy -= h + 3.0;
-                if yy < y {
-                    break;
-                }
-                let tw = lines
-                    .iter()
-                    .map(|s| ctx.text_w(s, small))
-                    .fold(0.0, f32::max)
-                    .min(max_w - 12.0)
-                    + 12.0;
-                let bx = if m.from_me { x + w - tw } else { x };
-                let fill = if m.from_me {
-                    ctx.tint(t.border, 0.18)
-                } else {
-                    ctx.tint(t.border, 0.07)
-                };
-                ctx.scene.fill_rounded(Rect::new(bx, yy, tw, h), fill, 4.0);
-                for (i, s) in lines.iter().enumerate() {
-                    ctx.label_small(
-                        Rect::new(bx + 6.0, yy + 3.0 + i as f32 * lh, tw - 12.0, lh),
-                        s,
-                        t.text_primary,
-                    );
-                }
-            }
-            ctx.text_input_at(
-                Rect::new(x, bottom - input_h, w - 64.0, input_h),
-                &l.input,
-                "reply…",
-                editing,
-                false,
-                l.caret,
-                None,
-                target(LinkAction::Input),
-            );
-            ctx.button(
-                Rect::new(x + w - 58.0, bottom - input_h, 58.0, input_h),
-                "SEND",
-                target(LinkAction::Send),
-                false,
-                !l.input.trim().is_empty() && l.texts_connected,
-            );
-        }
-        None => {
-            if l.conversations.is_empty() {
-                ctx.label_small(
-                    Rect::new(x, y, w, line),
-                    if l.texts_connected {
-                        "loading conversations…"
-                    } else {
-                        "connecting to Google Messages…"
-                    },
-                    t.text_dim,
-                );
-            }
-            let row_h = line * 2.0 + 4.0;
-            for (i, c) in l.conversations.iter().enumerate() {
-                if y + row_h > bottom {
-                    break;
-                }
-                let r = Rect::new(x - 2.0, y, w + 4.0, row_h);
-                ctx.row(r, false, target(LinkAction::Conversation(i)));
-                let name = ctx.fit_text(&c.name, w - 40.0, ctx.font());
-                ctx.label(
-                    Rect::new(x, y + 1.0, w - 40.0, line),
-                    &name,
-                    if c.unread > 0 {
-                        t.text_primary
-                    } else {
-                        t.text_secondary
-                    },
-                );
-                if c.unread > 0 {
-                    ctx.label_right(
-                        Rect::new(x, y + 1.0, w, line),
-                        &c.unread.to_string(),
-                        t.border,
-                    );
-                }
-                let snip = ctx.fit_text(&c.snippet, w, ctx.small());
-                ctx.label_small(Rect::new(x, y + line, w, line), &snip, t.text_dim);
-                y += row_h;
-            }
-        }
+    let rest = Rect::new(area.x, y, area.w, area.bottom() - y);
+    if l.selected.is_some() {
+        draw_thread(ctx, rest, state, editing, true);
+    } else {
+        draw_list(ctx, rest, state);
     }
 }
 

@@ -17,6 +17,7 @@ use crate::{app::App, events::AppEvent};
 /// Called right before an overlay surface is created.
 pub fn prepare(app: &mut App, kind: OverlayKind) {
     match kind {
+        OverlayKind::LinkApp => crate::link::opened(app),
         OverlayKind::AetherisApp => {
             // Typing goes straight to the message box; the thread list refreshes.
             app.state.ae.editing = true;
@@ -285,6 +286,11 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
     {
         return;
     }
+    if kind == OverlayKind::LinkApp && key.keysym != ks::KEY_Escape {
+        crate::link::key(app, platform, key);
+        app.mark_overlay_dirty();
+        return;
+    }
     if kind == OverlayKind::AetherisApp
         && key.keysym != ks::KEY_Escape
         && crate::aetheris_ui::composer_key(app, platform, key)
@@ -358,7 +364,8 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
         | OverlayKind::Overview
         | OverlayKind::Approval
         | OverlayKind::Gallery
-        | OverlayKind::AetherisApp => {}
+        | OverlayKind::AetherisApp
+        | OverlayKind::LinkApp => {}
         OverlayKind::Launcher => {
             let l = &mut app.state.launcher;
             match key.keysym {
@@ -586,6 +593,11 @@ pub fn click(
             crate::forms::click(app, platform, crate::forms::Which::Privacy, target, x, y)
         }
         OverlayKind::Popover => crate::popover::click(app, platform, target, x, y),
+        OverlayKind::LinkApp => {
+            if let HitTarget::Panel(ui::hit::PanelItem::Link(a)) = target {
+                crate::link::click(app, platform, a);
+            }
+        }
         OverlayKind::AetherisApp => {
             if let HitTarget::Sidebar(item) = target {
                 crate::desktop::sidebar_click(app, platform, item, x, None);
@@ -726,6 +738,10 @@ pub fn paste(app: &mut App, text: &str) -> bool {
             refresh_launcher(app);
         }
         // The sidebar's chat and the full Aetheris app share the composer.
+        Some(OverlayKind::LinkApp) => {
+            crate::link::paste(app, &text);
+            return true;
+        }
         Some(OverlayKind::LeftSidebar) | Some(OverlayKind::AetherisApp) => {
             let ae = &mut app.state.ae;
             let mut cur = crate::textedit::Cursor {
