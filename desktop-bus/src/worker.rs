@@ -38,6 +38,35 @@ const DBUS_NAME: &str = "org.freedesktop.DBus";
 const DBUS_PATH: &str = "/org/freedesktop/DBus";
 const PROPERTIES_IFACE: &str = "org.freedesktop.DBus.Properties";
 
+/// Delays before re-reading the properties of an item whose first `GetAll` failed. Apps often
+/// register their tray item a moment before they finish exporting it.
+const ITEM_RETRY_DELAYS: [std::time::Duration; 4] = [
+    std::time::Duration::from_millis(250),
+    std::time::Duration::from_secs(1),
+    std::time::Duration::from_secs(3),
+    std::time::Duration::from_secs(10),
+];
+
+/// True when a call failed because the object (or its interface) is not exported, as opposed to
+/// a timeout or a disconnected peer. GDBus answers `UnknownMethod` for a missing object path.
+pub(crate) fn object_gone(e: &zbus::Error) -> bool {
+    const GONE: [&str; 3] = [
+        "org.freedesktop.DBus.Error.UnknownMethod",
+        "org.freedesktop.DBus.Error.UnknownObject",
+        "org.freedesktop.DBus.Error.UnknownInterface",
+    ];
+    match e {
+        zbus::Error::MethodError(name, _, _) => GONE.contains(&name.as_str()),
+        zbus::Error::FDO(e) => matches!(
+            **e,
+            zbus::fdo::Error::UnknownMethod(_)
+                | zbus::fdo::Error::UnknownObject(_)
+                | zbus::fdo::Error::UnknownInterface(_)
+        ),
+        _ => false,
+    }
+}
+
 static INSTANCE: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) enum Input {
@@ -50,6 +79,11 @@ pub(crate) enum Input {
     },
     /// From our watcher object: a host called `RegisterStatusNotifierHost`.
     HostRegistered(String),
+    /// Timer: read the properties of a tracked item that could not be read yet.
+    RetryItem {
+        key: String,
+        attempt: usize,
+    },
     Shutdown,
 }
 
@@ -255,6 +289,7 @@ impl Worker {
                 Input::Signal(msg) => self.on_signal(&msg).await,
                 Input::Command(cmd) => self.on_command(cmd).await,
                 Input::ItemRegistered { bus, path } => self.on_item_registered(bus, path).await,
+                Input::RetryItem { key, attempt } => self.retry_item(&key, attempt).await,
                 Input::HostRegistered(name) => {
                     debug!("host registered: {name}");
                     if self.owns_watcher {
@@ -779,7 +814,25 @@ impl Worker {
     /// Track an item; returns false if its owner is gone.
     async fn add_item(&mut self, bus: String, path: String) -> bool {
         let key = tray::service_key(&bus, &path);
-        if self.items.iter().any(|i| i.key == key) {
+        if let Some(entry) = self.items.iter().find(|i| i.key == key) {
+            // Re-registration (the app re-created its icon, or registered before exporting the
+            // object the first time): re-read the properties instead of keeping stale ones.
+            let (owner, path) = (entry.owner.clone(), entry.path.clone());
+            let res = self.get_all(&owner, &path, tray::ITEM_IFACE).await;
+            if let Some(entry) = self.items.iter_mut().find(|i| i.key == key) {
+                match res {
+                    Ok(props) => {
+                        entry.item.apply(&props, self.opts.icon_size);
+                        entry.ready = true;
+                    }
+                    Err(e) => {
+                        debug!("tray item {key}: reading properties failed, will retry: {e}");
+                        entry.ready = false;
+                        self.schedule_item_retry(&key, 0);
+                    }
+                }
+                self.tray_dirty = true;
+            }
             return true;
         }
         let owner = match self.name_owner(&bus).await {
@@ -799,7 +852,8 @@ impl Worker {
                 true
             }
             Err(e) => {
-                warn!("tray item {key}: reading properties failed: {e}");
+                debug!("tray item {key}: reading properties failed, will retry: {e}");
+                self.schedule_item_retry(&key, 0);
                 false
             }
         };
@@ -816,6 +870,50 @@ impl Worker {
         });
         self.tray_dirty = true;
         true
+    }
+
+    fn schedule_item_retry(&self, key: &str, attempt: usize) {
+        let Some(delay) = ITEM_RETRY_DELAYS.get(attempt).copied() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let key = key.to_string();
+        self.conn
+            .executor()
+            .spawn(
+                async move {
+                    async_io::Timer::after(delay).await;
+                    let _ = tx.send(Input::RetryItem { key, attempt }).await;
+                },
+                "edex-desktop-bus-retry",
+            )
+            .detach();
+    }
+
+    /// Re-read the properties of an item that is tracked but not shown yet.
+    async fn retry_item(&mut self, key: &str, attempt: usize) {
+        let Some(entry) = self.items.iter().find(|i| i.key == key && !i.ready) else {
+            return;
+        };
+        let (owner, path) = (entry.owner.clone(), entry.path.clone());
+        match self.get_all(&owner, &path, tray::ITEM_IFACE).await {
+            Ok(props) => {
+                if let Some(entry) = self.items.iter_mut().find(|i| i.key == key) {
+                    entry.item.apply(&props, self.opts.icon_size);
+                    entry.ready = true;
+                    info!("tray item ready: {key} ({})", entry.item.id);
+                    self.tray_dirty = true;
+                }
+            }
+            Err(e) if attempt + 1 < ITEM_RETRY_DELAYS.len() => {
+                debug!("tray item {key}: reading properties failed, will retry: {e}");
+                self.schedule_item_retry(key, attempt + 1);
+            }
+            Err(e) => warn!(
+                "tray item {key}: reading properties failed: {e}; \
+                 hidden until it announces a change"
+            ),
+        }
     }
 
     async fn remove_items(&mut self, pred: impl Fn(&ItemEntry) -> bool) {
@@ -881,6 +979,18 @@ impl Worker {
                     entry.ready = true;
                     self.tray_dirty = true;
                 }
+            }
+            Err(e)
+                if object_gone(&e)
+                    && self
+                        .item_index(owner, path)
+                        .is_some_and(|i| self.items[i].ready) =>
+            {
+                // The app withdrew the item object but kept its bus connection (no
+                // NameOwnerChanged will come): drop the stale icon.
+                debug!("tray item {owner}{path} no longer exported: {e}");
+                self.remove_items(|i| i.owner == owner && i.path == path)
+                    .await;
             }
             Err(e) => debug!("refreshing tray item {owner}{path}: {e}"),
         }
@@ -1021,5 +1131,28 @@ impl Worker {
             Command::Media { player, cmd } => self.on_media_command(player, cmd).await,
             Command::Tray { service, cmd } => self.on_tray_command(service, cmd).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::object_gone;
+
+    #[test]
+    fn classifies_missing_objects() {
+        let fdo = |e: zbus::fdo::Error| zbus::Error::FDO(Box::new(e));
+        assert!(object_gone(&fdo(zbus::fdo::Error::UnknownMethod(
+            "x".into()
+        ))));
+        assert!(object_gone(&fdo(zbus::fdo::Error::UnknownObject(
+            "x".into()
+        ))));
+        assert!(object_gone(&fdo(zbus::fdo::Error::UnknownInterface(
+            "x".into()
+        ))));
+        assert!(!object_gone(&fdo(zbus::fdo::Error::NoReply("x".into()))));
+        assert!(!object_gone(&zbus::Error::InputOutput(
+            std::io::Error::other("timeout").into()
+        )));
     }
 }
