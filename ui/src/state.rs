@@ -256,6 +256,15 @@ pub struct AetherisView {
     /// Wide layout: the left rail and the inspector are shown.
     pub rail_open: bool,
     pub inspector_open: bool,
+    /// Wide layout: the dragged rail and inspector widths (logical px; `None`: the default).
+    pub rail_w: Option<f32>,
+    pub insp_w: Option<f32>,
+    /// The column drag handle under the pointer, and the one being dragged (`AeHit::Splitter`).
+    pub split_hover: Option<u8>,
+    pub split_drag: Option<u8>,
+    /// The wide layout's width and its rail and inspector widths, as of the last layout (set by
+    /// the renderer; a drag clamps against them).
+    pub wide_cols: std::cell::Cell<(f32, f32, f32)>,
     /// The inspector's tab and what it shows.
     pub inspector: AeInspector,
     /// Project threads: the composer writes to Aetheris (`true`) instead of the worker.

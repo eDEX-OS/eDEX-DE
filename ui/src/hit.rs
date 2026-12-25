@@ -90,6 +90,8 @@ pub enum AeHit {
     /// The confirmation's buttons.
     ConfirmYes,
     ConfirmNo,
+    /// Wide layout: a column drag handle (`SPLIT_RAIL` or `SPLIT_INSPECTOR`).
+    Splitter(u8),
 }
 
 /// The thread controls, in `AeHit::Control` order (the website's inspector buttons).

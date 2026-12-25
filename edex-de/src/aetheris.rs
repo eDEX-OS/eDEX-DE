@@ -82,6 +82,8 @@ pub struct AeState {
     pub states: HashMap<String, ThreadState>,
     /// The owner's view toggles (expanded turns, open thinking, folded groups, …).
     pub toggles: crate::aetheris_view::Toggles,
+    /// The wide window's column drag in progress (see `aetheris_ui::splitter_press`).
+    pub split: crate::aetheris_ui::SplitDrag,
     /// The newest event id the owner has seen per thread (unread marks).
     read_marks: Option<HashMap<String, u64>>,
     /// Event ids applied to notifications (live and history overlap).
@@ -255,6 +257,8 @@ pub fn start(app: &mut App) {
     // The wide window opens like the website's workspace: rail and inspector shown.
     app.state.ae.rail_open = true;
     app.state.ae.inspector_open = true;
+    app.state.ae.rail_w = app.config.aetheris.rail_width;
+    app.state.ae.insp_w = app.config.aetheris.inspector_width;
     app.ae.allow = std::fs::read_to_string(allow_path())
         .map(|s| {
             s.lines()

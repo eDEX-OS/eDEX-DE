@@ -119,16 +119,10 @@ pub fn draw_wide(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool) {
     }
     let status_h = (line * 1.4).round();
     let main = Rect::new(area.x, area.y, area.w, area.h - status_h);
-    let rail_w = if ae.rail_open {
-        (area.w * 0.18).clamp(230.0, 300.0)
-    } else {
-        44.0
-    };
-    let insp_w = if ae.inspector_open && ae.screen != AeScreen::Settings {
-        (area.w * 0.24).clamp(260.0, 420.0)
-    } else {
-        0.0
-    };
+    let insp_open = ae.inspector_open && ae.screen != AeScreen::Settings;
+    let (rail_w, insp_w) =
+        super::ae_layout::columns(area.w, ae.rail_open, insp_open, ae.rail_w, ae.insp_w);
+    ae.wide_cols.set((area.w, rail_w, insp_w));
     let rail = Rect::new(main.x, main.y, rail_w, main.h);
     let insp = Rect::new(main.right() - insp_w, main.y, insp_w, main.h);
     let center = Rect::new(rail.right(), main.y, main.w - rail_w - insp_w, main.h);
@@ -152,7 +146,37 @@ pub fn draw_wide(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool) {
         Rect::new(area.x, main.bottom() + 1.0, area.w, status_h - 1.0),
         ae,
     );
+    splitters(ctx, main, ae, rail_w, insp_w);
     confirm_card(ctx, area, ae);
+}
+
+/// The column drag handles: a small grip always, the edge lit while hovered or dragged (the web's
+/// `.dk-split`). Pushed after the panes so they win over them; an open confirmation covers them.
+fn splitters(ctx: &mut Ctx, main: Rect, ae: &AetherisView, rail_w: f32, insp_w: f32) {
+    let t = ctx.theme;
+    for (id, r) in super::ae_layout::splitters(main, ae.rail_open, rail_w, insp_w) {
+        let edge = if id == super::ae_layout::SPLIT_RAIL {
+            main.x + rail_w
+        } else {
+            main.right() - insp_w
+        };
+        let active =
+            ae.split_drag == Some(id) || (ae.split_drag.is_none() && ae.split_hover == Some(id));
+        if active {
+            ctx.scene.fill(r, with_alpha(t.border, 0.10));
+            ctx.scene.vline(edge, main.y, main.h, t.border);
+        }
+        // Grip: three short dashes mid-height.
+        let c = with_alpha(t.border, if active { 0.9 } else { 0.35 });
+        let mid = main.y + main.h / 2.0;
+        for k in -1..=1 {
+            ctx.scene.fill(
+                Rect::new(edge - 1.0, mid + k as f32 * 6.0 - 1.5, 3.0, 3.0),
+                c,
+            );
+        }
+        ctx.hits.push(r, hit(AeHit::Splitter(id)));
+    }
 }
 
 fn unpaired(ctx: &mut Ctx, body: Rect) {
@@ -2958,6 +2982,35 @@ mod tests {
         assert!(stop.y < resume.y && resume.y < read.y);
         assert!(resume.y < 200.0, "the hold banner is at the top");
         assert!(!clickable(&hits, AeHit::StopAllAgents));
+    }
+
+    #[test]
+    fn splitters_follow_the_dragged_widths() {
+        use super::super::ae_layout::{SPLIT_INSPECTOR, SPLIT_RAIL};
+        let mut s = state();
+        s.ae.rail_w = Some(320.0);
+        s.ae.insp_w = Some(500.0);
+        let (hits, _) = draw(&s, true);
+        let rail = hits.rect_of(hit(AeHit::Splitter(SPLIT_RAIL))).unwrap();
+        let insp = hits.rect_of(hit(AeHit::Splitter(SPLIT_INSPECTOR))).unwrap();
+        assert!((rail.x + rail.w / 2.0 - 320.0).abs() <= 1.0);
+        assert!((insp.x + insp.w / 2.0 - (1900.0 - 500.0)).abs() <= 1.0);
+        assert!(clickable(&hits, AeHit::Splitter(SPLIT_RAIL)));
+        assert_eq!(s.ae.wide_cols.get(), (1900.0, 320.0, 500.0));
+        // A hidden inspector has no handle; an open confirmation covers the rest.
+        s.ae.inspector_open = false;
+        s.ae.confirm = Some(AeConfirm {
+            kind: AeConfirmKind::StopAll,
+            title: "Stop all agents?".into(),
+            body: String::new(),
+            list: Vec::new(),
+            yes: "Stop them".into(),
+        });
+        let (hits, _) = draw(&s, true);
+        assert!(hits
+            .rect_of(hit(AeHit::Splitter(SPLIT_INSPECTOR)))
+            .is_none());
+        assert!(!clickable(&hits, AeHit::Splitter(SPLIT_RAIL)));
     }
 
     #[test]
