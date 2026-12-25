@@ -20,19 +20,33 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_tungstenite::tungstenite::Message as Ws;
 use tracing::{info, warn};
 
 pub const AUTH_CONTEXT: &[u8] = b"edexlink-relay-v1";
 const MAX_MESSAGE: usize = (1 << 20) + 8192;
 const RENDEZVOUS_TTL: Duration = Duration::from_secs(600);
+/// Bytes of forwarded messages that may wait in one receiver's queue; past that the sender is
+/// slowed down (its reads stop), so a slow receiver can't fill the relay's memory.
+const QUEUE_BYTES: usize = 4 << 20;
+/// How long a finished connection may take to flush its last frames before it's dropped.
+const WRITER_GRACE: Duration = Duration::from_secs(5);
+
+/// A queued outgoing frame, holding its share of the receiver's byte budget until it's written.
+type Out = (Ws, Option<OwnedSemaphorePermit>);
 
 #[derive(Debug, Clone)]
 pub struct Limits {
     /// Bytes per second per pair (token bucket), and the burst.
     pub rate: f64,
     pub burst: f64,
+    /// A connection nothing was received from for this long gets a WebSocket ping…
+    pub idle: Duration,
+    /// …and is closed when nothing arrives within this much more (a dead or half-open socket).
+    pub idle_grace: Duration,
+    /// A connection that neither authenticated nor joined a rendezvous by then is closed.
+    pub auth: Duration,
 }
 
 impl Default for Limits {
@@ -40,6 +54,9 @@ impl Default for Limits {
         Limits {
             rate: 4.0 * 1024.0 * 1024.0,
             burst: 16.0 * 1024.0 * 1024.0,
+            idle: Duration::from_secs(330),
+            idle_grace: Duration::from_secs(30),
+            auth: Duration::from_secs(15),
         }
     }
 }
@@ -65,7 +82,11 @@ impl Registrations {
 struct Member {
     conn: u64,
     fp: Option<String>,
-    tx: mpsc::Sender<Ws>,
+    tx: mpsc::Sender<Out>,
+    /// Byte budget of `tx` (see [`QUEUE_BYTES`]).
+    budget: Arc<Semaphore>,
+    /// Ends the connection (replaced by the same device's reconnect, or hopelessly behind).
+    kick: Arc<Notify>,
 }
 
 #[derive(Default)]
@@ -107,7 +128,11 @@ impl Relay {
         }
         let msg = json!({"t":"peer","present": full,"epoch": room.epoch}).to_string();
         for m in &room.members {
-            let _ = m.tx.send(Ws::Text(msg.clone().into())).await;
+            // Never wait under the relay-wide lock: a member whose queue is full is stuck (a
+            // dead socket), and missing this message would leave it in the wrong epoch anyway.
+            if m.tx.try_send((Ws::Text(msg.clone().into()), None)).is_err() {
+                m.kick.notify_one();
+            }
         }
     }
 }
@@ -186,45 +211,78 @@ async fn connection(s: TcpStream, inner: Arc<Mutex<Relay>>) -> anyhow::Result<()
     )
     .await?;
     let (mut sink, mut stream) = ws.split();
-    let (tx, mut rx) = mpsc::channel::<Ws>(256);
-    let writer = tokio::spawn(async move {
-        while let Some(m) = rx.recv().await {
-            if sink.send(m).await.is_err() {
+    let (tx, mut rx) = mpsc::channel::<Out>(256);
+    let mut writer = tokio::spawn(async move {
+        while let Some((m, permit)) = rx.recv().await {
+            let sent = sink.send(m).await;
+            drop(permit);
+            if sent.is_err() {
                 break;
             }
         }
         let _ = sink.close().await;
     });
-    let conn = {
+    let me = Endpoint {
+        tx: tx.clone(),
+        budget: Arc::new(Semaphore::new(QUEUE_BYTES)),
+        kick: Arc::new(Notify::new()),
+    };
+    let (conn, limits) = {
         let mut r = inner.lock().await;
         r.next_conn += 1;
-        r.next_conn
+        (r.next_conn, r.limits.clone())
     };
     let n = nonce();
-    tx.send(Ws::Text(
-        json!({"t":"challenge","nonce": link_proto::b64(&n)})
-            .to_string()
-            .into(),
+    tx.send((
+        Ws::Text(
+            json!({"t":"challenge","nonce": link_proto::b64(&n)})
+                .to_string()
+                .into(),
+        ),
+        None,
     ))
     .await?;
     let mut fp: Option<String> = None;
     let mut room_key: Option<String> = None;
+    let started = tokio::time::Instant::now();
+    let mut last_rx = started;
+    let mut pinged = false;
     let result: anyhow::Result<()> = async {
-        while let Some(msg) = stream.next().await {
-            match msg? {
-                Ws::Text(t) => {
-                    let v: Value = serde_json::from_str(&t)?;
-                    let reply = control(&inner, conn, &tx, &v, &n, &mut fp, &mut room_key).await;
-                    if let Some(r) = reply {
-                        tx.send(Ws::Text(r.to_string().into())).await?;
+        loop {
+            let idle_at = last_rx + limits.idle + if pinged { limits.idle_grace } else { Duration::ZERO };
+            let anonymous = fp.is_none() && room_key.is_none();
+            tokio::select! {
+                msg = stream.next() => {
+                    let Some(msg) = msg else { break };
+                    last_rx = tokio::time::Instant::now();
+                    pinged = false;
+                    match msg? {
+                        Ws::Text(t) => {
+                            let v: Value = serde_json::from_str(&t)?;
+                            let reply = control(&inner, conn, &me, &v, &n, &mut fp, &mut room_key).await;
+                            if let Some(r) = reply {
+                                tx.send((Ws::Text(r.to_string().into()), None)).await?;
+                            }
+                        }
+                        Ws::Binary(b) => {
+                            let Some(key) = &room_key else { continue };
+                            forward(&inner, key, conn, b.to_vec()).await?;
+                        }
+                        Ws::Close(_) => break,
+                        _ => {}
                     }
                 }
-                Ws::Binary(b) => {
-                    let Some(key) = &room_key else { continue };
-                    forward(&inner, key, conn, b.to_vec()).await?;
+                _ = me.kick.notified() => anyhow::bail!("replaced by a newer connection"),
+                _ = tokio::time::sleep_until(idle_at) => {
+                    anyhow::ensure!(!pinged, "silent for too long (no answer to a ping)");
+                    // try_send: a socket whose queue is full is as good as dead, and the grace
+                    // timer ends it either way.
+                    let _ = tx.try_send((Ws::Ping(Default::default()), None));
+                    pinged = true;
                 }
-                Ws::Close(_) => break,
-                _ => {}
+                _ = tokio::time::sleep_until(started + limits.auth), if anonymous => {
+                    anyhow::bail!("no auth or rendezvous in time")
+                }
             }
         }
         Ok(())
@@ -246,14 +304,28 @@ async fn connection(s: TcpStream, inner: Arc<Mutex<Relay>>) -> anyhow::Result<()
         }
     }
     drop(tx);
-    let _ = writer.await;
+    drop(me);
+    // A half-open socket can block the writer forever: don't keep the task around for it.
+    if tokio::time::timeout(WRITER_GRACE, &mut writer)
+        .await
+        .is_err()
+    {
+        writer.abort();
+    }
     result
+}
+
+/// What a room needs to reach one connection.
+struct Endpoint {
+    tx: mpsc::Sender<Out>,
+    budget: Arc<Semaphore>,
+    kick: Arc<Notify>,
 }
 
 async fn control(
     inner: &Arc<Mutex<Relay>>,
     conn: u64,
-    tx: &mpsc::Sender<Ws>,
+    me_ep: &Endpoint,
     v: &Value,
     nonce: &[u8],
     fp: &mut Option<String>,
@@ -294,13 +366,18 @@ async fn control(
             if link_proto::pairing::pair_id(&me, &peer).ok().as_deref() != Some(pair_id.as_str()) {
                 return err("pair_id");
             }
-            r.regs
+            let old = r
+                .regs
                 .pairs
                 .entry(pair_id.clone())
                 .or_default()
-                .insert(me, peer);
+                .insert(me, peer.clone());
             let active = r.regs.active(&pair_id).is_some();
-            r.save();
+            // A laptop re-registers on every reconnect (and every 2 s until the phone has):
+            // only a real change is written.
+            if old.as_ref() != Some(&peer) {
+                r.save();
+            }
             Some(json!({"t":"registered","pair_id": pair_id,"active": active}))
         }
         "join" | "rendezvous" => {
@@ -331,9 +408,16 @@ async fn control(
                 return err("expired");
             }
             room.created.get_or_insert_with(Instant::now);
-            // One member per device; a reconnect replaces the old connection.
+            // One member per device; a reconnect replaces the old connection, which is closed
+            // (it may be half-open and linger otherwise).
             if let Some(f) = fp.as_ref() {
-                room.members.retain(|m| m.fp.as_ref() != Some(f));
+                room.members.retain(|m| {
+                    let replaced = m.fp.as_ref() == Some(f);
+                    if replaced {
+                        m.kick.notify_one();
+                    }
+                    !replaced
+                });
             }
             if room.members.len() >= 2 {
                 return err("full");
@@ -341,7 +425,9 @@ async fn control(
             room.members.push(Member {
                 conn,
                 fp: fp.clone(),
-                tx: tx.clone(),
+                tx: me_ep.tx.clone(),
+                budget: me_ep.budget.clone(),
+                kick: me_ep.kick.clone(),
             });
             *room_key = Some(key.clone());
             r.announce(&key).await;
@@ -392,11 +478,11 @@ async fn forward(
     // stream, and losing one message would break the link.
     let wait = throttle_delay(room.tokens, bytes.len(), limits.rate);
     room.tokens -= bytes.len() as f64;
-    let Some(tx) = room
+    let Some((tx, budget)) = room
         .members
         .iter()
         .find(|m| m.conn != conn)
-        .map(|m| m.tx.clone())
+        .map(|m| (m.tx.clone(), m.budget.clone()))
     else {
         return Ok(());
     };
@@ -404,7 +490,13 @@ async fn forward(
     if !wait.is_zero() {
         tokio::time::sleep(wait).await;
     }
-    let _ = tx.send(Ws::Binary(bytes.into())).await;
+    // Wait for room in the receiver's byte budget (a message larger than the whole budget
+    // takes all of it). Closed: the receiver is gone.
+    let cost = bytes.len().clamp(1, QUEUE_BYTES) as u32;
+    let Ok(permit) = budget.acquire_many_owned(cost).await else {
+        return Ok(());
+    };
+    let _ = tx.send((Ws::Binary(bytes.into()), Some(permit))).await;
     Ok(())
 }
 

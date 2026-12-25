@@ -16,6 +16,11 @@ use tracing::{info, warn};
 
 use crate::{LinkKind, Shared};
 
+/// While joined, a WebSocket ping after this long without sending anything: the reverse proxy in
+/// front of the relay drops idle sockets (600 s), and with no phone present nothing else would
+/// cross the laptop's leg (the relay's own idle reaper starts at 330 s).
+const WS_PING_EVERY: Duration = Duration::from_secs(270);
+
 type WsStream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -98,15 +103,9 @@ impl Relay {
             json!({"t":"join","pair_id": room})
         };
         send(&mut self.ws, join).await?;
-        let (mut sink, mut stream) = self.ws.split();
-        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(256);
-        let writer = tokio::spawn(async move {
-            while let Some(b) = out_rx.recv().await {
-                if sink.send(Ws::Binary(b.into())).await.is_err() {
-                    break;
-                }
-            }
-        });
+        let (sink, mut stream) = self.ws.split();
+        let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(256);
+        let writer = tokio::spawn(write_loop(sink, out_rx, WS_PING_EVERY));
         // The current epoch's side of the bridge.
         let mut pump: Option<tokio::task::JoinHandle<()>> = None;
         let mut to_local: Option<mpsc::Sender<Vec<u8>>> = None;
@@ -157,6 +156,23 @@ impl Relay {
         }
         writer.abort();
         Ok(())
+    }
+}
+
+/// Send the epoch bytes as binary messages, and a ping whenever nothing was sent for `ping_every`.
+async fn write_loop<S>(mut sink: S, mut out_rx: mpsc::Receiver<Vec<u8>>, ping_every: Duration)
+where
+    S: futures_util::Sink<Ws> + Unpin,
+{
+    loop {
+        let m = match tokio::time::timeout(ping_every, out_rx.recv()).await {
+            Ok(Some(b)) => Ws::Binary(b.into()),
+            Ok(None) => break,
+            Err(_) => Ws::Ping(Default::default()),
+        };
+        if sink.send(m).await.is_err() {
+            break;
+        }
     }
 }
 
@@ -331,5 +347,39 @@ async fn serve_rendezvous(url: String, code: String, shared: Shared) {
         }
         runner.abort();
         tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_writer_pings_only_when_idle() {
+        let (seen_tx, mut seen) = mpsc::unbounded_channel::<Ws>();
+        let sink = Box::pin(futures_util::sink::unfold(
+            seen_tx,
+            |tx, m: Ws| async move {
+                tx.send(m).map_err(|_| anyhow::anyhow!("gone"))?;
+                Ok::<_, anyhow::Error>(tx)
+            },
+        ));
+        let (out_tx, out_rx) = mpsc::channel(4);
+        let every = Duration::from_millis(200);
+        let w = tokio::spawn(write_loop(sink, out_rx, every));
+        // Busy: data only, no ping in between.
+        for i in 0..5u8 {
+            out_tx.send(vec![i]).await.unwrap();
+            assert_eq!(seen.recv().await.unwrap(), Ws::Binary(vec![i].into()));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(seen.try_recv().is_err());
+        // Idle: a ping.
+        let m = tokio::time::timeout(Duration::from_secs(2), seen.recv())
+            .await
+            .unwrap();
+        assert!(matches!(m, Some(Ws::Ping(_))), "{m:?}");
+        drop(out_tx);
+        w.await.unwrap();
     }
 }
