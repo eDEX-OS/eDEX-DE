@@ -94,6 +94,9 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 
 %changelog
+* Fri Dec 25 2026 eDEX-OS <edex-de@github.com> - 4.15.0-1
+- Wispr dictation in the Aetheris window and sidebar; Aetheris stop controls, Read now, resizable panels; many fixes
+
 * Fri Dec 25 2026 eDEX-OS <edex-de@github.com> - 4.14.1-1
 - The Aetheris window opens with the thread list and the inspector shown
 

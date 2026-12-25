@@ -1,3 +1,11 @@
+edex-de (4.15.0-1) unstable; urgency=medium
+
+  * Wispr dictation lands in the Aetheris window and sidebar; Aetheris stop controls,
+    Read now and resizable panels; many fixes across the shell, terminal, launcher,
+    notifications, settings, login screen and eDEX Link.
+
+ -- eDEX-OS <edex-de@github.com>  Fri, 25 Dec 2026 10:00:00 +0000
+
 edex-de (4.14.1-1) unstable; urgency=medium
 
   * The Aetheris window opens with the thread list and the inspector shown.
