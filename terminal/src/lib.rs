@@ -647,24 +647,7 @@ impl TerminalTabs {
             b += 32;
         }
         let sgr = tab.term.lock().mode().contains(TermMode::SGR_MOUSE);
-        let seq = if sgr {
-            format!(
-                "\x1b[<{b};{};{}{}",
-                col + 1,
-                row + 1,
-                if pressed { 'M' } else { 'm' }
-            )
-        } else {
-            let b = if pressed { b } else { 3 };
-            let mut v = vec![0x1b, b'[', b'M', (32 + b) as u8];
-            v.push((32 + col.min(222) + 1) as u8);
-            v.push((32 + row.min(222) + 1) as u8);
-            match String::from_utf8(v) {
-                Ok(s) => s,
-                Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-            }
-        };
-        tab.write(seq.into_bytes());
+        tab.write(encode_mouse(b, col, row, pressed, sgr));
     }
 
     /// Pointer button on the grid at (col, row). Returns true if the event was consumed
@@ -694,7 +677,10 @@ impl TerminalTabs {
         let display_offset = term.grid().display_offset();
         let point = term::viewport_to_point(
             display_offset,
-            Point::new(row, Column(col.min(self.cols.saturating_sub(1)))),
+            Point::new(
+                row.min(self.rows.saturating_sub(1)),
+                Column(col.min(self.cols.saturating_sub(1))),
+            ),
         );
         let ty = match click_count {
             2 => SelectionType::Semantic,
@@ -886,6 +872,33 @@ impl TerminalTabs {
     /// Write the same bytes to the active tab (used by the on-screen keyboard).
     pub fn inject_text(&mut self, text: &str) {
         self.write_input(text.as_bytes());
+    }
+}
+
+/// Encode a mouse report. `b` is the xterm button code (modifiers and motion already added).
+///
+/// The legacy (X10/normal) encoding is raw bytes: each value is offset by 32 and may exceed
+/// 127, so it must not pass through a UTF-8 string (that turned clicks past column 95 or
+/// wheel events with modifiers into U+FFFD garbage).
+fn encode_mouse(b: u8, col: usize, row: usize, pressed: bool, sgr: bool) -> Vec<u8> {
+    if sgr {
+        format!(
+            "\x1b[<{b};{};{}{}",
+            col + 1,
+            row + 1,
+            if pressed { 'M' } else { 'm' }
+        )
+        .into_bytes()
+    } else {
+        let b = if pressed { b } else { 3 };
+        vec![
+            0x1b,
+            b'[',
+            b'M',
+            32u8.saturating_add(b),
+            (32 + col.min(222) + 1) as u8,
+            (32 + row.min(222) + 1) as u8,
+        ]
     }
 }
 
@@ -1107,6 +1120,51 @@ mod tests {
         assert_eq!(text_of(&frame, 0), "QZ");
         let fg = frame.lines[0].cells[1].style.fg;
         assert!((fg[0] - 10.0 / 255.0).abs() < 0.01 && (fg[2] - 30.0 / 255.0).abs() < 0.01);
+    }
+
+    /// Legacy mouse reports are raw bytes; values past 127 must survive unchanged.
+    #[test]
+    fn legacy_mouse_report_keeps_high_bytes() {
+        // Left press at column 120, row 9 (1-based 121/10).
+        assert_eq!(
+            encode_mouse(0, 120, 9, true, false),
+            vec![0x1b, b'[', b'M', 32, 32 + 121, 32 + 10]
+        );
+        // Ctrl+Alt wheel down: 65 + 8 + 16 = 89 -> 121; far coordinates are capped at 223.
+        assert_eq!(
+            encode_mouse(89, 500, 300, true, false),
+            vec![0x1b, b'[', b'M', 121, 255, 255]
+        );
+        assert_eq!(
+            encode_mouse(0, 120, 9, false, true),
+            b"\x1b[<0;121;10m".to_vec()
+        );
+    }
+
+    /// A selected wide character is highlighted over both of its cells, in one run.
+    #[test]
+    fn selection_covers_wide_character_spacers() {
+        use alacritty_terminal::index::Line;
+        let mut term = term_with("日本x".as_bytes(), 10, 2);
+        let mut sel = Selection::new(
+            SelectionType::Simple,
+            Point::new(Line(0), Column(0)),
+            Side::Left,
+        );
+        sel.update(Point::new(Line(0), Column(3)), Side::Right);
+        term.selection = Some(sel);
+        let frame = frame::build_frame(
+            &term,
+            &palette(),
+            &frame::FrameOptions {
+                cursor_visible: true,
+                focused: true,
+                bell: false,
+                exited: None,
+                title: String::new(),
+            },
+        );
+        assert_eq!(frame.selection, vec![(0, 0, 3)]);
     }
 
     #[test]
