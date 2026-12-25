@@ -1488,6 +1488,18 @@ fn transcript(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
             .sum::<f32>();
     let max = (total - area.h).max(0.0);
     ae.scroll_max.set(max);
+    let mut spans = vec![(0.0, 0.0); laid.len()];
+    let mut acc = 0.0;
+    for i in (0..laid.len()).rev() {
+        if i + 1 < laid.len() {
+            acc += gap_after(i);
+        }
+        let h = laid[i].h(lh);
+        spans[i] = (acc, h);
+        acc += h;
+    }
+    *ae.block_spans.borrow_mut() = spans;
+    ae.transcript_h.set(area.h);
     let offset = ae.scroll.clamp(0.0, max);
     let mut y = area.bottom() + offset;
     let visible = |ly: f32, h: f32| ly >= area.y - 0.5 && ly + h <= area.bottom() + 0.5;
@@ -1646,6 +1658,13 @@ fn transcript(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
             "▼ newer below (scroll, or End)",
         );
     }
+}
+
+/// The `scroll` that centres transcript block `i` (from the last layout), when it was laid out.
+pub fn scroll_to_block(ae: &AetherisView, i: usize) -> Option<f32> {
+    let (below, h) = *ae.block_spans.borrow().get(i)?;
+    let view = ae.transcript_h.get();
+    Some((below + h / 2.0 - view / 2.0).clamp(0.0, ae.scroll_max.get().max(0.0)))
 }
 
 /// Cut a line of spans to `w` with an ellipsis.
@@ -2342,5 +2361,23 @@ fn settings_screen(ctx: &mut Ctx, body: Rect, ae: &AetherisView, narrow: bool) {
             &s,
             t.text_secondary,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scroll_to_block_centres_it_and_clamps() {
+        let ae = AetherisView::default();
+        // Three blocks, the last at the bottom; a 100 px view over 400 px of content.
+        *ae.block_spans.borrow_mut() = vec![(250.0, 150.0), (60.0, 180.0), (0.0, 50.0)];
+        ae.transcript_h.set(100.0);
+        ae.scroll_max.set(300.0);
+        assert_eq!(scroll_to_block(&ae, 1), Some(60.0 + 90.0 - 50.0));
+        assert_eq!(scroll_to_block(&ae, 2), Some(0.0));
+        assert_eq!(scroll_to_block(&ae, 0), Some(300.0));
+        assert_eq!(scroll_to_block(&ae, 3), None);
     }
 }
