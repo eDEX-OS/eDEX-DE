@@ -313,6 +313,11 @@ pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyI
         return false;
     }
     crate::aetheris::touch(app);
+    if app.state.ae.confirm.is_some() {
+        // A "Stop…" confirmation covers the window: the message box under it takes no keys
+        // (Enter would send it unseen). Escape and Cancel close the card.
+        return true;
+    }
     if key.modifiers.ctrl && !key.modifiers.alt && key.keysym == ks::KEY_k {
         toggle_jump(app);
         return true;
@@ -352,8 +357,12 @@ pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyI
     } else {
         crate::textedit::key(&mut ae.input, &mut cur, key)
     };
+    let moved = (cur.caret, cur.anchor) != (ae.caret, ae.anchor);
     ae.caret = cur.caret;
     ae.anchor = cur.anchor;
+    if !moved {
+        end_to_newest(ae, key);
+    }
     match outcome {
         crate::textedit::Outcome::Unhandled => return false,
         crate::textedit::Outcome::Copy(t) | crate::textedit::Outcome::Cut(t) => {
@@ -363,6 +372,14 @@ pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyI
         _ => ae.editing = true,
     }
     true
+}
+
+/// End that did not move the caret (already at the end of its line, or an empty box): the
+/// transcript jumps to the newest message, as its "▼ newer below (scroll, or End)" hint says.
+fn end_to_newest(ae: &mut ui::state::AetherisView, key: &KeyInput) {
+    if matches!(key.keysym, ks::KEY_End | ks::KEY_KP_End) && !key.modifiers.shift {
+        ae.scroll = 0.0;
+    }
 }
 
 /// Open or close "Jump to…".
@@ -680,6 +697,31 @@ mod tests {
         assert_eq!(caret_at(&ae, &metrics, r, x as f64, y as f64), 4);
         assert_eq!(caret_at(&ae, &metrics, r, 90.0, y as f64), 0);
         assert_eq!(caret_at(&ae, &metrics, r, 499.0, y as f64), 11);
+    }
+
+    #[test]
+    fn end_jumps_to_the_newest_message() {
+        let key = |keysym, shift| KeyInput {
+            keysym,
+            raw_code: 0,
+            text: None,
+            pressed: true,
+            repeat: false,
+            modifiers: platform::Modifiers {
+                shift,
+                ..Default::default()
+            },
+        };
+        let mut ae = ui::state::AetherisView {
+            scroll: 500.0,
+            ..Default::default()
+        };
+        // Shift+End selects; other keys leave the transcript where it is.
+        end_to_newest(&mut ae, &key(ks::KEY_End, true));
+        end_to_newest(&mut ae, &key(ks::KEY_Home, false));
+        assert_eq!(ae.scroll, 500.0);
+        end_to_newest(&mut ae, &key(ks::KEY_End, false));
+        assert_eq!(ae.scroll, 0.0);
     }
 
     #[test]

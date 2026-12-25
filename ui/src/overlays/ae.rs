@@ -823,7 +823,13 @@ fn wide_center(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool) {
     let line = ctx.line();
     let head_h = (line * 1.9).round();
     let x = area.x + 22.0;
-    let title = title_of(ae);
+    let corner_w = 240.0;
+    // A long title is cut before the corner buttons (collapse/expand, inspector).
+    let title = ctx.fit_text(
+        &title_of(ae),
+        (area.w - 44.0 - corner_w - 10.0).max(0.0),
+        ctx.font(),
+    );
     let tw = ctx.text_w(&title, ctx.font()) + 10.0;
     ctx.scene.text_bold(
         Rect::new(x, area.y + (head_h - line) / 2.0, tw, line),
@@ -837,7 +843,6 @@ fn wide_center(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool) {
     } else {
         "offline: reconnecting…".into()
     };
-    let corner_w = 240.0;
     let sub = ctx.fit_text(&sub, area.w - tw - 44.0 - corner_w, ctx.small());
     ctx.label_small(
         Rect::new(x + tw + 4.0, area.y + (head_h - line) / 2.0, area.w, line),
@@ -923,7 +928,8 @@ fn composer(ctx: &mut Ctx, body: Rect, ae: &AetherisView, editing: bool, wide: b
         .map(|l| (ctx.text_w(l, font) + 18.0).max(44.0))
         .collect();
     let buttons_w: f32 = bw_each.iter().sum::<f32>() + gap * (labels.len() as f32 - 1.0);
-    let target = target_label(ae);
+    // A long project name is cut to the column (it gets a row of its own when needed).
+    let target = target_label(ae).map(|s| ctx.fit_text(&s, (body.w - 16.0).max(0.0), small));
     let target_w = target
         .as_ref()
         .map(|s| ctx.text_w(s, small) + 16.0)
@@ -2885,6 +2891,25 @@ mod tests {
             .map(|t| t.spans.iter().map(|s| s.text.as_str()).collect())
             .collect();
         (hits, texts)
+    }
+
+    #[test]
+    fn a_long_project_name_is_cut_to_fit() {
+        let mut s = state();
+        let long = "ｗｉｄｅ-project-name-".repeat(20);
+        s.ae.threads[1].title = long.clone();
+        s.ae.thread = "project:edex".into();
+        let (_, texts) = draw(&s, true);
+        // The header title and the "→ to …" target are cut, never drawn whole over the corner
+        // buttons or past the column.
+        assert!(!texts.iter().any(|t| t.contains(&long)), "{texts:?}");
+        assert!(texts
+            .iter()
+            .any(|t| t.starts_with("ｗｉｄｅ") && t.ends_with('…')));
+        assert!(texts
+            .iter()
+            .any(|t| t.starts_with("→ to ｗｉｄｅ") && t.ends_with('…')));
+        assert!(texts.iter().any(|t| t == "z collapse/expand"));
     }
 
     fn clickable(hits: &HitMap, h: AeHit) -> bool {
