@@ -274,12 +274,32 @@ fn draw_grid(ctx: &mut Ctx, rect: Rect, state: &ShellState, focused: bool) {
             }
         }
 
-        // Text spans grouped by style
+        // Text spans grouped by style. Glyphs are laid out by their own advance, which for a
+        // fallback-font CJK/emoji glyph is not two cells, so each wide character is placed at
+        // its own column and the text after it restarts on the grid (its spacer cell is not
+        // drawn as a space, which would push the rest of the line right).
+        let mut segments: Vec<(usize, Vec<TextSpan>)> = Vec::new();
+        let mut seg_start = 0usize;
         let mut spans: Vec<TextSpan> = Vec::new();
-        for (col, cell) in line.cells.iter().enumerate() {
+        let mut col = 0usize;
+        while col < line.cells.len() {
+            let cell = &line.cells[col];
             let mut color = cell.style.fg;
             if cell.style.dim {
                 color = with_alpha(color, 0.6);
+            }
+            let span = |text: String| TextSpan {
+                text,
+                color,
+                bold: cell.style.bold,
+                italic: cell.style.italic,
+            };
+            if cell.wide && !cell.text.is_empty() {
+                segments.push((seg_start, std::mem::take(&mut spans)));
+                segments.push((col, vec![span(cell.text.clone())]));
+                col += 2;
+                seg_start = col;
+                continue;
             }
             let text = if cell.text.is_empty() {
                 " ".to_string()
@@ -294,13 +314,20 @@ fn draw_grid(ctx: &mut Ctx, rect: Rect, state: &ShellState, focused: bool) {
                 {
                     last.text.push_str(&text);
                 }
-                _ => spans.push(TextSpan {
-                    text,
-                    color,
-                    bold: cell.style.bold,
-                    italic: cell.style.italic,
-                }),
+                _ => spans.push(span(text)),
             }
+            col += 1;
+        }
+        segments.push((seg_start, spans));
+        for (start, spans) in segments {
+            if spans.iter().all(|s| s.text.trim().is_empty()) {
+                continue;
+            }
+            let x = rect.x + start as f32 * cw;
+            ctx.scene
+                .spans(Rect::new(x, y, rect.right() - x, ch), font, ch, spans);
+        }
+        for (col, cell) in line.cells.iter().enumerate() {
             if cell.style.underline {
                 ctx.scene.fill(
                     Rect::new(rect.x + col as f32 * cw, y + ch - 2.0, cw, 1.0),
@@ -314,11 +341,6 @@ fn draw_grid(ctx: &mut Ctx, rect: Rect, state: &ShellState, focused: bool) {
                 );
             }
         }
-        let trailing_blank = spans.iter().all(|s| s.text.trim().is_empty());
-        if !trailing_blank {
-            ctx.scene
-                .spans(Rect::new(rect.x, y, rect.w, ch), font, ch, spans);
-        }
     }
 
     // Cursor
@@ -326,6 +348,13 @@ fn draw_grid(ctx: &mut Ctx, rect: Rect, state: &ShellState, focused: bool) {
         if cur.row < rows && cur.shape != CursorShape::Hidden {
             let x = rect.x + cur.col as f32 * cw;
             let y = rect.y + cur.row as f32 * ch;
+            let cell = frame.lines.get(cur.row).and_then(|l| l.cells.get(cur.col));
+            // On a wide character the cursor covers both of its cells.
+            let w = if cell.is_some_and(|c| c.wide) {
+                cw * 2.0
+            } else {
+                cw
+            };
             let color = if focused {
                 t.cursor
             } else {
@@ -334,10 +363,8 @@ fn draw_grid(ctx: &mut Ctx, rect: Rect, state: &ShellState, focused: bool) {
             match cur.shape {
                 CursorShape::Block => {
                     if focused {
-                        ctx.scene.fill(Rect::new(x, y, cw, ch), color);
-                        if let Some(cell) =
-                            frame.lines.get(cur.row).and_then(|l| l.cells.get(cur.col))
-                        {
+                        ctx.scene.fill(Rect::new(x, y, w, ch), color);
+                        if let Some(cell) = cell {
                             if !cell.text.is_empty() {
                                 ctx.scene.text(
                                     Rect::new(x, y, cw * 2.0, ch),
@@ -348,12 +375,10 @@ fn draw_grid(ctx: &mut Ctx, rect: Rect, state: &ShellState, focused: bool) {
                             }
                         }
                     } else {
-                        ctx.scene.stroke(Rect::new(x, y, cw, ch), color, 1.0);
+                        ctx.scene.stroke(Rect::new(x, y, w, ch), color, 1.0);
                     }
                 }
-                CursorShape::Underline => {
-                    ctx.scene.fill(Rect::new(x, y + ch - 2.0, cw, 2.0), color)
-                }
+                CursorShape::Underline => ctx.scene.fill(Rect::new(x, y + ch - 2.0, w, 2.0), color),
                 CursorShape::Beam => ctx.scene.fill(Rect::new(x, y, 2.0, ch), color),
                 CursorShape::Hidden => {}
             }
@@ -373,5 +398,129 @@ fn draw_grid(ctx: &mut Ctx, rect: Rect, state: &ShellState, focused: bool) {
     }
     if frame.bell {
         ctx.scene.stroke(rect, t.warning, 2.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        hit::HitMap,
+        layout::Metrics,
+        scene::Scene,
+        terminal_model::{Cell, CellStyle, Cursor, TerminalLine},
+        theme,
+    };
+
+    fn line(text: &str, s: &ShellState) -> TerminalLine {
+        let style = CellStyle {
+            fg: s.theme.text_primary,
+            bg: s.theme.terminal_bg,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikeout: false,
+            dim: false,
+        };
+        let mut cells = Vec::new();
+        for ch in text.chars() {
+            let wide = matches!(ch, '日' | '本' | '😀');
+            cells.push(Cell {
+                text: ch.to_string(),
+                style,
+                wide,
+            });
+            if wide {
+                cells.push(Cell {
+                    text: String::new(),
+                    style,
+                    wide: false,
+                });
+            }
+        }
+        TerminalLine { cells }
+    }
+
+    fn render(s: &ShellState) -> (Scene, Rect) {
+        let mut scene = Scene::new(800.0, 400.0, [0.0; 4]);
+        let mut hits = HitMap::default();
+        let rect = Rect::new(10.0, 20.0, 600.0, 300.0);
+        {
+            let mut ctx = Ctx {
+                scene: &mut scene,
+                hits: &mut hits,
+                theme: &s.theme,
+                metrics: &s.metrics,
+                pulse: 0.5,
+            };
+            draw_grid(&mut ctx, rect, s, true);
+        }
+        (scene, rect)
+    }
+
+    fn state(text: &str) -> ShellState {
+        let mut s = ShellState::new(theme::builtin_edex(), Metrics::default());
+        s.terminal.frame.lines = vec![line(text, &s)];
+        s
+    }
+
+    #[test]
+    fn text_after_a_wide_character_starts_at_its_grid_column() {
+        let s = state("a日b😀cd");
+        let (scene, rect) = render(&s);
+        let cw = s.metrics.cell_w;
+        let runs: Vec<(f32, String)> = scene
+            .texts
+            .iter()
+            .map(|t| {
+                (
+                    ((t.bounds.x - rect.x) / cw).round(),
+                    t.spans.iter().map(|s| s.text.as_str()).collect(),
+                )
+            })
+            .collect();
+        // Columns: a=0, 日=1-2, b=3, 😀=4-5, cd=6-7. No spacer is drawn as a space.
+        assert_eq!(
+            runs,
+            vec![
+                (0.0, "a".to_string()),
+                (1.0, "日".to_string()),
+                (3.0, "b".to_string()),
+                (4.0, "😀".to_string()),
+                (6.0, "cd".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn line_without_wide_characters_is_one_run() {
+        let s = state("hello world");
+        let (scene, rect) = render(&s);
+        assert_eq!(scene.texts.len(), 1);
+        assert_eq!(scene.texts[0].bounds.x, rect.x);
+        assert_eq!(scene.texts[0].spans[0].text, "hello world");
+    }
+
+    #[test]
+    fn block_cursor_on_a_wide_character_covers_both_cells() {
+        let mut s = state("日x");
+        let cw = s.metrics.cell_w;
+        let cursor_at = |s: &mut ShellState, col| {
+            s.terminal.frame.cursor = Some(Cursor {
+                col,
+                row: 0,
+                shape: CursorShape::Block,
+            });
+            let (scene, _) = render(s);
+            let cursor = s.theme.cursor;
+            scene
+                .rects
+                .iter()
+                .find(|r| r.fill == cursor)
+                .map(|r| r.rect.w)
+                .unwrap()
+        };
+        assert_eq!(cursor_at(&mut s, 0), cw * 2.0);
+        assert_eq!(cursor_at(&mut s, 2), cw);
     }
 }
