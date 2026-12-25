@@ -577,6 +577,7 @@ fn filesystem() -> FilesystemPanel {
         drop_target: None,
         show_dotfiles: false,
         max_visible: 30,
+        view_rows: Default::default(),
         error: None,
     }
 }

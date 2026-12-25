@@ -25,6 +25,10 @@ pub struct FilesystemPanel {
     pub scroll_offset: usize,
     pub show_dotfiles: bool,
     pub max_visible: usize,
+    /// Rows the panel actually had room for when it was last drawn (0 = not drawn yet). The
+    /// drawing code records it so keyboard and wheel scrolling keep the selection on screen
+    /// and can reach the last entries whatever the panel's height.
+    pub view_rows: std::cell::Cell<usize>,
     pub error: Option<String>,
     /// Entries picked with Ctrl/Shift+click (a drag takes all of them).
     pub marked: std::collections::BTreeSet<PathBuf>,
@@ -55,6 +59,7 @@ impl FilesystemPanel {
             scroll_offset: 0,
             show_dotfiles: false,
             max_visible: 30,
+            view_rows: Default::default(),
             error: None,
             marked: Default::default(),
             drop_target: None,
@@ -63,7 +68,18 @@ impl FilesystemPanel {
         panel
     }
 
+    /// Rows shown at once: what the panel last had room for, else `max_visible`.
+    pub fn rows(&self) -> usize {
+        match self.view_rows.get() {
+            0 => self.max_visible.max(1),
+            n => n,
+        }
+    }
+
     pub fn refresh(&mut self) {
+        // Keep the same entry selected when the listing changes under it (a drop, a move,
+        // F5), not whatever lands at its old index.
+        let keep = self.entries.get(self.selected).map(|e| e.path.clone());
         let cwd = self.cwd.clone();
         self.marked
             .retain(|p| p.parent() == Some(cwd.as_path()) && p.exists());
@@ -113,6 +129,9 @@ impl FilesystemPanel {
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
         self.entries = entries;
+        if let Some(i) = keep.and_then(|k| self.entries.iter().position(|e| e.path == k)) {
+            self.selected = i;
+        }
         self.selected = self.selected.min(self.entries.len().saturating_sub(1));
         self.clamp_scroll();
     }
@@ -132,7 +151,7 @@ impl FilesystemPanel {
     }
 
     pub fn page(&mut self, delta: i32) {
-        let step = self.max_visible.max(1) as i32;
+        let step = self.rows() as i32;
         let target = (self.selected as i32 + delta * step)
             .clamp(0, self.entries.len().saturating_sub(1) as i32);
         self.selected = target as usize;
@@ -140,7 +159,7 @@ impl FilesystemPanel {
     }
 
     pub fn scroll_by(&mut self, delta: i32) {
-        let max_offset = self.entries.len().saturating_sub(self.max_visible);
+        let max_offset = self.entries.len().saturating_sub(self.rows());
         self.scroll_offset =
             (self.scroll_offset as i32 + delta).clamp(0, max_offset as i32) as usize;
     }
@@ -211,7 +230,7 @@ impl FilesystemPanel {
     }
 
     pub fn visible_entries(&self) -> &[FsEntry] {
-        let end = (self.scroll_offset + self.max_visible).min(self.entries.len());
+        let end = (self.scroll_offset + self.rows()).min(self.entries.len());
         &self.entries[self.scroll_offset.min(end)..end]
     }
 
@@ -259,15 +278,16 @@ impl FilesystemPanel {
     pub fn selected_visible_index(&self) -> Option<usize> {
         self.selected
             .checked_sub(self.scroll_offset)
-            .filter(|i| *i < self.max_visible)
+            .filter(|i| *i < self.rows())
     }
 
     fn clamp_scroll(&mut self) {
         if self.selected < self.scroll_offset {
             self.scroll_offset = self.selected;
         }
-        if self.selected >= self.scroll_offset + self.max_visible {
-            self.scroll_offset = self.selected + 1 - self.max_visible;
+        let rows = self.rows();
+        if self.selected >= self.scroll_offset + rows {
+            self.scroll_offset = self.selected + 1 - rows;
         }
     }
 }
@@ -357,5 +377,68 @@ mod tests {
         assert_eq!(panel.entries[panel.selected].name, "sub");
         assert_eq!(format_size(2048), "2K");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A fresh scratch directory (removed when dropped).
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("edex-fs-{tag}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn scrolling_follows_the_rows_drawn() {
+        let dir = Scratch::new("rows");
+        for i in 0..40 {
+            fs::write(dir.path().join(format!("f{i:02}")), "x").unwrap();
+        }
+        let mut panel = FilesystemPanel::at(dir.path().to_path_buf());
+        // The panel only had room for 10 rows (max_visible stays at its default 30).
+        panel.view_rows.set(10);
+        panel.scroll_by(1000);
+        assert_eq!(panel.scroll_offset, 30, "the last entries are reachable");
+        assert_eq!(panel.visible_entries().len(), 10);
+        panel.scroll_by(-1000);
+        for _ in 0..15 {
+            panel.navigate_down();
+        }
+        assert_eq!(panel.selected, 15);
+        assert_eq!(
+            panel.selected_visible_index(),
+            Some(9),
+            "selection stays on screen"
+        );
+    }
+
+    #[test]
+    fn refresh_keeps_the_selected_entry() {
+        let dir = Scratch::new("keep");
+        for n in ["b", "d", "f"] {
+            fs::write(dir.path().join(n), "x").unwrap();
+        }
+        let mut panel = FilesystemPanel::at(dir.path().to_path_buf());
+        panel.selected = 1;
+        assert_eq!(panel.entries[1].name, "d");
+        fs::write(dir.path().join("a"), "x").unwrap();
+        panel.refresh();
+        assert_eq!(panel.entries[panel.selected].name, "d");
+        // The selected entry went away: the index is kept (clamped).
+        fs::remove_file(dir.path().join("d")).unwrap();
+        fs::remove_file(dir.path().join("f")).unwrap();
+        panel.refresh();
+        assert_eq!(panel.selected, 1);
+        assert_eq!(panel.entries[panel.selected].name, "b");
     }
 }
