@@ -1,3 +1,9 @@
+edex-de (4.14.1-1) unstable; urgency=medium
+
+  * The Aetheris window opens with the thread list and the inspector shown.
+
+ -- eDEX-OS <edex-de@github.com>  Fri, 25 Dec 2026 07:00:00 +0000
+
 edex-de (4.14.0-1) unstable; urgency=medium
 
   * The Aetheris app rebuilt like the Aetheris web app: tree sidebar, turns, inspector, Settings.
