@@ -2,6 +2,8 @@
 //! epoch, and the rejections (bad signature, unregistered pair, half registration).
 
 use futures_util::{SinkExt, StreamExt};
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message as Ws;
@@ -184,11 +186,20 @@ async fn stale_connection_ending_keeps_the_new_epoch() {
     assert_eq!(e["present"], true);
     assert_eq!(text(&mut p).await["epoch"], e["epoch"]);
 
-    // Bytes from the replaced connection go nowhere.
-    old.send(Ws::Binary(vec![7u8].into())).await.unwrap();
-    // The old connection finally dies: no new epoch, the live one keeps flowing.
-    old.close(None).await.unwrap();
-    while old.next().await.is_some() {}
+    // The relay closes the replaced connection (it may be half-open and linger otherwise), and
+    // its end starts no new epoch: the next thing the laptop gets is the live session's bytes.
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match old.next().await {
+                Some(Ok(Ws::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the replaced connection stayed open");
+    drop(old);
+    tokio::time::sleep(Duration::from_millis(200)).await;
     p.send(Ws::Binary(vec![1u8, 2].into())).await.unwrap();
     assert_eq!(
         l.next().await.unwrap().unwrap(),
@@ -196,11 +207,103 @@ async fn stale_connection_ending_keeps_the_new_epoch() {
     );
 }
 
+/// Short reaper timers for the tests.
+fn quick() -> link_relay::Limits {
+    link_relay::Limits {
+        idle: Duration::from_millis(300),
+        idle_grace: Duration::from_millis(300),
+        auth: Duration::from_millis(300),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_silent_member_is_pinged_then_reaped() {
+    let url = start_with(quick()).await;
+    let id = link_proto::pairing::rendezvous_id("7k3mq9xw2p");
+    let (mut a, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let (mut b, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let _ = text(&mut a).await;
+    let _ = text(&mut b).await;
+    send(&mut a, json!({"t":"rendezvous","id": id})).await;
+    assert_eq!(text(&mut a).await["present"], false);
+    send(&mut b, json!({"t":"rendezvous","id": id})).await;
+    assert_eq!(text(&mut a).await["present"], true);
+    // b stops reading (a dead phone: it never answers the relay's ping); a keeps reading, so
+    // its client answers the pings and it stays. The relay reaps b and tells a.
+    let gone = tokio::time::timeout(Duration::from_secs(5), text(&mut a))
+        .await
+        .expect("the silent member was never reaped");
+    assert_eq!(gone["present"], false);
+    // a outlives several idle periods, answering pings only, and still talks to the relay.
+    let quiet = tokio::time::timeout(Duration::from_millis(1500), async {
+        loop {
+            match a.next().await {
+                Some(Ok(Ws::Ping(_))) => {}
+                other => return other,
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err(), "the live member got {quiet:?}");
+    send(&mut a, json!({"t":"nonsense"})).await;
+    assert_eq!(text(&mut a).await["code"], "unknown");
+    drop(b);
+}
+
+#[tokio::test]
+async fn a_connection_that_never_authenticates_is_closed() {
+    let url = start_with(quick()).await;
+    let (mut c, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    assert_eq!(text(&mut c).await["t"], "challenge");
+    let closed = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match c.next().await {
+                Some(Ok(Ws::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(closed.is_ok(), "an anonymous connection was held open");
+}
+
+#[tokio::test]
+async fn an_unchanged_registration_is_not_rewritten() {
+    let dir = std::env::temp_dir().join(format!(
+        "edex-relay-test-{}-{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("registrations.json");
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/v1", l.local_addr().unwrap());
+    tokio::spawn(link_relay::Server::new(Some(state.clone()), Default::default()).serve_on(l));
+    let laptop = link_net::Identity::generate("laptop").unwrap();
+    let phone = link_net::Identity::generate("phone").unwrap();
+    let pid = link_proto::pairing::pair_id(&laptop.fp, &phone.fp).unwrap();
+    let mut c = authed(&url, &laptop).await;
+    let reg = json!({"t":"register","pair_id": pid,"peer_fp": phone.fp});
+    send(&mut c, reg.clone()).await;
+    assert_eq!(text(&mut c).await["t"], "registered");
+    assert!(state.exists());
+    std::fs::remove_file(&state).unwrap();
+    send(&mut c, reg).await;
+    assert_eq!(text(&mut c).await["t"], "registered");
+    assert!(
+        !state.exists(),
+        "an unchanged registration was written again"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn over_the_rate_limit_is_slowed_not_dropped() {
     let url = start_with(link_relay::Limits {
         rate: 200_000.0,
         burst: 50_000.0,
+        ..Default::default()
     })
     .await;
     let laptop = link_net::Identity::generate("laptop").unwrap();
@@ -210,7 +313,7 @@ async fn over_the_rate_limit_is_slowed_not_dropped() {
         p.send(Ws::Binary(vec![i; 40_000].into())).await.unwrap();
     }
     for i in 0..4u8 {
-        let got = tokio::time::timeout(std::time::Duration::from_secs(5), l.next())
+        let got = tokio::time::timeout(Duration::from_secs(5), l.next())
             .await
             .expect("a throttled message was dropped");
         assert_eq!(got.unwrap().unwrap(), Ws::Binary(vec![i; 40_000].into()));

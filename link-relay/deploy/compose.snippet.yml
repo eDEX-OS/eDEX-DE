@@ -18,6 +18,11 @@ services:
       EDEX_RELAY_STATE: /data/registrations.json
       # Per-pair bandwidth cap in bytes/s (default 4 MiB/s, burst 16 MiB).
       # EDEX_RELAY_RATE: "4194304"
+      # Idle reaper: ping a silent connection after this many seconds, close it 30 s later
+      # (default 330; keep it under the proxy's idle timeout, 600 s on NPM).
+      # EDEX_RELAY_IDLE_S: "330"
+      # Seconds a new connection has to authenticate or join a rendezvous (default 15).
+      # EDEX_RELAY_AUTH_S: "15"
     volumes:
       - edex-link-relay:/data
     # Join the network NPM reaches the other containers on.
