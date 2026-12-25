@@ -1167,6 +1167,56 @@ mod tests {
         assert_eq!(frame.selection, vec![(0, 0, 3)]);
     }
 
+    fn plain_frame(term: &Term<VoidListener>) -> TerminalFrame {
+        frame::build_frame(
+            term,
+            &palette(),
+            &frame::FrameOptions {
+                cursor_visible: true,
+                focused: true,
+                bell: false,
+                exited: None,
+                title: String::new(),
+            },
+        )
+    }
+
+    /// A coloured, underlined wide character paints its background and underline over both
+    /// of its cells, not just the left half.
+    #[test]
+    fn wide_character_spacer_keeps_background_and_underline() {
+        let term = term_with("\x1b[4;41m日\x1b[0mx".as_bytes(), 10, 2);
+        let frame = plain_frame(&term);
+        let red = [0.5, 0.5, 0.5, 1.0];
+        let (left, right) = (&frame.lines[0].cells[0], &frame.lines[0].cells[1]);
+        assert!(left.wide);
+        assert_eq!(left.style.bg, red);
+        assert_eq!(right.text, "");
+        assert_eq!(right.style.bg, red);
+        assert!(right.style.underline);
+        // Inverse video swaps the spacer too.
+        let term = term_with("\x1b[7m日".as_bytes(), 10, 2);
+        let frame = plain_frame(&term);
+        assert_eq!(frame.lines[0].cells[1].style.bg, palette().fg);
+        assert_eq!(frame.lines[0].cells[2].style.bg, palette().bg);
+    }
+
+    /// Bold text in colours 0-7 uses the bright colour, including an OSC 4 override of it.
+    #[test]
+    fn bold_low_colours_use_the_bright_osc4_override() {
+        let term = term_with(
+            b"\x1b]4;9;rgb:ff/00/00\x07\x1b]4;1;rgb:00/ff/00\x07\x1b[1;31mA\x1b[38;5;1mB\x1b[0;31mC",
+            10,
+            2,
+        );
+        let frame = plain_frame(&term);
+        let cells = &frame.lines[0].cells;
+        assert_eq!(cells[0].style.fg, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(cells[1].style.fg, [1.0, 0.0, 0.0, 1.0]);
+        // Not bold: the colour 1 override applies.
+        assert_eq!(cells[2].style.fg, [0.0, 1.0, 0.0, 1.0]);
+    }
+
     #[test]
     fn spawns_a_real_shell_and_reads_output() {
         let (tx, rx) = std::sync::mpsc::channel::<TermEvent>();
