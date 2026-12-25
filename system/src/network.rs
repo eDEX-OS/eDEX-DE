@@ -149,8 +149,13 @@ pub fn query(r: &dyn CommandRunner, rescan: bool) -> NetworkState {
                 if net.in_use {
                     st.active_ssid = Some(net.ssid.clone());
                 }
-                if !st.networks.iter().any(|n| n.ssid == net.ssid) {
-                    st.networks.push(net);
+                // One row per SSID. nmcli sorts by signal, so the access point actually in use
+                // (roaming, mesh, a weaker band) can come after a stronger one of the same
+                // network; keep the row marked in use so it offers DISCONNECT, not CONNECT.
+                match st.networks.iter_mut().find(|n| n.ssid == net.ssid) {
+                    Some(n) if net.in_use && !n.in_use => *n = net,
+                    Some(_) => {}
+                    None => st.networks.push(net),
                 }
             }
             st.networks
@@ -577,6 +582,26 @@ mod tests {
         assert_eq!(s.vpn_connections[1].name, "Work VPN");
         assert!(!s.vpn_connections[0].autoconnect);
         assert_eq!(s.connections.len(), 2);
+    }
+
+    #[test]
+    fn in_use_access_point_listed_after_a_stronger_one_stays_in_use() {
+        // Real nmcli order: sorted by signal, the connected BSSID is not first.
+        let r = FakeRunner::default()
+            .with(
+                "nmcli -t -f STATE,CONNECTIVITY,WIFI-HW,WIFI general",
+                "connected:full:enabled:enabled\n",
+            )
+            .with(
+                "nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY,BSSID device wifi list",
+                " :Home:84:WPA2:AA\\:01\n*:Home:51:WPA2:AA\\:02\n :Cafe:40:--:CC\\:DD\n",
+            );
+        let s = query(&r, false);
+        assert_eq!(s.networks.len(), 2);
+        assert_eq!(s.networks[0].ssid, "Home");
+        assert!(s.networks[0].in_use);
+        assert_eq!(s.networks[0].bssid, "AA:02");
+        assert_eq!(s.active_ssid.as_deref(), Some("Home"));
     }
 
     #[test]
