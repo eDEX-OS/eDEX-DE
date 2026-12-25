@@ -124,6 +124,12 @@ pub(crate) fn status_error(status: u16, body: &str) -> Error {
     });
     match status {
         401 => Error::Unauthorized,
+        // "Confirm with your passkey" (a grant a device can't make): keep the server's words.
+        403 if field("scope").is_none()
+            && parsed.as_ref().and_then(|v| v.get("reauth")).and_then(Value::as_bool) == Some(true) =>
+        {
+            Error::Http(403, message)
+        }
         403 => Error::Forbidden {
             scope: field("scope"),
         },
@@ -148,7 +154,7 @@ fn check(mut resp: Response<Body>) -> Result<Response<Body>> {
     Err(status_error(status, &body))
 }
 
-fn read_json<T: DeserializeOwned>(mut resp: Response<Body>) -> Result<T> {
+pub(crate) fn read_json<T: DeserializeOwned>(mut resp: Response<Body>) -> Result<T> {
     let bytes = resp
         .body_mut()
         .with_config()
@@ -239,18 +245,27 @@ impl Client {
         }
     }
 
-    fn get(&self, path: &str) -> Result<Response<Body>> {
+    pub(crate) fn get(&self, path: &str) -> Result<Response<Body>> {
         let req = self
             .auth(self.agent.get(self.url(path)))
             .header("Accept", "application/json");
         check(req.call().map_err(network)?)
     }
 
-    fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+    pub(crate) fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         read_json(self.get(path)?)
     }
 
-    fn post_json(&self, path: &str, body: &Value) -> Result<Response<Body>> {
+    pub(crate) fn put_json(&self, path: &str, body: &Value) -> Result<Response<Body>> {
+        let bytes = serde_json::to_vec(body).map_err(|e| Error::Parse(e.to_string()))?;
+        let req = self
+            .auth(self.agent.put(self.url(path)))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json");
+        check(req.send(&bytes[..]).map_err(network)?)
+    }
+
+    pub(crate) fn post_json(&self, path: &str, body: &Value) -> Result<Response<Body>> {
         let bytes = serde_json::to_vec(body).map_err(|e| Error::Parse(e.to_string()))?;
         let req = self
             .auth(self.agent.post(self.url(path)))
@@ -308,7 +323,7 @@ impl Client {
 
     /// `GET /api/a/threads`: `main` first, then projects by last activity, archived ones last.
     pub fn threads(&self) -> Result<Vec<Thread>> {
-        Ok(self.get_json::<ThreadsBody>("/api/a/threads")?.threads)
+        Ok(self.get_json::<ThreadsBody>("/api/a/threads?rooms=1")?.threads)
     }
 
     /// `GET /api/a/threads/{id}/events`: up to `limit` (1–500) events older than `before` (or the
