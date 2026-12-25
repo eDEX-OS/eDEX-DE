@@ -224,4 +224,53 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&gatt_payload(0)).unwrap();
         assert_eq!(v, serde_json::json!({"v": 1, "psm": 0}));
     }
+
+    /// Real BlueZ: registers the GATT service, advertises a rotating id for a few seconds and
+    /// binds an L2CAP CoC listener, then removes everything. `EDEX_LINK_HW_TESTS=1 cargo test`.
+    #[tokio::test]
+    async fn real_advert_gatt_and_l2cap() {
+        if std::env::var("EDEX_LINK_HW_TESTS").is_err() {
+            return;
+        }
+        let session = bluer::Session::new().await.expect("bluez");
+        let adapter = session.default_adapter().await.expect("adapter");
+        let service: bluer::Uuid = link_proto::BLE_SERVICE_UUID.parse().unwrap();
+        let chr: bluer::Uuid = link_proto::BLE_INFO_CHAR_UUID.parse().unwrap();
+        let l2 = bluer::l2cap::StreamListener::bind(bluer::l2cap::SocketAddr::any_le())
+            .await
+            .expect("l2cap bind");
+        let psm = l2.as_ref().local_addr().expect("local addr").psm;
+        eprintln!("L2CAP CoC psm: {psm}");
+        assert!(psm >= 0x80, "dynamic LE PSM");
+        use bluer::gatt::local::*;
+        let app = Application {
+            services: vec![Service {
+                uuid: service,
+                primary: true,
+                characteristics: vec![Characteristic {
+                    uuid: chr,
+                    read: Some(CharacteristicRead {
+                        read: true,
+                        fun: Box::new(move |_| Box::pin(async move { Ok(gatt_payload(psm)) })),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let gatt = adapter.serve_gatt_application(app).await.expect("gatt");
+        let data = service_data(&"ab".repeat(32), unix_ms() / 1000).unwrap();
+        let adv = bluer::adv::Advertisement {
+            advertisement_type: bluer::adv::Type::Peripheral,
+            service_data: BTreeMap::from([(service, data.clone())]),
+            ..Default::default()
+        };
+        let h = adapter.advertise(adv).await.expect("advertise");
+        eprintln!("advertising {data:02x?}; GATT up");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        drop(h);
+        drop(gatt);
+    }
 }
