@@ -449,7 +449,9 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
                     if let Some(row) = v.rows.get(v.selected) {
                         let id = row.id;
                         app.store.history.retain(|h| h.id != id);
-                        app.store.dismiss(id);
+                        if app.store.dismiss(id) {
+                            crate::link::toast_closed(app, platform, id, true);
+                        }
                         refresh_notifications(app);
                         crate::status::sync_toasts(app);
                         app.sync_toast_surface(platform);
@@ -525,6 +527,7 @@ pub fn clear_notifications(app: &mut App, platform: &mut Platform<AppEvent>) {
         if let Some(s) = &app.notif_server {
             s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
         }
+        crate::link::toast_closed(app, platform, id, true);
     }
     app.store.clear_history();
     refresh_notifications(app);

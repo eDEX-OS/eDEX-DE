@@ -224,6 +224,8 @@ impl Files {
                 xfer_id: h.xfer_id.clone(),
                 received: t.received,
             })));
+            out.push(Out::Event(serde_json::json!({"event": "file.receiving",
+                "xfer_id": h.xfer_id, "received": t.received, "size": t.offer.size})));
         }
         if t.received == t.offer.size {
             out.extend(self.finish(&h.xfer_id));
@@ -388,7 +390,8 @@ impl Files {
             )));
         }
         vec![Out::Event(
-            serde_json::json!({"event": "file.sending", "xfer_id": a.xfer_id, "offset": a.offset, "size": o.size}),
+            serde_json::json!({"event": "file.sending", "xfer_id": a.xfer_id, "offset": a.offset, "size": o.size,
+                "name": o.path.file_name().map(|n| n.to_string_lossy().to_string())}),
         )]
     }
 

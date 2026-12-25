@@ -1324,6 +1324,20 @@ impl Manager {
                 .await;
                 json!({"ok": true, "xfer_id": xfer})
             }
+            // Stop "find my laptop" from the laptop (the shell's Stop button); the phone hears so.
+            "find.stop" => {
+                if let Some(r) = &self.ringer {
+                    r.set(false);
+                }
+                if let Some(fp) = self.first_fp() {
+                    self.send_msg(
+                        &fp,
+                        Message::FindState(link_proto::FindState { ringing: false }),
+                    )
+                    .await;
+                }
+                json!({"ok": true})
+            }
             // Any feature message to the phone: {"cmd":"send","t":"find.ring","b":{"on":true}}.
             "send" => {
                 let Some(fp) = self.first_fp() else {

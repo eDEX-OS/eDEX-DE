@@ -53,6 +53,11 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, surface: SurfaceId,
     {
         return;
     }
+    // An inline reply typed in a phone toast (the toast surface holds the keyboard meanwhile).
+    if crate::link::replying(app) && platform.surface_role(surface) == Some(SurfaceRole::Toast) {
+        crate::link::reply_key(app, platform, &key);
+        return;
+    }
     if platform.surface_role(surface) == Some(SurfaceRole::Overlay) || app.state.overlay.is_some() {
         crate::overlays::key(app, platform, &key);
         app.mark_overlay_dirty();
@@ -662,6 +667,10 @@ pub fn toast_action(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, i
         }
         return true;
     }
+    if key.starts_with("link:") {
+        crate::link::toast_action(app, platform, id, &key);
+        return true;
+    }
     if key.starts_with("ae:") {
         app.store.dismiss(id);
         crate::aetheris::notification_action(app, platform, &key);
@@ -684,6 +693,7 @@ fn toast_click(app: &mut App, platform: &mut Platform<AppEvent>, target: HitTarg
                 if let Some(s) = &app.notif_server {
                     s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
                 }
+                crate::link::toast_closed(app, platform, id, true);
             }
         }
         HitTarget::ToastAction(id, idx) => {

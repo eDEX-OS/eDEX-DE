@@ -321,7 +321,17 @@ pub fn sync_status(app: &mut App) {
     };
 }
 
-fn media_cmd_on(app: &App, cmd: &str) {
+fn media_cmd_on(app: &mut App, cmd: &str) {
+    // A phone session in the MEDIA panel: the control goes to the phone.
+    if let Some(id) = app.state.media.as_ref().and_then(|m| m.phone.clone()) {
+        let action = match cmd {
+            "next" => "next",
+            "previous" => "prev",
+            _ => "toggle",
+        };
+        crate::link::phone_media(app, &id, action, None);
+        return;
+    }
     if let Some(bus) = &app.bus {
         match cmd {
             "next" => bus.next(None),
@@ -340,6 +350,7 @@ pub fn on_bus(app: &mut App, ev: desktop_bus::BusEvent) {
         BusEvent::MediaChanged(m) => {
             app.desktop.mpris = Some(m);
             sync_media(app);
+            crate::link::laptop_media_changed(app);
             let _ = PlaybackStatus::Playing;
         }
         BusEvent::TrayChanged(t) => {
@@ -466,9 +477,12 @@ pub fn sync_media(app: &mut App) {
             position: Some(p.position_now().as_secs_f64()),
             length: p.length.map(|l| l.as_secs_f64()),
             art: art.clone(),
+            phone: None,
         })
     });
-    app.state.media = view;
+    // Phone media sessions (eDEX Link) are a source too: shown when no laptop player plays.
+    let phone = crate::link::phone_media_view(app, view.as_ref().map(|v| v.playing));
+    app.state.media = phone.or(view);
 }
 
 /// Left click on a tray icon: activate (or open its menu); right click: the menu.

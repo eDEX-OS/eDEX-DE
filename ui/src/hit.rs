@@ -142,6 +142,41 @@ pub enum LinkAction {
     Area,
     /// Sign in to Google and pair Google Messages for texts.
     PairTexts,
+    /// Action `a` of mirrored notification `i` (`LinkView::notifs`). An input action sends the
+    /// reply box's text (`LinkView::input`).
+    NotifAction(usize, usize),
+    /// Dismiss mirrored notification `i` (here and on the phone).
+    NotifDismiss(usize),
+    /// A control for phone media session `i` (`LinkView::media`).
+    Media(usize, LinkMediaKey),
+    /// Seek phone media session `i` to a position in seconds.
+    MediaSeek(usize, u32),
+    /// Stop this laptop ringing (find my laptop).
+    StopLaptopRing,
+    /// Silence the phone's ringing call.
+    SilenceCall,
+}
+
+/// Media controls for a phone session (`media.control` actions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkMediaKey {
+    Play,
+    Pause,
+    Toggle,
+    Next,
+    Prev,
+}
+
+impl LinkMediaKey {
+    pub fn action(self) -> &'static str {
+        match self {
+            LinkMediaKey::Play => "play",
+            LinkMediaKey::Pause => "pause",
+            LinkMediaKey::Toggle => "toggle",
+            LinkMediaKey::Next => "next",
+            LinkMediaKey::Prev => "prev",
+        }
+    }
 }
 
 /// What a pointer position resolves to.

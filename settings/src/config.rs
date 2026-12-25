@@ -317,11 +317,28 @@ impl Default for Privacy {
 }
 
 /// eDEX Link: the phone link (daemon `edex-linkd`).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Link {
     /// Run `edex-linkd` (texts, notifications, files, clipboard with the paired phone).
     pub enabled: bool,
+    /// Phone apps whose notifications are not mirrored (package name or app name, any case).
+    pub notif_blocked_apps: Vec<String>,
+    /// Pause laptop media while the phone rings, and resume what was paused afterwards.
+    pub call_pause_media: bool,
+    /// Send text copied on the laptop to the phone's clipboard automatically.
+    pub clipboard_auto: bool,
+}
+
+impl Default for Link {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            notif_blocked_apps: Vec::new(),
+            call_pause_media: true,
+            clipboard_auto: true,
+        }
+    }
 }
 
 /// Wispr Flow dictation. Wispr runs stock (its own hotkey, recording and text insertion); eDEX
