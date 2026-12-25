@@ -2,6 +2,7 @@
 //! `edex-de ipc …` talks to a running shell.
 
 mod aetheris;
+mod aetheris_control;
 mod aetheris_ui;
 mod aetheris_view;
 mod app;

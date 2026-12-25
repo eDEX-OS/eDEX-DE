@@ -664,6 +664,9 @@ pub fn click(
             HitTarget::Sidebar(ui::hit::SidebarItem::AeInput) => {
                 crate::aetheris_ui::overlay_input_click(app, platform, x, y)
             }
+            HitTarget::Sidebar(ui::hit::SidebarItem::Ae(ui::hit::AeHit::Splitter(id))) => {
+                crate::aetheris_ui::splitter_press(app, id, x)
+            }
             HitTarget::Sidebar(item) => {
                 crate::desktop::sidebar_click(app, platform, item, x, None);
             }

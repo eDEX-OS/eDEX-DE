@@ -53,6 +53,11 @@ pub enum AeEvent {
     Presence(aetheris_client::Presence),
     /// The answer to the check before held-back toasts (`None`: unreachable or unreadable).
     PresenceChecked(Option<aetheris_client::Presence>),
+    /// `GET control`: the owner controls' state (`None`: the backend has no control routes).
+    Control(Option<aetheris_client::control::ControlState>),
+    /// An owner control finished (`hold:stop`, `hold:resume`, `stop-agents`, `read-now`): its
+    /// result line and whether it failed.
+    ControlDone(String, bool),
 }
 
 /// A toast waiting for the presence check.
@@ -77,6 +82,8 @@ pub struct AeState {
     pub states: HashMap<String, ThreadState>,
     /// The owner's view toggles (expanded turns, open thinking, folded groups, …).
     pub toggles: crate::aetheris_view::Toggles,
+    /// The wide window's column drag in progress (see `aetheris_ui::splitter_press`).
+    pub split: crate::aetheris_ui::SplitDrag,
     /// The newest event id the owner has seen per thread (unread marks).
     read_marks: Option<HashMap<String, u64>>,
     /// Event ids applied to notifications (live and history overlap).
@@ -104,6 +111,11 @@ pub struct AeState {
     /// A `GET /api/device/presence` is in flight; toasts wait for it here.
     presence_checking: bool,
     held_back: Vec<PendingToast>,
+    /// The owner controls (`GET control`, `control` events), when the backend has them; the
+    /// last poll; the control request in flight.
+    pub control: Option<aetheris_client::control::ControlState>,
+    pub control_polled: Option<std::time::Instant>,
+    pub control_working: Option<String>,
 }
 
 impl AeState {
@@ -194,6 +206,7 @@ pub fn touch(app: &mut App) {
 /// Once a second: retry the thread list and history after a network error.
 pub fn retry_tick(app: &mut App) {
     crate::forms::ae_settings::tick(app);
+    crate::aetheris_control::tick(app);
     if app
         .ae
         .retry_at
@@ -295,6 +308,8 @@ pub fn start(app: &mut App) {
     // The wide window opens like the website's workspace: rail and inspector shown.
     app.state.ae.rail_open = true;
     app.state.ae.inspector_open = true;
+    app.state.ae.rail_w = app.config.aetheris.rail_width;
+    app.state.ae.insp_w = app.config.aetheris.inspector_width;
     app.ae.allow = std::fs::read_to_string(allow_path())
         .map(|s| {
             s.lines()
@@ -446,7 +461,7 @@ fn disconnect(app: &mut App) {
     app.state.ae.connected = false;
 }
 
-fn job(app: &App, f: impl FnOnce(&Client) -> Option<AeEvent> + Send + 'static) {
+pub(crate) fn job(app: &App, f: impl FnOnce(&Client) -> Option<AeEvent> + Send + 'static) {
     if let Some(j) = &app.ae.jobs {
         let _ = j.send(Box::new(f));
     }
@@ -636,6 +651,8 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
                 deliver(app, platform, t, hold);
             }
         }
+        AeEvent::Control(c) => crate::aetheris_control::on_state(app, c),
+        AeEvent::ControlDone(text, err) => crate::aetheris_control::on_done(app, text, err),
         AeEvent::Status(s) => app.state.ae.status_line = s,
         AeEvent::Usage(u) => {
             if let Some(m) = app.ae.raw_threads.iter_mut().find(|t| t.kind == "main") {
@@ -697,6 +714,7 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
     }
     if live {
         app.state.ae.last_event = crate::aetheris_view::clock_s(e.ts);
+        crate::aetheris_control::on_event(app, &e);
     }
     // Notifications once per event id (history and replays overlap).
     let fresh = e.id.is_none_or(|id| app.ae.seen.insert(id));
@@ -868,6 +886,7 @@ pub fn rebuild(app: &mut App) {
     }
     ae.counts = aetheris_client::tree::worker_counts(&app.ae.raw_threads);
     ae.usage = v::usage(&app.ae.raw_threads);
+    crate::aetheris_control::rebuild(app);
 }
 
 fn unix_now() -> u64 {

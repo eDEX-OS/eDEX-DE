@@ -81,6 +81,17 @@ pub enum AeHit {
     CopyOutput,
     /// "Jump to…": open (or close) the thread picker.
     Jump,
+    /// Owner controls: "Stop Aetheris" (at once, as the web app), "Resume" (clear the hold),
+    /// "Stop all agents" (asks first) and "Read now" (answer the waiting messages now).
+    StopAetheris,
+    ResumeAetheris,
+    StopAllAgents,
+    ReadNow,
+    /// The confirmation's buttons.
+    ConfirmYes,
+    ConfirmNo,
+    /// Wide layout: a column drag handle (`SPLIT_RAIL` or `SPLIT_INSPECTOR`).
+    Splitter(u8),
 }
 
 /// The thread controls, in `AeHit::Control` order (the website's inspector buttons).

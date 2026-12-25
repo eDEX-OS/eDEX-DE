@@ -3,6 +3,7 @@
 use platform::{KeyInput, Platform};
 use ui::{
     hit::{AeHit, HitTarget, SidebarItem, AE_CONTROLS},
+    overlays::ae_layout::SPLIT_RAIL,
     state::{AeBlock, AeRow, AeScreen},
 };
 use xkbcommon::xkb::keysyms as ks;
@@ -146,9 +147,20 @@ fn ae_click(app: &mut App, platform: &mut Platform<AppEvent>, h: AeHit) {
         AeHit::Control(i) => {
             if let Some(action) = AE_CONTROLS.get(i as usize) {
                 let thread = app.state.ae.thread.clone();
-                crate::aetheris::control(app, &thread, action);
+                if *action == "stop" {
+                    // A hard kill of the worker's process tree: asks first.
+                    crate::aetheris_control::ask_stop_agent(app, &thread);
+                } else {
+                    crate::aetheris::control(app, &thread, action);
+                }
             }
         }
+        AeHit::StopAetheris => crate::aetheris_control::run(app, "hold:stop"),
+        AeHit::ResumeAetheris => crate::aetheris_control::run(app, "hold:resume"),
+        AeHit::StopAllAgents => crate::aetheris_control::ask_stop_all(app),
+        AeHit::ReadNow => crate::aetheris_control::run(app, "read-now"),
+        AeHit::ConfirmYes => crate::aetheris_control::confirm(app),
+        AeHit::ConfirmNo => app.state.ae.confirm = None,
         AeHit::Usage => app.state.ae.usage_open = !app.state.ae.usage_open,
         AeHit::Worker(i) => crate::aetheris::select_thread(app, i),
         AeHit::InspectorOption(q, j) => {
@@ -186,6 +198,104 @@ fn ae_click(app: &mut App, platform: &mut Platform<AppEvent>, h: AeHit) {
         }
         AeHit::Jump => toggle_jump(app),
         AeHit::RailArea | AeHit::InspectorArea => {}
+        // Handled on press with the pointer position (`splitter_press`).
+        AeHit::Splitter(_) => {}
+    }
+}
+
+/// A column drag of the wide window: where it started, and the last press on a handle (for the
+/// double-click that resets a width, like the web app's splitter).
+#[derive(Default)]
+pub struct SplitDrag {
+    start_x: f32,
+    start_w: f32,
+    last_press: Option<(u8, std::time::Instant)>,
+}
+
+const SPLIT_DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// A press on column handle `id` at window x `x`: starts a drag, or (a second press within the
+/// double-click time) resets that column to its default width.
+pub fn splitter_press(app: &mut App, id: u8, x: f64) {
+    let now = std::time::Instant::now();
+    let double = app
+        .ae
+        .split
+        .last_press
+        .is_some_and(|(i, t)| i == id && now.duration_since(t) < SPLIT_DOUBLE_CLICK);
+    if double {
+        app.ae.split.last_press = None;
+        app.state.ae.split_drag = None;
+        if id == SPLIT_RAIL {
+            app.state.ae.rail_w = None;
+        } else {
+            app.state.ae.insp_w = None;
+        }
+        save_widths(app);
+    } else {
+        app.ae.split.last_press = Some((id, now));
+        let (_, rail, insp) = app.state.ae.wide_cols.get();
+        app.ae.split.start_x = x as f32;
+        app.ae.split.start_w = if id == SPLIT_RAIL { rail } else { insp };
+        app.state.ae.split_drag = Some(id);
+    }
+    app.mark_overlay_dirty();
+}
+
+/// Pointer motion over the Aetheris window: drags a column, or tracks the handle under the
+/// pointer. Returns the cursor to show when a handle is involved.
+pub fn splitter_motion(app: &mut App, target: HitTarget, x: f64) -> Option<platform::Cursor> {
+    let ae = &mut app.state.ae;
+    if let Some(id) = ae.split_drag {
+        let (total, rail, insp) = ae.wide_cols.get();
+        let s = &app.ae.split;
+        let other = if id == SPLIT_RAIL { insp } else { rail };
+        let w = ui::overlays::ae_layout::dragged_width(
+            id, s.start_w, s.start_x, x as f32, total, other,
+        );
+        let slot = if id == SPLIT_RAIL {
+            &mut ae.rail_w
+        } else {
+            &mut ae.insp_w
+        };
+        if *slot != Some(w) {
+            *slot = Some(w);
+            app.mark_overlay_dirty();
+        }
+        return Some(platform::Cursor::ColResize);
+    }
+    let hover = match target {
+        HitTarget::Sidebar(SidebarItem::Ae(AeHit::Splitter(id))) => Some(id),
+        _ => None,
+    };
+    if ae.split_hover != hover {
+        ae.split_hover = hover;
+        app.mark_overlay_dirty();
+    }
+    hover.map(|_| platform::Cursor::ColResize)
+}
+
+/// The button went up: ends a column drag and remembers the widths. True when one was dragged.
+pub fn splitter_release(app: &mut App) -> bool {
+    if app.state.ae.split_drag.take().is_none() {
+        return false;
+    }
+    save_widths(app);
+    app.mark_overlay_dirty();
+    true
+}
+
+/// Store the dragged widths in the config (`[aetheris]`), so they survive a restart.
+fn save_widths(app: &mut App) {
+    let (rail, insp) = (app.state.ae.rail_w, app.state.ae.insp_w);
+    let a = &mut app.config.aetheris;
+    if a.rail_width == rail && a.inspector_width == insp {
+        return;
+    }
+    a.rail_width = rail;
+    a.inspector_width = insp;
+    if let Err(e) = settings::save(&app.opts.config_path, &app.config) {
+        tracing::warn!("cannot save config: {e:#}");
     }
 }
 
@@ -381,6 +491,9 @@ pub fn paste_into(ae: &mut ui::state::AetherisView, text: &str) -> Pasted {
 /// used.
 pub fn escape(app: &mut App) -> bool {
     let ae = &mut app.state.ae;
+    if ae.confirm.take().is_some() {
+        return true;
+    }
     if ae.jump.is_some() {
         ae.jump = None;
         crate::aetheris::rebuild(app);
