@@ -307,8 +307,10 @@ pub fn toast_closed(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, b
     }
     if by_user {
         if let Some(req) = logic::dismiss_request(&toast.kind) {
-            if let ToastKind::Notif(key) = &toast.kind {
-                app.state.link.notifs.retain(|n| &n.key != key);
+            match &toast.kind {
+                ToastKind::Notif(key) => app.state.link.notifs.retain(|n| &n.key != key),
+                ToastKind::Find => app.state.link.laptop_ringing = false,
+                _ => {}
             }
             job(app, "notif.dismiss", req);
         }
@@ -709,6 +711,8 @@ fn on_phone(app: &mut App, platform: &mut Platform<AppEvent>, t: &str, b: &Value
             let icon = load_icon(app, &n.pkg, b["icon"].as_str());
             n.icon = (!icon.is_empty()).then(|| icon.clone());
             let toast = logic::notif_toast(&n);
+            // Buttons need time to be reached; plain ones expire like any notification.
+            let timeout = (!toast.acts.is_empty()).then_some(15_000);
             let (key, app_name, title, text) = (
                 n.key.clone(),
                 n.app.clone(),
@@ -725,7 +729,7 @@ fn on_phone(app: &mut App, platform: &mut Platform<AppEvent>, t: &str, b: &Value
                 &title,
                 &text,
                 icon,
-                None,
+                timeout,
             );
         }
         "notif.removed" => {

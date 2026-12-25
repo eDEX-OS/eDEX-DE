@@ -92,9 +92,11 @@ pub fn act_request(kind: &ToastKind, act: &Act, text: Option<&str>) -> Option<Va
     }
 }
 
-/// What dismissing the toast on the laptop sends (mirrored notifications go away on the phone).
+/// What dismissing the toast on the laptop sends (mirrored notifications go away on the phone;
+/// dismissing "find my laptop" stops the ringing).
 pub fn dismiss_request(kind: &ToastKind) -> Option<Value> {
     match kind {
+        ToastKind::Find => Some(json!({"cmd": "find.stop"})),
         ToastKind::Notif(key) => {
             Some(json!({"cmd": "send", "t": "notif.dismiss", "b": {"key": key}}))
         }
@@ -579,6 +581,14 @@ mod tests {
         assert_eq!(
             act_request(&f.kind, &f.acts[0].0, None).unwrap(),
             json!({"cmd": "find.stop"})
+        );
+        assert_eq!(
+            dismiss_request(&f.kind).unwrap(),
+            json!({"cmd": "find.stop"})
+        );
+        assert!(
+            dismiss_request(&c.kind).is_none(),
+            "dismissing a call leaves it ringing"
         );
     }
 
