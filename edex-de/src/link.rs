@@ -155,6 +155,7 @@ fn notify(app: &mut App, platform: &mut Platform<AppEvent>, source: &str, title:
         timeout_ms: None,
         progress: None,
         transient: false,
+        resident: false,
         desktop_entry: None,
         created: Instant::now(),
         wall_time: 0,

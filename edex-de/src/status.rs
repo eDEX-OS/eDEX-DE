@@ -192,6 +192,7 @@ pub fn push_local_notification_with(
         actions,
         progress: None,
         transient: false,
+        resident: false,
         desktop_entry: None,
         created: Instant::now(),
         wall_time: 0,

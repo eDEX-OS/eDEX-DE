@@ -679,11 +679,17 @@ pub fn toast_action(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, i
         app.sync_toast_surface(platform);
         return true;
     }
+    // A `resident` notification (e.g. a media player's prev/next buttons) stays up.
+    let resident = app.store.is_resident(id);
     if let Some(s) = &app.notif_server {
         s.emit_action(id, &key);
-        s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
+        if !resident {
+            s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
+        }
     }
-    app.store.dismiss(id);
+    if !resident {
+        app.store.dismiss(id);
+    }
     false
 }
 
