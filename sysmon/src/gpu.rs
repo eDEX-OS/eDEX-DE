@@ -170,7 +170,11 @@ impl GpuCollector {
     }
 
     pub fn sample(&self) -> Vec<GpuInfo> {
-        let nvidia = if self.cards.iter().any(|c| c.driver == "nvidia") {
+        let nvidia = if self
+            .cards
+            .iter()
+            .any(|c| c.driver == "nvidia" && !runtime_suspended(&c.device))
+        {
             nvidia_smi()
         } else {
             HashMap::new()
@@ -185,7 +189,21 @@ impl Default for GpuCollector {
     }
 }
 
+/// Whether the device is powered down by runtime PM (a hybrid laptop's idle dGPU). Querying it
+/// (nvidia-smi, most amdgpu sysfs files) wakes it up, and polling kept it from ever sleeping,
+/// costing battery life; reading `power/runtime_status` itself does not.
+fn runtime_suspended(device: &Path) -> bool {
+    read(device.join("power/runtime_status")).as_deref() == Some("suspended")
+}
+
 fn sample_card(c: &Card, nvidia: &HashMap<String, GpuInfo>) -> GpuInfo {
+    if runtime_suspended(&c.device) {
+        return GpuInfo {
+            name: c.name.clone(),
+            driver: c.driver.clone(),
+            ..Default::default()
+        };
+    }
     if c.driver == "nvidia" {
         let key = c.bus_id.to_ascii_lowercase();
         if let Some(info) = nvidia.get(&key) {
@@ -318,6 +336,28 @@ mod tests {
         assert_eq!(g.vram_total_bytes, Some(24564 * 1024 * 1024));
         assert_eq!(g.temp_c, Some(52.0));
         assert_eq!(g.clock_mhz, Some(2520));
+    }
+
+    #[test]
+    fn suspended_gpu_is_not_queried() {
+        let root = std::env::temp_dir().join(format!("edex-gpu-test-{}", std::process::id()));
+        let device = root.join("device");
+        fs::create_dir_all(device.join("power")).unwrap();
+        fs::write(device.join("gpu_busy_percent"), "42\n").unwrap();
+        let card = Card {
+            path: root.clone(),
+            device: device.clone(),
+            driver: "amdgpu".into(),
+            name: "AMD Test".into(),
+            bus_id: String::new(),
+        };
+        fs::write(device.join("power/runtime_status"), "active\n").unwrap();
+        assert_eq!(sample_card(&card, &HashMap::new()).busy_pct, Some(42.0));
+        fs::write(device.join("power/runtime_status"), "suspended\n").unwrap();
+        let g = sample_card(&card, &HashMap::new());
+        fs::remove_dir_all(&root).ok();
+        assert_eq!(g.busy_pct, None);
+        assert_eq!(g.name, "AMD Test");
     }
 
     #[test]
