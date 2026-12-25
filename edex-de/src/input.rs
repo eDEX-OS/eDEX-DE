@@ -29,15 +29,8 @@ pub fn term_mods(m: platform::Modifiers) -> terminal::Modifiers {
 
 pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, surface: SurfaceId, key: KeyInput) {
     // Physical keys light up the on-screen keyboard.
-    if let Some(action) = action_for_keysym(key.keysym, key.text.as_deref()) {
-        if let Some(pos) = find_key(action) {
-            if key.pressed {
-                app.state.keyboard.pressed.insert(pos);
-            } else {
-                app.state.keyboard.pressed.remove(&pos);
-            }
-            app.mark_canvas_dirty();
-        }
+    if light_key(&mut app.state.keyboard, &key) {
+        app.mark_canvas_dirty();
     }
     if !key.pressed {
         return;
@@ -59,6 +52,25 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, surface: SurfaceId,
         return;
     }
     shell_key(app, platform, &key);
+}
+
+/// Light (press) or unlight (release) the on-screen key for a physical key; `true` if one changed.
+fn light_key(kb: &mut ui::keyboard::KeyboardState, key: &KeyInput) -> bool {
+    let Some(pos) = action_for_keysym(key.keysym, key.text.as_deref()).and_then(find_key) else {
+        return false;
+    };
+    if key.pressed {
+        kb.pressed.insert(pos);
+    } else {
+        kb.pressed.remove(&pos);
+    }
+    true
+}
+
+/// The keyboard left one of eDEX's surfaces (canvas or overlay): keys held now are released
+/// where eDEX never sees it, so none may stay lit on the on-screen keyboard.
+pub fn keyboard_left(kb: &mut ui::keyboard::KeyboardState) {
+    kb.pressed.clear();
 }
 
 /// Keys for the shell itself: terminal and file panel (classic canvas or drop-down terminal).
@@ -679,11 +691,17 @@ pub fn toast_action(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, i
         app.sync_toast_surface(platform);
         return true;
     }
+    // A `resident` notification (e.g. a media player's prev/next buttons) stays up.
+    let resident = app.store.is_resident(id);
     if let Some(s) = &app.notif_server {
         s.emit_action(id, &key);
-        s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
+        if !resident {
+            s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
+        }
     }
-    app.store.dismiss(id);
+    if !resident {
+        app.store.dismiss(id);
+    }
     false
 }
 
@@ -1191,5 +1209,35 @@ pub fn pointer_axis(
             app.mark_canvas_dirty();
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn esc(pressed: bool) -> KeyInput {
+        KeyInput {
+            keysym: ks::KEY_Escape,
+            raw_code: 1,
+            text: None,
+            pressed,
+            repeat: false,
+            modifiers: platform::Modifiers::default(),
+        }
+    }
+
+    #[test]
+    fn a_key_held_when_the_keyboard_leaves_does_not_stay_lit() {
+        let mut kb = ui::keyboard::KeyboardState::default();
+        // Escape pressed in an overlay closes it; its release goes to whatever gets the
+        // keyboard next, never to eDEX.
+        assert!(light_key(&mut kb, &esc(true)));
+        assert!(!kb.pressed.is_empty());
+        keyboard_left(&mut kb);
+        assert!(kb.pressed.is_empty());
+        // A release that does arrive later is harmless.
+        assert!(light_key(&mut kb, &esc(false)));
+        assert!(kb.pressed.is_empty());
     }
 }

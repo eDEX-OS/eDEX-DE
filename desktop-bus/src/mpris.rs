@@ -110,7 +110,10 @@ impl MediaPlayer {
             return self.position;
         }
         let elapsed = now.saturating_duration_since(self.position_at);
-        let pos = self.position + elapsed.mul_f64(self.rate.max(0.0));
+        // `Rate` comes from the player: a huge or infinite value must not panic `mul_f64` / `+`.
+        let advanced = Duration::try_from_secs_f64(elapsed.as_secs_f64() * self.rate.max(0.0))
+            .unwrap_or(Duration::MAX);
+        let pos = self.position.saturating_add(advanced);
         match self.length {
             Some(len) if !len.is_zero() => pos.min(len),
             _ => pos,
@@ -184,6 +187,7 @@ impl MediaPlayer {
     }
 
     fn apply_metadata(&mut self, meta: &Props) {
+        let old_track = (self.track_id.take(), std::mem::take(&mut self.title));
         self.title = value::get_string(meta, "xesam:title").unwrap_or_default();
         self.artist = meta
             .get("xesam:artist")
@@ -195,6 +199,21 @@ impl MediaPlayer {
             .filter(|l| *l > 0)
             .map(|l| Duration::from_micros(l as u64));
         self.track_id = value::get_string(meta, "mpris:trackid").filter(|s| !s.is_empty());
+        // A new track starts at 0 unless the player reports a position (applied after this);
+        // otherwise a player without a readable `Position` keeps the previous track's progress.
+        let changed = match (&old_track.0, &self.track_id) {
+            (Some(a), Some(b)) => a != b,
+            _ => old_track.1 != self.title,
+        };
+        if changed {
+            self.position = Duration::ZERO;
+            self.position_at = Instant::now();
+        }
+    }
+
+    /// Stopped with no track: a player that is registered but has nothing to show or control.
+    fn is_idle(&self) -> bool {
+        self.status == PlaybackStatus::Stopped && self.title.is_empty()
     }
 }
 
@@ -214,10 +233,13 @@ impl MprisState {
     }
 }
 
-/// Pick the active player: highest activity counter, earliest in the list on ties.
+/// Pick the active player: highest activity counter, earliest in the list on ties. Idle players
+/// (stopped, no track, e.g. a browser with nothing playing) only count when every player is idle,
+/// so they cannot hide a paused player that has a track.
 pub(crate) fn choose_active(players: &[MediaPlayer]) -> Option<String> {
+    let all_idle = players.iter().all(MediaPlayer::is_idle);
     let mut best: Option<&MediaPlayer> = None;
-    for p in players {
+    for p in players.iter().filter(|p| all_idle || !p.is_idle()) {
         if best.is_none_or(|b| p.activity > b.activity) {
             best = Some(p);
         }
@@ -303,5 +325,77 @@ mod tests {
             Some("org.mpris.MediaPlayer2.b")
         );
         assert_eq!(choose_active(&[]), None);
+    }
+
+    #[test]
+    fn idle_player_does_not_hide_a_paused_one() {
+        // A browser that registered MPRIS but is stopped with no track, listed first (or played
+        // earlier and then stopped), must not win over a paused player with a track.
+        let mut idle = MediaPlayer::new("org.mpris.MediaPlayer2.firefox");
+        let mut paused = MediaPlayer::new("org.mpris.MediaPlayer2.spotify");
+        paused.status = PlaybackStatus::Paused;
+        paused.title = "Song".into();
+        assert_eq!(
+            choose_active(&[idle.clone(), paused.clone()]).as_deref(),
+            Some("org.mpris.MediaPlayer2.spotify")
+        );
+        idle.activity = 5;
+        assert_eq!(
+            choose_active(&[idle.clone(), paused.clone()]).as_deref(),
+            Some("org.mpris.MediaPlayer2.spotify")
+        );
+        // When every player is idle the usual order still applies.
+        paused.status = PlaybackStatus::Stopped;
+        paused.title.clear();
+        assert_eq!(
+            choose_active(&[idle, paused]).as_deref(),
+            Some("org.mpris.MediaPlayer2.firefox")
+        );
+    }
+
+    #[test]
+    fn extreme_rate_does_not_panic() {
+        let mut p = MediaPlayer::new("org.mpris.MediaPlayer2.test");
+        p.status = PlaybackStatus::Playing;
+        let t0 = p.position_at;
+        for rate in [f64::INFINITY, 1e300, f64::NAN] {
+            p.rate = rate;
+            let _ = p.position_at_instant(t0 + Duration::from_secs(3600));
+        }
+        p.rate = f64::INFINITY;
+        p.length = Some(Duration::from_secs(60));
+        assert_eq!(
+            p.position_at_instant(t0 + Duration::from_secs(1)),
+            Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn new_track_resets_position() {
+        let meta = |title: &str, id: &str| {
+            let mut m = std::collections::HashMap::<String, Value>::new();
+            m.insert("xesam:title".into(), Value::from(title.to_string()));
+            m.insert(
+                "mpris:trackid".into(),
+                Value::from(zbus::zvariant::ObjectPath::try_from(id.to_string()).unwrap()),
+            );
+            let mut props = Props::new();
+            props.insert("Metadata".into(), ov(Value::from(m)));
+            props
+        };
+        let mut p = MediaPlayer::new("org.mpris.MediaPlayer2.test");
+        p.apply_player(&meta("One", "/t/1"));
+        p.position = Duration::from_secs(90);
+        // Same track re-sent (e.g. art arriving late): position kept.
+        p.apply_player(&meta("One", "/t/1"));
+        assert_eq!(p.position, Duration::from_secs(90));
+        // Next track without a Position in the update: back to 0.
+        p.apply_player(&meta("Two", "/t/2"));
+        assert_eq!(p.position, Duration::ZERO);
+        // A Position sent alongside the new metadata wins.
+        let mut props = meta("Three", "/t/3");
+        props.insert("Position".into(), ov(Value::I64(2_000_000)));
+        p.apply_player(&props);
+        assert_eq!(p.position, Duration::from_secs(2));
     }
 }

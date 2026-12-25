@@ -44,24 +44,33 @@ pub fn build_frame<L: EventListener>(
         let col = indexed.point.column.0;
         let cell = &indexed.cell;
         let flags = cell.flags;
+        let bold = flags.intersects(Flags::BOLD);
+        let mut fg = palette.resolve(cell.fg, colors, bold);
+        let mut bg = palette.resolve(cell.bg, colors, false);
+        if flags.contains(Flags::INVERSE) {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+        if flags.contains(Flags::HIDDEN) {
+            fg = bg;
+        }
         if flags.contains(Flags::WIDE_CHAR_SPACER)
             || flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
         {
+            // The spacer carries the same attributes as its wide character (alacritty writes
+            // it with the cursor template), so the background, underline and strikeout cover
+            // both cells instead of stopping halfway through the glyph.
             lines[row].cells.push(Cell {
                 text: String::new(),
-                style: default_style(palette),
+                style: CellStyle {
+                    fg,
+                    bg,
+                    underline: flags.intersects(Flags::ALL_UNDERLINES),
+                    strikeout: flags.contains(Flags::STRIKEOUT),
+                    ..default_style(palette)
+                },
                 wide: false,
             });
         } else {
-            let bold = flags.intersects(Flags::BOLD);
-            let mut fg = palette.resolve(cell.fg, colors, bold);
-            let mut bg = palette.resolve(cell.bg, colors, false);
-            if flags.contains(Flags::INVERSE) {
-                std::mem::swap(&mut fg, &mut bg);
-            }
-            if flags.contains(Flags::HIDDEN) {
-                fg = bg;
-            }
             let mut text = String::new();
             if cell.c != ' ' && cell.c != '\0' {
                 text.push(cell.c);

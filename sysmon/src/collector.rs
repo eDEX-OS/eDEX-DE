@@ -180,13 +180,7 @@ impl SysmonCollector {
             .disks
             .list()
             .iter()
-            .filter(|d| {
-                let mp = d.mount_point().to_string_lossy();
-                !(mp.starts_with("/boot") && mp.len() > 5)
-                    && !mp.starts_with("/run")
-                    && !mp.starts_with("/snap")
-                    && d.total_space() > 0
-            })
+            .filter(|d| shows_mount(&d.mount_point().to_string_lossy()) && d.total_space() > 0)
             .map(|d| {
                 (
                     d.name().to_string_lossy().to_string(),
@@ -466,6 +460,14 @@ fn hottest_per_label(temps: &mut Vec<(String, f32)>) {
     temps.retain(|(label, _)| seen.insert(label.clone()));
 }
 
+/// Whether a mounted filesystem gets its own row: not the EFI partition under /boot, runtime
+/// mounts under /run or snap images. Removable drives that udisks mounts under /run/media do.
+fn shows_mount(mp: &str) -> bool {
+    !(mp.starts_with("/boot") && mp.len() > 5)
+        && !(mp.starts_with("/run") && !mp.starts_with("/run/media/"))
+        && !mp.starts_with("/snap")
+}
+
 /// Whether an interface's traffic counts toward the network rate (not loopback).
 fn counts_as_network(name: &str) -> bool {
     name != "lo"
@@ -534,6 +536,17 @@ mod tests {
                 ("GPU edge".to_string(), 45.0),
             ]
         );
+    }
+
+    #[test]
+    fn removable_drives_under_run_media_are_shown() {
+        assert!(shows_mount("/"));
+        assert!(shows_mount("/home"));
+        assert!(shows_mount("/boot"));
+        assert!(shows_mount("/run/media/user/USB STICK"));
+        assert!(!shows_mount("/boot/efi"));
+        assert!(!shows_mount("/run/user/1000/doc"));
+        assert!(!shows_mount("/snap/core/123"));
     }
 
     #[test]

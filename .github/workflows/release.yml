@@ -37,6 +37,11 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libvulkan-dev libdbus-1-dev libegl-dev pkg-config \
             librsvg2-bin dpkg-dev debhelper rpm fakeroot
       - uses: Swatinem/rust-cache@v2
+      # The .deb and .rpm build eDEX Link's Google Messages helper (link-gm, Go).
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: link-gm/go.mod
+          cache: false
       - name: Build
         run: |
           cargo build --release --locked --workspace --bins
@@ -45,7 +50,8 @@ jobs:
         run: |
           V=${TAG#v}
           mkdir -p dist/edex-de-$V
-          cp target/release/edex-de target/release/edex-greeter packaging/session/edex-session dist/edex-de-$V/
+          cp target/release/edex-de target/release/edex-greeter target/release/edex-linkd target/release/edex-link \
+            packaging/session/edex-session dist/edex-de-$V/
           cp -r themes share packaging assets/generated dist/edex-de-$V/
           cp README.md LICENSE CHANGELOG.md dist/edex-de-$V/
           tar -C dist -czf dist/edex-de-$V-x86_64-linux.tar.gz edex-de-$V

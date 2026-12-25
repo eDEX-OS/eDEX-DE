@@ -212,6 +212,12 @@ fn launch_selected(app: &mut App, platform: &mut Platform<AppEvent>, ctrl: bool)
             return;
         }
         Action::TypeInTerminal(text) => {
+            // No tab, or the active one's shell has exited: the text would be dropped.
+            if app.terminal.is_empty() || app.terminal.active_exited() {
+                if let Err(e) = app.terminal.new_tab() {
+                    tracing::warn!("new tab: {e:#}");
+                }
+            }
             app.terminal.write_input(format!("{text}\n").as_bytes());
             app.state.focus = PanelFocus::Terminal;
             app.mark_canvas_dirty();
@@ -357,7 +363,7 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
             let t = t.to_string();
             app.close_overlay(platform);
             app.open_overlay(platform, OverlayKind::Launcher);
-            app.state.launcher.query = t;
+            app.state.launcher.set_query(t);
             refresh_launcher(app);
         }
         return;
@@ -807,6 +813,8 @@ pub fn paste(app: &mut App, text: &str) -> bool {
             crate::textedit::insert(&mut l.query, &mut cur, &text);
             l.caret = cur.caret;
             l.anchor = cur.anchor;
+            // A new query: the best match is selected again, as when typing.
+            l.selected = 0;
             refresh_launcher(app);
         }
         // The sidebar's chat and the full Aetheris app share the composer.

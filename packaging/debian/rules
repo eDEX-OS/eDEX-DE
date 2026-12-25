@@ -7,6 +7,9 @@ export CARGO_HOME=$(CURDIR)/debian/cargo-home
 override_dh_auto_build:
 	cargo build --release --locked --workspace --bins
 	assets/make-assets.sh assets/generated
+	# eDEX Link's Google Messages helper (libgm, AGPL-3.0, a separate program; needs Go >= 1.26).
+	GOPATH=$(CURDIR)/debian/go GOMODCACHE=$(CURDIR)/debian/go/mod GOFLAGS=-modcacherw CGO_ENABLED=0 \
+		link-gm/build.sh $(CURDIR)/debian/edex-link-gm
 
 override_dh_auto_test:
 	cargo test --release --locked --workspace
@@ -37,6 +40,27 @@ override_dh_auto_install:
 	install -m644 assets/generated/backgrounds/*.png debian/edex-de/usr/share/edex-de/backgrounds/
 	for s in 32 48 64 128 256 512; do install -Dm644 assets/generated/icons/edex-de-$$s.png debian/edex-de/usr/share/icons/hicolor/$${s}x$${s}/apps/edex-de.png; done
 	install -Dm644 assets/logo.svg debian/edex-de/usr/share/icons/hicolor/scalable/apps/edex-de.svg
+	install -Dm644 share/skel/hyprland.lua debian/edex-de/usr/share/edex-de/skel/hyprland.lua
+	install -Dm644 -t debian/edex-de/usr/share/doc/edex-de README.md docs/architecture.md docs/ipc.md
+	install -Dm644 docs/link/PROTOCOL.md debian/edex-de/usr/share/doc/edex-de/link-protocol.md
+	install -Dm755 debian/edex-link-gm debian/edex-de/usr/lib/edex-de/edex-link-gm
+	install -Dm755 link-gm/edex-link-signin debian/edex-de/usr/lib/edex-de/edex-link-signin
+	install -Dm644 link-gm/botguard.js debian/edex-de/usr/lib/edex-de/botguard.js
+	install -Dm644 link-gm/LICENSE debian/edex-de/usr/share/doc/edex-de/edex-link-gm-AGPL-3.0
+	install -Dm755 -t debian/edex-de/usr/bin packaging/tor/edex-tor-mode packaging/tor/edex-tor-bridges
+	install -Dm644 -t debian/edex-de/usr/share/edex-de/tor packaging/tor/torrc packaging/tor/transparent.nft packaging/tor/snowflake-bridges.conf
+	install -Dm644 -t debian/edex-de/usr/lib/systemd/system packaging/tor/edex-tor.service packaging/tor/edex-tor-mode.service
+	install -Dm644 packaging/tor/edex-de-tor.tmpfiles debian/edex-de/usr/lib/tmpfiles.d/edex-de-tor.conf
+	install -Dm644 packaging/tor/50-edex-de-tor.rules debian/edex-de/usr/share/polkit-1/rules.d/50-edex-de-tor.rules
+
+# Nothing is enabled or started on install (same as the AUR package): edex-brave-policy.path is
+# opt-in, edex-tor.service conflicts with tor.service and edex-tor-mode enables its own unit, and
+# edex-linkd is started by the shell only when eDEX Link is turned on.
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
+
+override_dh_installsystemduser:
+	dh_installsystemduser --no-enable
 
 override_dh_dwz:
 override_dh_strip:

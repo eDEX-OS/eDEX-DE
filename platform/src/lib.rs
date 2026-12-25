@@ -1188,6 +1188,16 @@ fn convert_modifiers(m: &SctkModifiers) -> Modifiers {
     }
 }
 
+/// Modifier state after keyboard focus leaves: held modifiers count as released, lock states
+/// (Caps Lock, Num Lock) are seat-wide and stay as they were.
+fn released_modifiers(m: Modifiers) -> Modifiers {
+    Modifiers {
+        caps_lock: m.caps_lock,
+        num_lock: m.num_lock,
+        ..Modifiers::default()
+    }
+}
+
 // ───────────────────────────── sctk handler implementations ─────────────────────────────
 
 impl<E: 'static> CompositorHandler for Platform<E> {
@@ -1518,10 +1528,14 @@ impl<E: 'static> KeyboardHandler for Platform<E> {
         _: &[Keysym],
     ) {
         self.note_serial(serial);
-        if let Some(id) = self.surface_id(surface) {
-            self.keyboard_focus = Some(id);
-            self.events
-                .push_back(PlatformEvent::KeyboardEnter { surface: id });
+        match self.surface_id(surface) {
+            Some(id) => {
+                info!(surface = ?id, role = ?self.surface_role(id), "keyboard enter");
+                self.keyboard_focus = Some(id);
+                self.events
+                    .push_back(PlatformEvent::KeyboardEnter { surface: id });
+            }
+            None => warn!("keyboard enter on a surface eDEX no longer knows"),
         }
     }
 
@@ -1535,11 +1549,22 @@ impl<E: 'static> KeyboardHandler for Platform<E> {
     ) {
         self.note_serial(serial);
         if let Some(id) = self.surface_id(surface) {
+            info!(surface = ?id, role = ?self.surface_role(id), "keyboard leave");
             if self.keyboard_focus == Some(id) {
                 self.keyboard_focus = None;
             }
             self.events
                 .push_back(PlatformEvent::KeyboardLeave { surface: id });
+        }
+        // Modifier updates only reach the focused client: a Ctrl/Shift/Super still held when
+        // focus left would otherwise stay "down" here until focus comes back (stuck modifier
+        // keys on the on-screen keyboard, Ctrl+click on a panel acting as a plain click's
+        // opposite). The compositor re-sends the real state right after the next enter.
+        let m = released_modifiers(self.modifiers);
+        if m != self.modifiers {
+            self.modifiers = m;
+            self.events
+                .push_back(PlatformEvent::ModifiersChanged { modifiers: m });
         }
     }
 
@@ -2057,6 +2082,30 @@ mod tests {
         // Empty or short pixel data: no icon instead of a panic.
         assert!(drag_icon_buffer(&[], 0, 0, 1).is_none());
         assert!(drag_icon_buffer(&[0; 4], 2, 2, 1).is_none());
+    }
+
+    #[test]
+    fn keyboard_leave_releases_held_modifiers_but_keeps_locks() {
+        let held = Modifiers {
+            ctrl: true,
+            alt: true,
+            shift: true,
+            logo: true,
+            caps_lock: true,
+            num_lock: true,
+        };
+        assert_eq!(
+            released_modifiers(held),
+            Modifiers {
+                caps_lock: true,
+                num_lock: true,
+                ..Modifiers::default()
+            }
+        );
+        assert_eq!(
+            released_modifiers(Modifiers::default()),
+            Modifiers::default()
+        );
     }
 
     #[test]
