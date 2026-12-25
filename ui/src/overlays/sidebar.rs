@@ -317,21 +317,31 @@ pub fn media(ctx: &mut Ctx, r: Rect, state: &ShellState) {
     let bw = line * 2.0;
     let by = r.y + line * 2.6;
     let bx = tx + (r.right() - tx - bw * 3.0 - 16.0) / 2.0;
-    for (i, (g, item)) in [
-        (glyph::PREV, SidebarItem::MediaPrev),
+    // Buttons the player does not support stay in place (stable layout) but are dimmed and
+    // not clickable.
+    for (i, (g, item, enabled)) in [
+        (glyph::PREV, SidebarItem::MediaPrev, m.can_prev),
         (
             if m.playing { glyph::PAUSE } else { glyph::PLAY },
             SidebarItem::MediaToggle,
+            m.can_toggle,
         ),
-        (glyph::NEXT, SidebarItem::MediaNext),
+        (glyph::NEXT, SidebarItem::MediaNext, m.can_next),
     ]
     .into_iter()
     .enumerate()
     {
         let b = Rect::new(bx + i as f32 * (bw + 8.0), by, bw, line * 1.2);
+        let color = if enabled {
+            t.border
+        } else {
+            with_alpha(t.text_dim, 0.4)
+        };
         ctx.scene
-            .text_aligned(b, ctx.font(), t.border, Align::Center, g.to_string());
-        ctx.hits.push(b, HitTarget::Sidebar(item));
+            .text_aligned(b, ctx.font(), color, Align::Center, g.to_string());
+        if enabled {
+            ctx.hits.push(b, HitTarget::Sidebar(item));
+        }
     }
 }
 
@@ -797,5 +807,82 @@ mod tests {
         assert_eq!(title, "FEBRUARY 2027");
         assert_eq!(cells.iter().flatten().count(), 28);
         assert_eq!(month_grid(d, -12).0, "DECEMBER 2025");
+    }
+
+    /// Draw the media card and return the clickable control targets plus the glyph colours of
+    /// the three buttons (prev, toggle, next).
+    fn draw_media(m: crate::state::MediaView) -> (Vec<SidebarItem>, Vec<crate::geometry::Color>) {
+        let theme = crate::theme::builtin_tron();
+        let metrics = crate::layout::Metrics::default();
+        let mut scene = crate::scene::Scene::new(800.0, 600.0, [0.0; 4]);
+        let mut hits = crate::hit::HitMap::default();
+        let mut state = ShellState::new(theme.clone(), metrics);
+        state.media = Some(m);
+        let r = Rect::new(0.0, 0.0, 400.0, 120.0);
+        {
+            let mut ctx = Ctx {
+                scene: &mut scene,
+                hits: &mut hits,
+                theme: &theme,
+                metrics: &metrics,
+                pulse: 0.0,
+            };
+            media(&mut ctx, r, &state);
+        }
+        let items = [
+            SidebarItem::MediaPrev,
+            SidebarItem::MediaToggle,
+            SidebarItem::MediaNext,
+        ]
+        .into_iter()
+        .filter(|i| hits.rect_of(HitTarget::Sidebar(*i)).is_some())
+        .collect();
+        let glyphs = [glyph::PREV, glyph::PAUSE, glyph::NEXT];
+        let colors = glyphs
+            .iter()
+            .map(|g| {
+                scene
+                    .texts
+                    .iter()
+                    .find(|t| t.spans.iter().any(|s| s.text == *g))
+                    .map(|t| t.spans[0].color)
+                    .expect("button glyph drawn")
+            })
+            .collect();
+        (items, colors)
+    }
+
+    #[test]
+    fn unsupported_media_buttons_are_dimmed_and_not_clickable() {
+        let base = crate::state::MediaView {
+            player: "radio".into(),
+            title: "Live".into(),
+            playing: true,
+            ..Default::default()
+        };
+        let all = crate::state::MediaView {
+            can_prev: true,
+            can_next: true,
+            can_toggle: true,
+            ..base.clone()
+        };
+        let (items, on) = draw_media(all);
+        assert_eq!(
+            items,
+            vec![
+                SidebarItem::MediaPrev,
+                SidebarItem::MediaToggle,
+                SidebarItem::MediaNext
+            ]
+        );
+        // A live stream that can only pause: prev/next stay drawn (stable layout) but dimmed.
+        let (items, off) = draw_media(crate::state::MediaView {
+            can_toggle: true,
+            ..base
+        });
+        assert_eq!(items, vec![SidebarItem::MediaToggle]);
+        assert_eq!(off[1], on[1]);
+        assert_ne!(off[0], on[0]);
+        assert_ne!(off[2], on[2]);
     }
 }

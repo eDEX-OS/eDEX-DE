@@ -475,6 +475,13 @@ pub fn sync_media(app: &mut App) {
             position: Some(p.position_now().as_secs_f64()),
             length: p.length.map(|l| l.as_secs_f64()),
             art: art.clone(),
+            can_prev: p.can_go_previous,
+            can_next: p.can_go_next,
+            can_toggle: if p.status == desktop_bus::PlaybackStatus::Playing {
+                p.can_pause
+            } else {
+                p.can_play
+            },
         })
     });
     app.state.media = view;
