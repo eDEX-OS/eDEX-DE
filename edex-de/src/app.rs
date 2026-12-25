@@ -13,7 +13,7 @@ use calloop::{
     channel,
     generic::Generic,
     timer::{TimeoutAction, Timer},
-    EventLoop, Interest, Mode,
+    EventLoop, Interest, Mode, RegistrationToken,
 };
 use hypr::{events::EventStream, HyprSocket, HyprState};
 use ipc::IpcServer;
@@ -129,6 +129,15 @@ pub struct App {
     pub terminal: TerminalTabs,
     pub hypr: Option<HyprSocket>,
     pub hypr_events: Option<EventStream>,
+    /// The calloop source watching `hypr_events` (removed when the socket closes, or the
+    /// level-triggered source would fire forever on the dead fd).
+    pub hypr_events_token: Option<RegistrationToken>,
+    /// After the event socket dropped: when to try reconnecting, and the current backoff.
+    pub hypr_reconnect: Option<(Instant, Duration)>,
+    /// Until when a clipboard read requested for a terminal OSC 52 query is expected: that
+    /// paste answers the terminal instead of landing in whatever panel has focus. A deadline
+    /// (not a flag) so a read that never arrives (empty clipboard) cannot capture later pastes.
+    pub osc52_paste_until: Option<Instant>,
     pub hypr_state: HyprState,
     /// Whether each output's side panels are currently reserved (by output name).
     pub applied_sides: HashMap<String, bool>,
@@ -260,8 +269,8 @@ impl App {
         .context("terminal setup")?;
 
         // Hyprland
-        let (hypr, hypr_events, hypr_state) = if opts.no_hypr {
-            (None, None, HyprState::unavailable())
+        let (hypr, hypr_events, hypr_events_token, hypr_state) = if opts.no_hypr {
+            (None, None, None, HyprState::unavailable())
         } else {
             connect_hypr(platform)
         };
@@ -362,6 +371,9 @@ impl App {
             terminal,
             hypr,
             hypr_events,
+            hypr_events_token,
+            hypr_reconnect: None,
+            osc52_paste_until: None,
             hypr_state,
             applied_sides: HashMap::new(),
             ipc,
@@ -1729,6 +1741,16 @@ impl App {
     }
 
     pub fn reload_config(&mut self, platform: &mut Platform<AppEvent>) {
+        // A half-finished hand edit with a TOML syntax error would load as all defaults and
+        // throw away the running theme, layout and hotkeys; keep the current config until the
+        // file parses again (type errors are still dropped per key by the lenient loader).
+        if let Some(e) = config_syntax_error(&self.opts.config_path) {
+            warn!(
+                "config {} has a syntax error ({e}); keeping the current settings",
+                self.opts.config_path.display()
+            );
+            return;
+        }
         let mut c = settings::load(&self.opts.config_path);
         c.sanitize();
         if c != self.config {
@@ -1776,21 +1798,73 @@ impl App {
         self.mark_canvas_dirty();
     }
 
+    /// Forget a dead Hyprland event socket: unregister its fd source (level-triggered on an
+    /// fd at EOF, it would wake the loop forever, pinning a CPU core) and schedule reconnects.
+    fn drop_hypr_events(&mut self, platform: &mut Platform<AppEvent>) {
+        if let Some(token) = self.hypr_events_token.take() {
+            platform.loop_handle.remove(token);
+        }
+        self.hypr_events = None;
+        self.hypr_state.connected = false;
+        let delay = next_hypr_backoff(Duration::ZERO);
+        self.hypr_reconnect = Some((Instant::now() + delay, delay));
+        self.update_hypr_view();
+    }
+
+    /// Retry the Hyprland event socket after it dropped (Hyprland restarting), with backoff.
+    fn retry_hypr_events(&mut self, platform: &mut Platform<AppEvent>) {
+        let Some((at, delay)) = self.hypr_reconnect else {
+            return;
+        };
+        if Instant::now() < at || self.hypr_events.is_some() {
+            return;
+        }
+        let connected = hypr::instance_dir()
+            .ok_or_else(|| anyhow::anyhow!("no Hyprland instance directory"))
+            .and_then(|dir| EventStream::connect(&dir))
+            .and_then(|stream| {
+                let token = register_readable(platform, stream.stream(), AppEvent::HyprReadable)?;
+                Ok((stream, token))
+            });
+        match connected {
+            Ok((stream, token)) => {
+                info!("Hyprland event socket reconnected");
+                self.hypr_events = Some(stream);
+                self.hypr_events_token = Some(token);
+                self.hypr_reconnect = None;
+                if let Some(sock) = &self.hypr {
+                    self.hypr_state.resync(sock);
+                }
+                self.update_hypr_view();
+            }
+            Err(e) => {
+                let delay = next_hypr_backoff(delay);
+                debug!("Hyprland event socket reconnect failed ({e:#}); next try in {delay:?}");
+                self.hypr_reconnect = Some((Instant::now() + delay, delay));
+            }
+        }
+    }
+
     pub fn drain_hypr(&mut self, platform: &mut Platform<AppEvent>) {
         let Some(stream) = self.hypr_events.as_mut() else {
             return;
         };
         let mut events = Vec::new();
-        match stream.drain(&mut events) {
-            Ok(true) => {}
+        let closed = match stream.drain(&mut events) {
+            Ok(true) => false,
             Ok(false) => {
                 warn!("Hyprland event socket closed");
-                self.hypr_events = None;
-                self.hypr_state.connected = false;
+                true
             }
+            // drain() already retries EINTR and stops at EAGAIN: anything else (a reset
+            // connection) is just as dead, and the level-triggered source would spin on it.
             Err(e) => {
                 warn!("Hyprland events: {e:#}");
+                true
             }
+        };
+        if closed {
+            self.drop_hypr_events(platform);
         }
         let mut resync = false;
         for ev in &events {
@@ -1870,6 +1944,7 @@ impl App {
                 crate::notes::autosave(self, false);
                 crate::overlays::dnd_tick(self, platform);
                 crate::forms::settings::bt_tick(self);
+                self.retry_hypr_events(platform);
                 self.sync_reveal(platform);
                 if self.watcher.as_ref().is_some_and(|w| w.changed()) {
                     self.reload_config(platform);
@@ -2187,7 +2262,18 @@ impl App {
                 crate::dnd::drag_ended(self, dropped, moved)
             }
             PlatformEvent::Paste { text, primary: _ } => {
-                self.insert_text(&text);
+                let for_terminal = osc52_paste_due(
+                    self.osc52_paste_until.take(),
+                    Instant::now(),
+                    self.terminal.wants_clipboard(),
+                );
+                if for_terminal {
+                    // The reply to a terminal's OSC 52 read: answer the requesting tab even
+                    // when the Aetheris, Notes or Link panel has focus.
+                    self.terminal.paste(&text);
+                } else {
+                    self.insert_text(&text);
+                }
             }
             PlatformEvent::App(app_event) => self.handle_app_event(platform, app_event),
         }
@@ -2220,6 +2306,7 @@ impl App {
                     TermEvent::Bell(_) => self.terminal_bell(),
                     TermEvent::ClipboardStore(text) => platform.copy_to_clipboard(text.clone()),
                     TermEvent::ClipboardLoad(..) if self.config.terminal.osc52_read => {
+                        self.osc52_paste_until = Some(Instant::now() + OSC52_PASTE_WAIT);
                         platform.request_paste();
                     }
                     _ => {}
@@ -2337,12 +2424,17 @@ pub fn load_all_themes() -> BTreeMap<String, Theme> {
     themes
 }
 
-fn connect_hypr(
-    platform: &mut Platform<AppEvent>,
-) -> (Option<HyprSocket>, Option<EventStream>, HyprState) {
+type HyprConnection = (
+    Option<HyprSocket>,
+    Option<EventStream>,
+    Option<RegistrationToken>,
+    HyprState,
+);
+
+fn connect_hypr(platform: &mut Platform<AppEvent>) -> HyprConnection {
     let Some(socket) = HyprSocket::from_env() else {
         info!("HYPRLAND_INSTANCE_SIGNATURE not set; running without Hyprland integration");
-        return (None, None, HyprState::unavailable());
+        return (None, None, None, HyprState::unavailable());
     };
     let mut state = HyprState::default();
     state.resync(&socket);
@@ -2353,13 +2445,36 @@ fn connect_hypr(
             None
         }
     });
-    if let Some(stream) = &events {
-        if let Err(e) = register_readable(platform, stream.stream(), AppEvent::HyprReadable) {
-            warn!("hypr events not registered: {e:#}");
-        }
-    }
+    let token = events.as_ref().and_then(|stream| {
+        register_readable(platform, stream.stream(), AppEvent::HyprReadable)
+            .map_err(|e| warn!("hypr events not registered: {e:#}"))
+            .ok()
+    });
     info!(version = %state.version, monitors = state.monitors.len(), "connected to Hyprland");
-    (Some(socket), events, state)
+    (Some(socket), events, token, state)
+}
+
+/// How long after a terminal's OSC 52 clipboard read the clipboard text is still its reply.
+const OSC52_PASTE_WAIT: Duration = Duration::from_secs(2);
+
+/// Whether a clipboard paste arriving `now` answers a terminal's OSC 52 read (requested with
+/// deadline `until`) rather than going to the focused panel.
+fn osc52_paste_due(until: Option<Instant>, now: Instant, terminal_waiting: bool) -> bool {
+    terminal_waiting && until.is_some_and(|t| now <= t)
+}
+
+/// The TOML syntax error in the config file, if it has one (a missing or unreadable file is
+/// not a syntax error: `settings::load` handles those).
+fn config_syntax_error(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Config::from_toml_lenient(&text)
+        .err()
+        .map(|e| e.to_string())
+}
+
+/// The wait before the next Hyprland event socket reconnect: doubles up to 30 seconds.
+fn next_hypr_backoff(current: Duration) -> Duration {
+    (current * 2).clamp(Duration::from_secs(1), Duration::from_secs(30))
 }
 
 /// Wake the loop with `event` whenever `fd` becomes readable (level-triggered on a dup).
@@ -2367,7 +2482,7 @@ fn register_readable<F: AsFd>(
     platform: &mut Platform<AppEvent>,
     fd: &F,
     event: AppEvent,
-) -> Result<()>
+) -> Result<RegistrationToken>
 where
     AppEvent: CloneEvent,
 {
@@ -2379,8 +2494,7 @@ where
             p.push_app_event(event.clone_event());
             Ok(calloop::PostAction::Continue)
         })
-        .map_err(|e| anyhow::anyhow!("insert fd source: {e}"))?;
-    Ok(())
+        .map_err(|e| anyhow::anyhow!("insert fd source: {e}"))
 }
 
 /// Minimal cloning for the marker events used by fd sources.
@@ -2541,4 +2655,51 @@ fn sync_one(
 fn exclusive_by_default(class: &str) -> bool {
     let c = class.to_ascii_lowercase();
     c.starts_with("steam_app_") || c == "gamescope" || c.starts_with("steam_proton")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_syntax_error_only_for_unparsable_files() {
+        let dir = std::env::temp_dir().join(format!("edex-app-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        assert!(
+            config_syntax_error(&path).is_none(),
+            "a missing file is not a syntax error"
+        );
+        std::fs::write(&path, "[appearance\ntheme = \"tron\"\n").unwrap();
+        assert!(config_syntax_error(&path).is_some());
+        // A wrong type is dropped by the lenient loader, not a reason to keep the old config.
+        std::fs::write(&path, "[appearance]\nfont_size = \"big\"\n").unwrap();
+        assert!(config_syntax_error(&path).is_none());
+        std::fs::write(&path, "").unwrap();
+        assert!(config_syntax_error(&path).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hypr_reconnect_backoff_doubles_and_caps() {
+        let mut d = next_hypr_backoff(Duration::ZERO);
+        assert_eq!(d, Duration::from_secs(1));
+        d = next_hypr_backoff(d);
+        assert_eq!(d, Duration::from_secs(2));
+        for _ in 0..10 {
+            d = next_hypr_backoff(d);
+        }
+        assert_eq!(d, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn osc52_reply_goes_to_terminal_only_while_expected() {
+        let now = Instant::now();
+        let until = Some(now + OSC52_PASTE_WAIT);
+        assert!(osc52_paste_due(until, now, true));
+        // No pending terminal read, no request, or a stale request: the focused panel gets it.
+        assert!(!osc52_paste_due(until, now, false));
+        assert!(!osc52_paste_due(None, now, true));
+        assert!(!osc52_paste_due(until, now + OSC52_PASTE_WAIT * 2, true));
+    }
 }
