@@ -14,6 +14,17 @@ pub const HIT_TOGGLE_DND: u32 = 0xffff_0002;
 pub const HIT_DND_HOUR: u32 = 0xffff_0003;
 /// Do not disturb until 08:00.
 pub const HIT_DND_MORNING: u32 = 0xffff_0004;
+/// Hit id of notification row 0; row `i` is `HIT_ROW + i`. Rows are hit by position, not by
+/// notification id: ids repeat (a sender replacing its notification, ids restarting after a
+/// restart while the saved history keeps the old ones).
+pub const HIT_ROW: u32 = 0xfff0_0000;
+
+/// The notification row a hit id stands for, if it is one of the `rows` rows.
+pub fn row_of_hit(id: u32, rows: usize) -> Option<usize> {
+    id.checked_sub(HIT_ROW)
+        .map(|i| i as usize)
+        .filter(|&i| i < rows && i < 0x1_0000)
+}
 
 pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     let w = (screen.w * 0.42).clamp(380.0, 640.0);
@@ -116,7 +127,7 @@ pub fn draw_list(ctx: &mut Ctx, inner: Rect, state: &ShellState) {
             Rect::new(r.x, r.y, 2.0, r.h),
             if urgent { t.error } else { t.border },
         );
-        ctx.hits.push(r, HitTarget::OverlayItem(row.id));
+        ctx.hits.push(r, HitTarget::OverlayItem(HIT_ROW + i as u32));
         let s = ctx.small();
         ctx.scene.text_bold(
             Rect::new(r.x + 10.0, r.y + 4.0, r.w * 0.6, line),
@@ -142,5 +153,40 @@ pub fn draw_list(ctx: &mut Ctx, inner: Rect, state: &ShellState) {
             &row.body,
             t.text_secondary,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        layout::Metrics,
+        state::{NotificationRow, OverlayKind},
+        theme::builtin_tron,
+    };
+
+    #[test]
+    fn rows_with_the_same_id_get_their_own_hit() {
+        let mut state = ShellState::new(builtin_tron(), Metrics::default());
+        state.overlay = Some(OverlayKind::Notifications);
+        let row = |id, summary: &str| NotificationRow {
+            id,
+            app: "a".into(),
+            summary: summary.into(),
+            body: String::new(),
+            time: String::new(),
+            urgency: 1,
+        };
+        // Id 3 today and an older id 3 from before a restart.
+        state.notifications.rows = vec![row(3, "new"), row(5, "other"), row(3, "old")];
+        let r = crate::shell::render_overlay(&state, 1920.0, 1080.0).unwrap();
+        let old = r.hits.rect_of(HitTarget::OverlayItem(HIT_ROW + 2)).unwrap();
+        let HitTarget::OverlayItem(id) = r.hits.resolve(old.x + 20.0, old.y + 10.0) else {
+            panic!("no row hit");
+        };
+        assert_eq!(row_of_hit(id, 3), Some(2));
+        assert_eq!(row_of_hit(HIT_ROW + 3, 3), None);
+        assert_eq!(row_of_hit(HIT_CLEAR_ALL, 3), None);
+        assert_eq!(row_of_hit(7, 3), None);
     }
 }

@@ -977,7 +977,9 @@ fn canvas_click(
         HitTarget::OverlayItem(HIT_DND_HOUR) => crate::overlays::dnd_timed(app, platform, false),
         HitTarget::OverlayItem(HIT_DND_MORNING) => crate::overlays::dnd_timed(app, platform, true),
         HitTarget::OverlayItem(id) => {
-            if let Some(i) = app.state.notifications.rows.iter().position(|r| r.id == id) {
+            if let Some(i) =
+                ui::overlays::notifications::row_of_hit(id, app.state.notifications.rows.len())
+            {
                 app.state.notifications.selected = i;
             }
         }
