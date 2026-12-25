@@ -290,11 +290,15 @@ The settings panel edits this file; `edex-de ipc reload` re-reads it and regener
 ## IPC
 
 ```bash
-edex-de ipc toggle launcher|settings|privacy|notifications|power
+edex-de ipc help             # every command, target and exit status
+edex-de ipc toggle|show|hide launcher|settings|privacy|notifications|power|sidebar-left|sidebar-right|terminal|cheatsheet|overview|gallery|aetheris|link
 edex-de ipc focus terminal|filesystem
 edex-de ipc audio volume +5 | volume 40 | mute | mic-mute
 edex-de ipc brightness -10
 edex-de ipc theme matrix
+edex-de ipc preset [modern]  # list the look presets, or switch to one
+edex-de ipc action lock|new-tab|keyboard|install|…
+edex-de ipc files [path]     # ranger in a new terminal tab
 edex-de ipc notify "Summary" "Body"
 edex-de ipc state            # JSON: outputs, frames, overlay, terminal, hyprland, status
 edex-de ipc reload | quit
