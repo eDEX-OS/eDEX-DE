@@ -839,6 +839,66 @@ fn tray_watcher_items_and_menus() {
     drop(shell);
 }
 
+fn fake_item_object(id: &str, title: &str, calls: &Calls) -> FakeItem {
+    FakeItem {
+        id: id.into(),
+        title: title.into(),
+        calls: calls.clone(),
+    }
+}
+
+#[test]
+fn tray_items_recover_from_registration_races_and_go_stale() {
+    let Some(bus) = PrivateBus::start("tray-races") else {
+        return;
+    };
+    let (shell, rx) = bus.start_shell(false, true);
+    wait_tray(&rx, "watcher owned", |s| s.owns_watcher);
+    let calls = Calls::default();
+    let path = "/org/ayatana/NotificationItem/late";
+
+    // The app registers a moment before it exports the object: the first GetAll fails, the item
+    // must still show up once the object exists, without any further signal from the app.
+    let app = bus.builder().build().unwrap();
+    register_item(&app, path);
+    let key = format!("{}{path}", app.unique_name().unwrap());
+    std::thread::sleep(Duration::from_millis(100));
+    app.object_server()
+        .at(path, fake_item_object("late", "Late", &calls))
+        .unwrap();
+    let st = wait_tray(&rx, "late item shown", |s| s.items.len() == 1);
+    assert_eq!(st.items[0].service, key);
+    assert_eq!(st.items[0].title, "Late");
+
+    // The app re-creates its icon (new object, same path) and registers again: the new
+    // properties replace the old ones.
+    app.object_server().remove::<FakeItem, _>(path).unwrap();
+    app.object_server()
+        .at(path, fake_item_object("late", "Recreated", &calls))
+        .unwrap();
+    register_item(&app, path);
+    wait_tray(&rx, "re-registered item refreshed", |s| {
+        s.items.len() == 1 && s.items[0].title == "Recreated"
+    });
+
+    // The app withdraws the object but stays connected: the next change signal from that path
+    // finds nothing and the stale icon goes away, from our snapshot and from the watcher.
+    app.object_server().remove::<FakeItem, _>(path).unwrap();
+    app.emit_signal(
+        None::<&str>,
+        path,
+        "org.kde.StatusNotifierItem",
+        "NewIcon",
+        &(),
+    )
+    .unwrap();
+    wait_tray(&rx, "withdrawn item removed", |s| s.items.is_empty());
+    let observer = bus.builder().build().unwrap();
+    assert!(registered_items(&observer).is_empty());
+    drop(app);
+    drop(shell);
+}
+
 // ---- foreign watcher ----------------------------------------------------------------------
 
 struct FakeWatcher {
