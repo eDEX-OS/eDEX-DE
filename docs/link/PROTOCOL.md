@@ -305,7 +305,8 @@ from either side revokes it. Replies: `{"t":"registered","pair_id","active":bool
 `{"t":"join","pair_id":"…"}` → `{"t":"peer","present":bool,"epoch":n}`, and again to both sides whenever
 the peer joins or leaves. Each time both are present the relay starts a new **epoch**: binary messages
 are forwarded only within the same epoch, and a new epoch means a new TLS connection (the phone starts
-it). Limits are per pair (rate and bytes); exceeding them gives `{"t":"error","code":"limit"}`.
+it). Limits are per pair (a byte rate with a burst); a sender over the limit is slowed down, never
+dropped, since the messages carry the inner TLS stream.
 
 ### 10.4 Pairing rendezvous (before a pair exists)
 `{"t":"rendezvous","id":"<hex SHA-256("edexlink-pair-v1" || code_utf8)>"}` without `auth`; the laptop

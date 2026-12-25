@@ -260,6 +260,9 @@ pub async fn laptop_task(url: String, shared: Shared) {
     }
 }
 
+/// Under the relay's 10-minute rendezvous lifetime.
+const RENDEZVOUS_REJOIN: Duration = Duration::from_secs(540);
+
 async fn rendezvous_task(url: String, shared: Shared) {
     let mut served: Option<String> = None;
     loop {
@@ -280,18 +283,53 @@ async fn rendezvous_task(url: String, shared: Shared) {
         served = Some(code.clone());
         let shared = shared.clone();
         let url = url.clone();
-        tokio::spawn(async move {
-            let id = link_proto::pairing::rendezvous_id(&code);
-            let Ok(relay) = Relay::connect(&url, None).await else {
-                return;
-            };
-            let (tx, mut rx) = mpsc::channel::<Epoch>(2);
-            let runner = tokio::spawn(async move { relay.run(&id, true, tx).await });
-            if let Ok(Some(e)) = tokio::time::timeout(Duration::from_secs(600), rx.recv()).await {
-                info!("relay: pairing rendezvous met");
-                let _ = crate::net::accept_link(e.stream, LinkKind::Relay, shared).await;
+        tokio::spawn(serve_rendezvous(url, code, shared));
+    }
+}
+
+/// Wait on the rendezvous for `code` while its window stays open. A relay that can't be reached
+/// or drops the connection is retried, so a network blip doesn't silently end relay pairing for
+/// the rest of the window.
+async fn serve_rendezvous(url: String, code: String, shared: Shared) {
+    let id = link_proto::pairing::rendezvous_id(&code);
+    let still_open = |shared: &Shared| {
+        shared
+            .policy
+            .read()
+            .expect("policy")
+            .window_open()
+            .is_some_and(|w| w.code == code)
+    };
+    while still_open(&shared) {
+        let relay = match Relay::connect(&url, None).await {
+            Ok(r) => r,
+            Err(e) => {
+                info!("relay: rendezvous unavailable ({e:#}), retrying");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
             }
+        };
+        let (tx, mut rx) = mpsc::channel::<Epoch>(2);
+        let rid = id.clone();
+        let runner = tokio::spawn(async move { relay.run(&rid, true, tx).await });
+        // Wake now and then so a closed window lets go of the relay. The relay expires a
+        // rendezvous room after 10 minutes, so a longer window rejoins a fresh room before then.
+        let joined = std::time::Instant::now();
+        let met = loop {
+            match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+                Ok(Some(e)) => break Some(e),
+                Ok(None) => break None,
+                Err(_) if still_open(&shared) && joined.elapsed() < RENDEZVOUS_REJOIN => continue,
+                Err(_) => break None,
+            }
+        };
+        if let Some(e) = met {
+            info!("relay: pairing rendezvous met");
+            let _ = crate::net::accept_link(e.stream, LinkKind::Relay, shared).await;
             runner.abort();
-        });
+            return;
+        }
+        runner.abort();
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
