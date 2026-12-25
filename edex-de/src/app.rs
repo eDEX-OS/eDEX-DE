@@ -279,7 +279,9 @@ impl App {
         let ipc = match IpcServer::bind(ipc::socket_path()) {
             Ok(server) => {
                 if let Err(e) =
-                    register_readable(platform, server.listener(), AppEvent::IpcReadable)
+                    register_readable(platform, server.listener(), AppEvent::IpcReadable).and_then(
+                        |_| register_readable(platform, server.wake_fd(), AppEvent::IpcReadable),
+                    )
                 {
                     warn!("ipc listener not registered: {e:#}");
                 }

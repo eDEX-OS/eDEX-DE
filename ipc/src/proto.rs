@@ -185,7 +185,7 @@ pub fn parse_args(args: &[String]) -> Result<Request, String> {
             .map(|s| s.to_string())
             .ok_or_else(|| format!("missing {name}"))
     };
-    Ok(match cmd {
+    let request = match cmd {
         "ping" => Request::Ping,
         "toggle" => Request::Toggle {
             target: arg(&mut it, "target")?.parse()?,
@@ -225,11 +225,17 @@ pub fn parse_args(args: &[String]) -> Result<Request, String> {
                         }
                     }
                 }
-                "mute" | "mic-mute" => Request::Audio {
+                "mute" | "mic-mute" if value.is_none() => Request::Audio {
                     op,
                     delta: None,
                     set: None,
                 },
+                "mute" | "mic-mute" => {
+                    return Err(format!(
+                        "unexpected extra argument `{}`",
+                        value.unwrap_or("")
+                    ))
+                }
                 other => return Err(format!("unknown audio op `{other}`")),
             }
         }
@@ -247,12 +253,12 @@ pub fn parse_args(args: &[String]) -> Result<Request, String> {
         "screenshot-scene" => Request::ScreenshotScene,
         "notify" => {
             let summary = arg(&mut it, "summary")?;
-            let body = it.collect::<Vec<_>>().join(" ");
+            let body = it.by_ref().collect::<Vec<_>>().join(" ");
             Request::Notify { summary, body }
         }
         "files" => Request::Files {
             path: {
-                let p = it.collect::<Vec<_>>().join(" ");
+                let p = it.by_ref().collect::<Vec<_>>().join(" ");
                 (!p.is_empty()).then_some(p)
             },
         },
@@ -264,7 +270,12 @@ pub fn parse_args(args: &[String]) -> Result<Request, String> {
         },
         "quit" => Request::Quit,
         other => return Err(format!("unknown command `{other}`")),
-    })
+    };
+    // `show settings extra` must not silently act as `show settings`.
+    if let Some(extra) = it.next() {
+        return Err(format!("unexpected extra argument `{extra}`"));
+    }
+    Ok(request)
 }
 
 #[cfg(test)]
@@ -321,5 +332,40 @@ mod tests {
         {
             assert!(target.parse::<Target>().is_ok(), "{target}");
         }
+    }
+
+    #[test]
+    fn trailing_words_are_rejected() {
+        let p = |s: &str| parse_args(&s.split_whitespace().map(String::from).collect::<Vec<_>>());
+        for bad in [
+            "show settings extra",
+            "ping now",
+            "toggle launcher x",
+            "audio volume +5 6",
+            "audio mute now",
+            "brightness +5 x",
+            "preset modern extra",
+            "quit please",
+        ] {
+            assert!(
+                p(bad).unwrap_err().contains("unexpected extra argument"),
+                "{bad}"
+            );
+        }
+        // Free-text commands still take the rest of the line.
+        assert_eq!(
+            p("notify hi there you").unwrap(),
+            Request::Notify {
+                summary: "hi".into(),
+                body: "there you".into()
+            }
+        );
+        assert_eq!(
+            p("files /a b").unwrap(),
+            Request::Files {
+                path: Some("/a b".into())
+            }
+        );
+        assert!(p("audio mute").is_ok() && p("preset").is_ok());
     }
 }
