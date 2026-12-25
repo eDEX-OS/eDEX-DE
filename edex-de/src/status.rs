@@ -338,6 +338,7 @@ pub fn system_reply(app: &mut App, platform: &mut Platform<AppEvent>, reply: Sys
         match app.forms_shown() {
             Some(crate::forms::Which::Settings) => crate::forms::settings::rebuild(app),
             Some(crate::forms::Which::Privacy) => crate::forms::privacy::rebuild(app),
+            Some(crate::forms::Which::Aetheris) => crate::forms::ae_settings::rebuild(app),
             None => {}
         }
         app.mark_overlay_dirty();

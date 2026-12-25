@@ -405,8 +405,7 @@ mod tests {
             title: "Main".into(),
             state: "running".into(),
             pending_questions: 1,
-            activity: String::new(),
-            preview: String::new(),
+            ..Default::default()
         }];
         let (_, plain) = render(&s, PanelSide::Right);
         let row = |h: &HitMap| h.rect_of(HitTarget::Panel(PanelItem::Agent(0))).unwrap();

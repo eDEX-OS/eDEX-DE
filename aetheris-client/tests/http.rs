@@ -175,7 +175,7 @@ fn threads_events_and_errors() {
             return respond_json(s, 401, json!({"error": "bad token"}));
         }
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/api/a/threads") => respond_json(
+            ("GET", "/api/a/threads?rooms=1") => respond_json(
                 s,
                 200,
                 json!({"threads": [

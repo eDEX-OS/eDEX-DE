@@ -1,17 +1,20 @@
 //! Input glue for the Aetheris chat (left sidebar) and the approval card.
 
 use platform::{KeyInput, Platform};
-use ui::{hit::SidebarItem, state::AeItem};
+use ui::{
+    hit::{AeHit, HitTarget, SidebarItem, AE_CONTROLS},
+    state::{AeBlock, AeRow, AeScreen},
+};
 use xkbcommon::xkb::keysyms as ks;
 
 use crate::{app::App, events::AppEvent};
 
 pub fn sidebar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: SidebarItem) {
     crate::aetheris::touch(app);
-    let ae = &mut app.state.ae;
     match item {
         SidebarItem::AeThread(i) => crate::aetheris::select_thread(app, i),
         SidebarItem::AeInput => {
+            let ae = &mut app.state.ae;
             ae.editing = true;
             ae.caret = ae.input.chars().count();
             ae.anchor = None;
@@ -20,17 +23,132 @@ pub fn sidebar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: Sid
         SidebarItem::AeStop => crate::aetheris::stop_turn(app),
         SidebarItem::AeShare(i) => crate::aetheris::share(app, i),
         SidebarItem::AeMic => crate::aetheris::toggle_dictation(app, platform),
-        SidebarItem::AeItem(i) => {
-            if let Some(AeItem::Turn { expanded, .. }) = ae.items.get_mut(i) {
-                *expanded = !*expanded;
-            }
-        }
+        SidebarItem::AeItem(i) => block_click(app, i),
         SidebarItem::AeOption(i, j) => crate::aetheris::answer_option(app, i, j),
-        SidebarItem::AeScrollUp => crate::aetheris_ui::scroll_chat(ae, -120.0),
-        SidebarItem::AeScrollDown => crate::aetheris_ui::scroll_chat(ae, 120.0),
+        SidebarItem::AeScrollUp => scroll_chat(&mut app.state.ae, -120.0),
+        SidebarItem::AeScrollDown => scroll_chat(&mut app.state.ae, 120.0),
+        SidebarItem::Ae(h) => ae_click(app, platform, h),
         _ => {}
     }
     app.mark_overlay_dirty();
+    app.mark_canvas_dirty();
+}
+
+/// A click on transcript block `i`: a turn line expands or collapses its turn, a thinking block
+/// opens, a tool call goes to the inspector (a second click shows its whole output), the spinner
+/// opens the live thinking.
+fn block_click(app: &mut App, i: usize) {
+    let Some(b) = app.state.ae.blocks.get(i).cloned() else {
+        return;
+    };
+    let tg = &mut app.ae.toggles;
+    let flip = |set: &mut std::collections::HashSet<String>, k: String| {
+        if !set.remove(&k) {
+            set.insert(k);
+        }
+    };
+    match b {
+        AeBlock::TurnLine { turn, .. } => flip(&mut tg.expanded, turn),
+        AeBlock::Thinking { key, .. } => flip(&mut tg.thinking, key),
+        AeBlock::Spinner { turn, .. } if !turn.is_empty() => {
+            flip(&mut tg.thinking, format!("live:{turn}"));
+        }
+        AeBlock::Tool { call_id, .. } => {
+            if tg.selected.as_deref() == Some(call_id.as_str()) {
+                flip(&mut tg.full, call_id);
+            } else {
+                tg.selected = Some(call_id);
+            }
+            app.state.ae.inspector.tool_tab = true;
+            if !app.state.ae.inspector_open {
+                app.state.ae.inspector_open = true;
+            }
+        }
+        _ => {}
+    }
+    crate::aetheris::rebuild(app);
+}
+
+fn ae_click(app: &mut App, platform: &mut Platform<AppEvent>, h: AeHit) {
+    match h {
+        AeHit::Row(i) => match app.state.ae.rows.get(i).cloned() {
+            Some(AeRow::Group { gid, .. }) => {
+                let c = &mut app.ae.toggles.collapsed;
+                if !c.remove(&gid) {
+                    c.insert(gid);
+                }
+                crate::aetheris::rebuild(app);
+            }
+            Some(AeRow::Archived { .. }) => {
+                app.ae.toggles.archived_open = !app.ae.toggles.archived_open;
+                crate::aetheris::rebuild(app);
+            }
+            Some(AeRow::Thread { index, .. }) => crate::aetheris::select_thread(app, index),
+            _ => {}
+        },
+        AeHit::Back => {
+            app.state.ae.screen = AeScreen::List;
+            app.state.ae.editing = false;
+        }
+        AeHit::Settings => {
+            if app.state.ae.screen == AeScreen::Settings {
+                app.state.ae.screen = AeScreen::Thread;
+                app.state.ae.editing = true;
+            } else {
+                app.state.ae.screen = AeScreen::Settings;
+                app.state.ae.editing = false;
+                crate::forms::ae_settings::open(app);
+            }
+        }
+        AeHit::Target => app.state.ae.to_aetheris = !app.state.ae.to_aetheris,
+        AeHit::RailToggle => app.state.ae.rail_open = !app.state.ae.rail_open,
+        AeHit::InspectorToggle => app.state.ae.inspector_open = !app.state.ae.inspector_open,
+        AeHit::InspectorTab(t) => app.state.ae.inspector.tool_tab = t == 1,
+        AeHit::Control(i) => {
+            if let Some(action) = AE_CONTROLS.get(i as usize) {
+                let thread = app.state.ae.thread.clone();
+                crate::aetheris::control(app, &thread, action);
+            }
+        }
+        AeHit::Usage => app.state.ae.usage_open = !app.state.ae.usage_open,
+        AeHit::Worker(i) => crate::aetheris::select_thread(app, i),
+        AeHit::InspectorOption(q, j) => {
+            if let Some((qid, ..)) = app.state.ae.inspector.questions.get(q).cloned() {
+                crate::aetheris::answer_qid(app, qid, j);
+            }
+        }
+        AeHit::CollapseAll => {
+            let tg = &mut app.ae.toggles;
+            tg.expand_all = !tg.expand_all;
+            tg.expanded.clear();
+            crate::aetheris::rebuild(app);
+        }
+        AeHit::ShowInTranscript => {
+            // Bring the selected call into view: scroll so its block sits mid-screen next time.
+            if let Some(sel) = app.ae.toggles.selected.clone() {
+                let n = app.state.ae.blocks.len();
+                if let Some(pos) = app
+                    .state
+                    .ae
+                    .blocks
+                    .iter()
+                    .position(|b| matches!(b, AeBlock::Tool { call_id, .. } if *call_id == sel))
+                {
+                    // A rough estimate: blocks after it times a typical height.
+                    app.state.ae.scroll = ((n - pos) as f32 * app.state.metrics.line * 2.0)
+                        .min(app.state.ae.scroll_max.get());
+                }
+            }
+        }
+        AeHit::CopyOutput => {
+            if let Some(t) = &app.state.ae.inspector.tool {
+                platform.copy_to_clipboard(format!("{}\n\n{}", t.input, t.output));
+                app.state.ae.toast = Some(("Copied".into(), false));
+            }
+        }
+        AeHit::Jump => toggle_jump(app),
+        AeHit::RailArea | AeHit::InspectorArea => {}
+    }
 }
 
 /// Keys while the left sidebar shows the Aetheris chat. True when handled.
@@ -47,6 +165,13 @@ pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyI
         return false;
     }
     crate::aetheris::touch(app);
+    if key.modifiers.ctrl && !key.modifiers.alt && key.keysym == ks::KEY_k {
+        toggle_jump(app);
+        return true;
+    }
+    if app.state.ae.jump.is_some() {
+        return jump_key(app, key);
+    }
     match key.keysym {
         ks::KEY_Return | ks::KEY_KP_Enter if !key.modifiers.shift => {
             crate::aetheris::send_input(app);
@@ -92,6 +217,104 @@ pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyI
     true
 }
 
+/// Open or close "Jump to…".
+pub fn toggle_jump(app: &mut App) {
+    let ae = &mut app.state.ae;
+    if ae.jump.take().is_none() {
+        ae.jump = Some(String::new());
+        ae.rail_scroll = 0.0;
+        ae.rail_open = true;
+        if ae.screen == AeScreen::Thread {
+            // narrow layouts: the picker lives on the list screen
+            ae.screen = AeScreen::List;
+        }
+    }
+    crate::aetheris::rebuild(app);
+}
+
+/// Keys while "Jump to…" is open: typing filters, Enter opens the first match.
+fn jump_key(app: &mut App, key: &KeyInput) -> bool {
+    let ae = &mut app.state.ae;
+    let Some(q) = ae.jump.as_mut() else {
+        return false;
+    };
+    match key.keysym {
+        ks::KEY_Return | ks::KEY_KP_Enter => {
+            let first = ae.rows.iter().find_map(|r| match r {
+                AeRow::Thread { index, .. } => Some(*index),
+                _ => None,
+            });
+            ae.jump = None;
+            match first {
+                Some(i) => crate::aetheris::select_thread(app, i),
+                None => crate::aetheris::rebuild(app),
+            }
+            return true;
+        }
+        ks::KEY_BackSpace => {
+            q.pop();
+        }
+        _ => match key.text.as_deref() {
+            Some(t)
+                if !t.is_empty() && !key.modifiers.ctrl && t.chars().all(|c| !c.is_control()) =>
+            {
+                q.push_str(t)
+            }
+            _ => return false,
+        },
+    }
+    crate::aetheris::rebuild(app);
+    true
+}
+
+/// Text pasted or dictated (Wispr Flow) into the Aetheris app: the "Jump to…" query while it is
+/// open, else the message box, whose conversation is brought on screen (a narrow layout may be
+/// on its list). `false` when nothing can take it (the settings screen), so the caller puts it on
+/// the clipboard instead of claiming it was typed.
+pub fn paste(app: &mut App, text: &str) -> bool {
+    let ae = &mut app.state.ae;
+    if let Some(q) = ae.jump.as_mut() {
+        q.push_str(text);
+        crate::aetheris::rebuild(app);
+        return true;
+    }
+    if ae.screen == AeScreen::Settings || !ae.paired {
+        return false;
+    }
+    ae.screen = AeScreen::Thread;
+    let mut cur = crate::textedit::Cursor {
+        caret: ae.caret.min(ae.input.chars().count()),
+        anchor: ae.anchor,
+    };
+    crate::textedit::insert(&mut ae.input, &mut cur, text);
+    ae.caret = cur.caret;
+    ae.anchor = cur.anchor;
+    ae.editing = true;
+    ae.scroll = 0.0;
+    true
+}
+
+/// Escape inside the Aetheris app: closes "Jump to…", the usage panel or Settings first. True when
+/// used.
+pub fn escape(app: &mut App) -> bool {
+    let ae = &mut app.state.ae;
+    if ae.jump.is_some() {
+        ae.jump = None;
+        crate::aetheris::rebuild(app);
+        return true;
+    }
+    if ae.usage_open {
+        ae.usage_open = false;
+        return true;
+    }
+    if ae.screen == AeScreen::Settings {
+        ae.screen = AeScreen::Thread;
+        ae.editing = true;
+        return true;
+    }
+    false
+}
+
 pub fn decide(app: &mut App, platform: &mut Platform<AppEvent>, choice: u8) {
     crate::aetheris::decide(app, platform, choice);
 }
@@ -103,6 +326,33 @@ pub const WHEEL_PX: f32 = 36.0;
 pub fn scroll_chat(ae: &mut ui::state::AetherisView, dy: f32) {
     let max = ae.scroll_max.get().max(0.0);
     ae.scroll = (ae.scroll - dy).clamp(0.0, max);
+}
+
+/// The wheel over the Aetheris app: the list, the settings form or the transcript, whichever
+/// is under the pointer.
+pub fn wheel(app: &mut App, platform: &mut Platform<AppEvent>, over: HitTarget, px: f32) {
+    use ui::hit::SidebarItem as S;
+    match over {
+        HitTarget::Sidebar(S::Ae(AeHit::RailArea | AeHit::Row(_)))
+        | HitTarget::Sidebar(S::AeThread(_)) => {
+            let ae = &mut app.state.ae;
+            ae.rail_scroll = (ae.rail_scroll + px).clamp(0.0, ae.rail_scroll_max.get().max(0.0));
+        }
+        HitTarget::Sidebar(S::Ae(AeHit::InspectorArea)) => {}
+        HitTarget::FormArea | HitTarget::OverlayItem(_)
+            if app.state.ae.screen == AeScreen::Settings =>
+        {
+            crate::forms::ae_settings::wheel(app, platform, px);
+        }
+        _ => {
+            scroll_chat(&mut app.state.ae, px);
+            // At the top: the page before.
+            let ae = &app.state.ae;
+            if px < 0.0 && ae.scroll >= ae.scroll_max.get() - 1.0 {
+                crate::aetheris::load_older(app);
+            }
+        }
+    }
 }
 
 /// Whether the left sidebar overlay is open on its Aetheris tab.

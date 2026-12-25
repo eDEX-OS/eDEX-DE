@@ -48,6 +48,53 @@ pub enum BarItem {
     Exclusive,
 }
 
+/// Aetheris app controls beyond the composer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AeHit {
+    /// A sidebar row (index into `ae.rows`).
+    Row(usize),
+    /// Narrow layout: back to the list.
+    Back,
+    /// Open (or close) the Aetheris settings screen.
+    Settings,
+    /// Project threads: write to Aetheris instead of the worker, or back.
+    Target,
+    /// Wide layout: show/hide the rail and the inspector.
+    RailToggle,
+    InspectorToggle,
+    /// Inspector tabs: 0 thread, 1 tool call.
+    InspectorTab(u8),
+    /// Thread controls: index into `CONTROLS`.
+    Control(u8),
+    /// The usage widget (opens its panel).
+    Usage,
+    /// The inspector's worker list: a thread index.
+    Worker(usize),
+    /// The inspector's open question `i`, option `j`.
+    InspectorOption(usize, usize),
+    /// Collapse (or expand) every finished turn.
+    CollapseAll,
+    /// The full output of the selected tool call: show its place in the transcript.
+    ShowInTranscript,
+    /// Scroll areas (for the wheel).
+    RailArea,
+    InspectorArea,
+    /// The inspector's "Copy" for the selected tool output.
+    CopyOutput,
+    /// "Jump to…": open (or close) the thread picker.
+    Jump,
+}
+
+/// The thread controls, in `AeHit::Control` order (the website's inspector buttons).
+pub const AE_CONTROLS: [&str; 6] = [
+    "interrupt",
+    "pause",
+    "resume",
+    "archive",
+    "unarchive",
+    "stop",
+];
+
 /// Controls inside the sidebars.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarItem {
@@ -75,8 +122,12 @@ pub enum SidebarItem {
     AeStop,
     AeShare(u8),
     AeMic,
+    /// A transcript block (index into `ae.blocks`): toggles a turn, a thinking block or a tool call.
     AeItem(usize),
+    /// Option `j` of the question block `i`.
     AeOption(usize, usize),
+    /// The rest of the Aetheris app (rail rows, navigation, inspector, status bar).
+    Ae(AeHit),
     AeScrollUp,
     AeScrollDown,
     /// The quick notes editor.

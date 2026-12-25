@@ -3,6 +3,7 @@
 
 mod aetheris;
 mod aetheris_ui;
+mod aetheris_view;
 mod app;
 mod brave;
 mod bt_agent;

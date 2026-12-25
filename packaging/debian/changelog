@@ -1,3 +1,9 @@
+edex-de (4.14.0-1) unstable; urgency=medium
+
+  * The Aetheris app rebuilt like the Aetheris web app: tree sidebar, turns, inspector, Settings.
+
+ -- eDEX-OS <edex-de@github.com>  Fri, 25 Dec 2026 06:00:00 +0000
+
 edex-de (4.13.1-1) unstable; urgency=medium
 
   * Bluetooth pairing agent and Make discoverable; eDEX Link texts shown once.

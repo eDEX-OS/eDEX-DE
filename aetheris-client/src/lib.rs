@@ -4,9 +4,12 @@
 //! Everything is blocking (run it on worker threads). Written from the protocol document
 //! (`docs/protocol.md` of the Aetheris app) only.
 
+pub mod admin;
 mod client;
 pub mod secret;
 pub mod sse;
+pub mod timeline;
+pub mod tree;
 
 pub use client::Client;
 
@@ -285,6 +288,18 @@ pub struct Worker {
     pub state: String,
     #[serde(default, deserialize_with = "null_as_default")]
     pub activity: String,
+    /// What the worker was asked to do (newer servers).
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub task: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub turns: u64,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub steps: u64,
+    #[serde(default)]
+    pub last_activity: Option<f64>,
+    /// Background work: `{jobs, waiting_on: [...]}`.
+    #[serde(default)]
+    pub background: Option<Value>,
 }
 
 /// A conversation: `main` or `project:<key>`.
@@ -304,12 +319,36 @@ pub struct Thread {
     pub last_preview: Option<String>,
     /// The weekly usage object (on `main`, newer servers only).
     pub usage: Option<serde_json::Value>,
+    /// The newest event: its time and id (unread marks).
+    pub last_ts: Option<f64>,
+    pub last_event_id: Option<u64>,
+    /// The project's working directory (projects).
+    pub cwd: Option<String>,
+    /// A group room (`kind: "group"`, id `group:<gid>`; the owner's browser, or `?rooms=1`).
+    pub group: Option<GroupInfo>,
+}
+
+/// A group room's shape in the thread list.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct GroupInfo {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub agents: Vec<String>,
+    #[serde(default)]
+    pub default_agent: Option<String>,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub members: Vec<String>,
 }
 
 #[derive(Deserialize)]
 struct RawLast {
     #[serde(default)]
     preview: Option<String>,
+    #[serde(default)]
+    ts: Option<f64>,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    event_id: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -333,6 +372,10 @@ struct RawThread {
     last: Option<RawLast>,
     #[serde(default)]
     usage: Option<Value>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    group: Option<GroupInfo>,
 }
 
 impl From<RawThread> for Thread {
@@ -358,8 +401,12 @@ impl From<RawThread> for Thread {
             paused: r.paused,
             pending_questions: r.pending_questions.unwrap_or(0).min(u32::MAX as u64) as u32,
             archived: r.archived,
+            last_ts: r.last.as_ref().and_then(|l| l.ts),
+            last_event_id: r.last.as_ref().and_then(|l| l.event_id),
             last_preview: r.last.and_then(|l| l.preview),
             usage: r.usage.filter(|u| !u.is_null()),
+            cwd: r.cwd.filter(|c| !c.is_empty()),
+            group: r.group,
         }
     }
 }

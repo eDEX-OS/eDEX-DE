@@ -268,6 +268,32 @@ fn power_activate(app: &mut App, platform: &mut Platform<AppEvent>, idx: usize) 
     run_power(app, platform, action);
 }
 
+/// Whether overlay `kind` shows the Aetheris app's Settings screen (the full app, or the
+/// sidebar on its Aetheris tab).
+fn ae_settings_shown(app: &App, kind: OverlayKind) -> bool {
+    app.state.ae.screen == ui::state::AeScreen::Settings
+        && match kind {
+            OverlayKind::AetherisApp => true,
+            OverlayKind::LeftSidebar => crate::aetheris_ui::sidebar_on_chat(app),
+            _ => false,
+        }
+}
+
+/// Keys on the Aetheris Settings screen: the form's, Escape cancels typing or goes back to the
+/// thread.
+pub fn ae_settings_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
+    if key.keysym == ks::KEY_Escape {
+        if app.state.ae.settings.form_state.editing.take().is_some() {
+            crate::forms::ae_settings::rebuild(app);
+        } else {
+            app.state.ae.screen = ui::state::AeScreen::Thread;
+            app.state.ae.editing = true;
+        }
+        return;
+    }
+    crate::forms::key(app, platform, crate::forms::Which::Aetheris, key);
+}
+
 pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
     let Some(kind) = app.state.overlay else {
         return;
@@ -280,6 +306,12 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
         }
         return;
     }
+    // The Aetheris app's Settings screen (in the app or the sidebar's chat) takes the keys.
+    if ae_settings_shown(app, kind) {
+        ae_settings_key(app, platform, key);
+        app.mark_overlay_dirty();
+        return;
+    }
     if kind == OverlayKind::LeftSidebar
         && key.keysym != ks::KEY_Escape
         && crate::aetheris_ui::chat_key(app, platform, key)
@@ -288,6 +320,14 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
     }
     if kind == OverlayKind::LinkApp && key.keysym != ks::KEY_Escape {
         crate::link::key(app, platform, key);
+        app.mark_overlay_dirty();
+        return;
+    }
+    if matches!(kind, OverlayKind::AetherisApp | OverlayKind::LeftSidebar)
+        && key.keysym == ks::KEY_Escape
+        && (kind == OverlayKind::AetherisApp || crate::aetheris_ui::sidebar_on_chat(app))
+        && crate::aetheris_ui::escape(app)
+    {
         app.mark_overlay_dirty();
         return;
     }
@@ -559,6 +599,13 @@ pub fn click(
     if btn != button::LEFT && !fs_right {
         return;
     }
+    if ae_settings_shown(app, kind)
+        && matches!(target, HitTarget::OverlayItem(_) | HitTarget::FormArea)
+    {
+        crate::forms::click(app, platform, crate::forms::Which::Aetheris, target, x, y);
+        app.mark_overlay_dirty();
+        return;
+    }
     match target {
         HitTarget::None => {
             app.close_overlay(platform);
@@ -762,16 +809,16 @@ pub fn paste(app: &mut App, text: &str) -> bool {
             crate::link::paste(app, &text);
             return true;
         }
-        Some(OverlayKind::LeftSidebar) | Some(OverlayKind::AetherisApp) => {
-            let ae = &mut app.state.ae;
-            let mut cur = crate::textedit::Cursor {
-                caret: ae.caret,
-                anchor: ae.anchor,
-            };
-            crate::textedit::insert(&mut ae.input, &mut cur, &text);
-            ae.caret = cur.caret;
-            ae.anchor = cur.anchor;
-            ae.editing = true;
+        Some(k @ (OverlayKind::LeftSidebar | OverlayKind::AetherisApp))
+            if ae_settings_shown(app, k) =>
+        {
+            crate::forms::insert_text(app, crate::forms::Which::Aetheris, &text)
+        }
+        Some(OverlayKind::AetherisApp) => return crate::aetheris_ui::paste(app, &text),
+        // The sidebar takes text only on its Aetheris tab (other tabs have no text field).
+        Some(OverlayKind::LeftSidebar) => {
+            return crate::aetheris_ui::sidebar_on_chat(app)
+                && crate::aetheris_ui::paste(app, &text)
         }
         Some(OverlayKind::Settings) => {
             crate::forms::insert_text(app, crate::forms::Which::Settings, &text)

@@ -843,7 +843,8 @@ pub fn sidebar_click(
         | SidebarItem::AeItem(_)
         | SidebarItem::AeOption(..)
         | SidebarItem::AeScrollUp
-        | SidebarItem::AeScrollDown => crate::aetheris_ui::sidebar_click(app, platform, item),
+        | SidebarItem::AeScrollDown
+        | SidebarItem::Ae(_) => crate::aetheris_ui::sidebar_click(app, platform, item),
     }
     app.mark_overlay_dirty();
 }
