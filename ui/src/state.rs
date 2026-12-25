@@ -239,6 +239,10 @@ pub struct AetherisView {
     pub scroll: f32,
     /// The largest useful `scroll`, as of the last layout (set by the renderer).
     pub scroll_max: std::cell::Cell<f32>,
+    /// Per transcript block, as of the last layout (renderer): the distance from the bottom of
+    /// the content to the block's bottom, and its height; with the transcript's height.
+    pub block_spans: std::cell::RefCell<Vec<(f32, f32)>>,
+    pub transcript_h: std::cell::Cell<f32>,
     /// Rows scrolled in the sidebar list, and its largest useful value (renderer).
     pub rail_scroll: f32,
     pub rail_scroll_max: std::cell::Cell<f32>,

@@ -34,6 +34,45 @@ pub fn sidebar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: Sid
     app.mark_canvas_dirty();
 }
 
+/// Char index of the message box under (`x`, `y`) when the box was drawn at `rect` (same wrapping
+/// and scrolling as the drawing, so the caret lands where the click was).
+pub fn caret_at(
+    ae: &ui::state::AetherisView,
+    metrics: &ui::layout::Metrics,
+    rect: ui::geometry::Rect,
+    x: f64,
+    y: f64,
+) -> usize {
+    let cw = ui::widgets::char_w(metrics);
+    let comp = ui::overlays::aetheris::composer_layout(&ae.input, ae.caret, rect.w, cw);
+    ui::overlays::aetheris::composer_index_at(
+        &comp,
+        x as f32 - rect.x,
+        y as f32 - rect.y,
+        metrics.line,
+        cw,
+    )
+}
+
+/// A click in the message box of the Aetheris window or the left sidebar's Aetheris tab: focus it
+/// with the caret under the pointer (the box is on an overlay surface, found in its hit map).
+pub fn overlay_input_click(app: &mut App, platform: &mut Platform<AppEvent>, x: f64, y: f64) {
+    let target = HitTarget::Sidebar(SidebarItem::AeInput);
+    let rect = app
+        .outputs
+        .iter()
+        .filter_map(|o| o.overlay)
+        .filter_map(|s| app.hits.get(&s))
+        .filter_map(|h| h.rect_of(target))
+        .find(|r| r.contains(x as f32, y as f32));
+    // Before `sidebar_click` moves the caret: the layout's scroll follows the current caret.
+    let at = rect.map(|r| caret_at(&app.state.ae, &app.state.metrics, r, x, y));
+    sidebar_click(app, platform, SidebarItem::AeInput);
+    if let Some(i) = at {
+        app.state.ae.caret = i;
+    }
+}
+
 /// A click on transcript block `i`: a turn line expands or collapses its turn, a thinking block
 /// opens, a tool call goes to the inspector (a second click shows its whole output), the spinner
 /// opens the live thinking.
@@ -124,9 +163,8 @@ fn ae_click(app: &mut App, platform: &mut Platform<AppEvent>, h: AeHit) {
             crate::aetheris::rebuild(app);
         }
         AeHit::ShowInTranscript => {
-            // Bring the selected call into view: scroll so its block sits mid-screen next time.
+            // Bring the selected call into view: scroll so its block sits mid-screen.
             if let Some(sel) = app.ae.toggles.selected.clone() {
-                let n = app.state.ae.blocks.len();
                 if let Some(pos) = app
                     .state
                     .ae
@@ -134,9 +172,9 @@ fn ae_click(app: &mut App, platform: &mut Platform<AppEvent>, h: AeHit) {
                     .iter()
                     .position(|b| matches!(b, AeBlock::Tool { call_id, .. } if *call_id == sel))
                 {
-                    // A rough estimate: blocks after it times a typical height.
-                    app.state.ae.scroll = ((n - pos) as f32 * app.state.metrics.line * 2.0)
-                        .min(app.state.ae.scroll_max.get());
+                    if let Some(s) = ui::overlays::ae::scroll_to_block(&app.state.ae, pos) {
+                        app.state.ae.scroll = s;
+                    }
                 }
             }
         }
@@ -325,7 +363,8 @@ pub const WHEEL_PX: f32 = 36.0;
 /// Scroll the chat by `dy` pixels (positive = towards newer messages), linearly.
 pub fn scroll_chat(ae: &mut ui::state::AetherisView, dy: f32) {
     let max = ae.scroll_max.get().max(0.0);
-    ae.scroll = (ae.scroll - dy).clamp(0.0, max);
+    // From where it is drawn: after the transcript shrank, `scroll` may be past the end.
+    ae.scroll = (ae.scroll.min(max) - dy).clamp(0.0, max);
 }
 
 /// The wheel over the Aetheris app: the list, the settings form or the transcript, whichever
@@ -336,7 +375,8 @@ pub fn wheel(app: &mut App, platform: &mut Platform<AppEvent>, over: HitTarget, 
         HitTarget::Sidebar(S::Ae(AeHit::RailArea | AeHit::Row(_)))
         | HitTarget::Sidebar(S::AeThread(_)) => {
             let ae = &mut app.state.ae;
-            ae.rail_scroll = (ae.rail_scroll + px).clamp(0.0, ae.rail_scroll_max.get().max(0.0));
+            let max = ae.rail_scroll_max.get().max(0.0);
+            ae.rail_scroll = (ae.rail_scroll.min(max) + px).clamp(0.0, max);
         }
         HitTarget::Sidebar(S::Ae(AeHit::InspectorArea)) => {}
         HitTarget::FormArea | HitTarget::OverlayItem(_)
@@ -364,4 +404,45 @@ pub fn sidebar_on_chat(app: &App) -> bool {
             .left_sidebar
             .get(app.state.left_tab)
             .is_some_and(|w| w == "aetheris")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn click_in_message_box_puts_caret_under_pointer() {
+        let metrics = ui::layout::Metrics {
+            cell_w: 10.0,
+            term_font: 14.0,
+            ..Default::default()
+        };
+        let cw = ui::widgets::char_w(&metrics);
+        let ae = ui::state::AetherisView {
+            input: "hello world".into(),
+            caret: 11,
+            ..Default::default()
+        };
+        let r = ui::geometry::Rect::new(100.0, 500.0, 400.0, 40.0);
+        let y = 500.0 + metrics.line * 0.5;
+        // Between "hell" and "o": index 4, not the end of the text.
+        let x = 100.0 + 8.0 + 4.0 * cw;
+        assert_eq!(caret_at(&ae, &metrics, r, x as f64, y as f64), 4);
+        assert_eq!(caret_at(&ae, &metrics, r, 90.0, y as f64), 0);
+        assert_eq!(caret_at(&ae, &metrics, r, 499.0, y as f64), 11);
+    }
+
+    #[test]
+    fn scrolling_back_after_the_transcript_shrank_moves_at_once() {
+        let mut ae = ui::state::AetherisView {
+            scroll: 900.0,
+            ..Default::default()
+        };
+        // The transcript got shorter (a turn collapsed): it is drawn at 200 px.
+        ae.scroll_max.set(200.0);
+        scroll_chat(&mut ae, 36.0);
+        assert_eq!(ae.scroll, 164.0);
+        scroll_chat(&mut ae, -1000.0);
+        assert_eq!(ae.scroll, 200.0);
+    }
 }

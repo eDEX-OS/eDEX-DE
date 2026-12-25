@@ -645,17 +645,24 @@ pub fn click(
                 crate::link::click(app, platform, a);
             }
         }
-        OverlayKind::AetherisApp => {
-            if let HitTarget::Sidebar(item) = target {
+        OverlayKind::AetherisApp => match target {
+            HitTarget::Sidebar(ui::hit::SidebarItem::AeInput) => {
+                crate::aetheris_ui::overlay_input_click(app, platform, x, y)
+            }
+            HitTarget::Sidebar(item) => {
                 crate::desktop::sidebar_click(app, platform, item, x, None);
             }
-        }
+            _ => {}
+        },
         OverlayKind::LeftSidebar | OverlayKind::RightSidebar | OverlayKind::Terminal => {
             match target {
                 HitTarget::Bar(item) => {
                     app.close_overlay(platform);
                     crate::desktop::bar_click(app, platform, item, btn);
                     return;
+                }
+                HitTarget::Sidebar(ui::hit::SidebarItem::AeInput) => {
+                    crate::aetheris_ui::overlay_input_click(app, platform, x, y)
                 }
                 HitTarget::Sidebar(item) => {
                     let w = app
