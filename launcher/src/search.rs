@@ -46,10 +46,13 @@ impl AppSearch {
     ) -> Vec<(f64, &'a AppEntry)> {
         let query = query.trim();
         if query.is_empty() {
-            let recent = history.recent(limit);
+            // All recent ids, not just `limit`: uninstalled apps must not push still-installed
+            // recent ones out of the list.
+            let recent = history.recent(usize::MAX);
             let mut out: Vec<&AppEntry> = recent
                 .iter()
                 .filter_map(|id| apps.iter().find(|a| &a.id == id))
+                .take(limit)
                 .collect();
             for app in apps {
                 if out.len() >= limit {
@@ -153,5 +156,23 @@ mod tests {
         let r = search.search("term", &apps, &history, 8);
         assert_eq!(r[0].name, "kitty");
         assert!(search.search("zzzz", &apps, &history, 8).is_empty());
+    }
+
+    #[test]
+    fn empty_query_skips_uninstalled_recent_apps() {
+        let apps = vec![
+            app("a", "Alpha", &[]),
+            app("b", "Beta", &[]),
+            app("z", "Zeta", &[]),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("h.json"),
+            r#"{"counts":{},"last":{"gone1":30,"gone2":20,"z":10}}"#,
+        )
+        .unwrap();
+        let history = LaunchHistory::load(dir.path().join("h.json"));
+        let r = AppSearch::new().search("", &apps, &history, 2);
+        assert_eq!(r[0].id, "z");
     }
 }
