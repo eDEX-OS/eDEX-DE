@@ -17,7 +17,8 @@ fn parse_uevent(s: &str) -> Supply {
         .collect()
 }
 
-/// Combined charge percentage and whether the machine is charging (or full on AC), over every
+/// Combined charge percentage and whether the machine is charging (or full / held at a charge
+/// limit on AC), over every
 /// system battery. `None` when there is none.
 pub fn read_battery() -> Option<(u8, bool)> {
     let root = Path::new("/sys/class/power_supply");
@@ -96,8 +97,12 @@ fn combine(supplies: &[Supply]) -> Option<(u8, bool)> {
     fn status(s: &Supply) -> &str {
         s.get("STATUS").map(String::as_str).unwrap_or("")
     }
-    let charging =
-        bats.iter().any(|s| status(s) == "Charging") || bats.iter().all(|s| status(s) == "Full");
+    // "Not charging" is on external power but held below full (a charge limit, or an idle
+    // second battery); it counts as plugged in like "Full", matching UPower's "pending charge".
+    let charging = bats.iter().any(|s| status(s) == "Charging")
+        || bats
+            .iter()
+            .all(|s| matches!(status(s), "Full" | "Not charging"));
     Some((pct.round().clamp(0.0, 100.0) as u8, charging))
 }
 
@@ -178,5 +183,19 @@ mod tests {
              POWER_SUPPLY_CAPACITY=90\nPOWER_SUPPLY_STATUS=Not charging\n",
         ]);
         assert_eq!(combine(&s), Some((70, false)));
+    }
+
+    #[test]
+    fn charge_limit_counts_as_plugged_in() {
+        // Plugged in, held at an 80 % charge limit: the kernel reports "Not charging".
+        let limited = "POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_STATUS=Not charging\n\
+                       POWER_SUPPLY_CAPACITY=80\n";
+        assert_eq!(combine(&supplies(&[limited])), Some((80, true)));
+        // Two batteries on AC, one full and one held at its limit.
+        let full = "POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_STATUS=Full\n\
+                    POWER_SUPPLY_ENERGY_NOW=24000000\nPOWER_SUPPLY_ENERGY_FULL=24000000\n";
+        let idle = "POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_STATUS=Not charging\n\
+                    POWER_SUPPLY_ENERGY_NOW=48000000\nPOWER_SUPPLY_ENERGY_FULL=72000000\n";
+        assert_eq!(combine(&supplies(&[full, idle])), Some((75, true)));
     }
 }
