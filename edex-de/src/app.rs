@@ -185,6 +185,8 @@ pub struct App {
     pub scratch: crate::forms::settings::SettingsScratch,
     pub pscratch: crate::forms::privacy::PrivacyScratch,
     pub hkscratch: crate::forms::hotkeys::HotkeyScratch,
+    /// The Aetheris app's Settings screen (owner settings loaded from the instance).
+    pub ae_admin: crate::forms::ae_settings::Model,
     /// logind `handle-lid-switch` inhibitor, held while the lid action is not "suspend".
     pub lid_inhibitor: Option<std::os::fd::OwnedFd>,
     /// Look presets, battery saver and desktop-mode extras.
@@ -407,6 +409,7 @@ impl App {
             scratch: Default::default(),
             pscratch: Default::default(),
             hkscratch: Default::default(),
+            ae_admin: Default::default(),
             lid_inhibitor: None,
             desktop: Default::default(),
             bus: None,

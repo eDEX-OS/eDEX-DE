@@ -142,6 +142,7 @@ pub fn touch(app: &mut App) {
 
 /// Once a second: retry the thread list and history after a network error.
 pub fn retry_tick(app: &mut App) {
+    crate::forms::ae_settings::tick(app);
     if app
         .ae
         .retry_at

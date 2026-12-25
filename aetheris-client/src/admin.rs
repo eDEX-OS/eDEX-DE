@@ -62,7 +62,21 @@ impl Client {
 
     /// `GET /api/audit` (newest first): `{rows: [...]}`.
     pub fn audit(&self, guest: Option<u64>, group: Option<&str>, limit: u32) -> Result<Value> {
+        self.audit_page(guest, group, None, limit)
+    }
+
+    /// `GET /api/audit` rows older than `before` (the last row's `ts`; the page's "Older").
+    pub fn audit_page(
+        &self,
+        guest: Option<u64>,
+        group: Option<&str>,
+        before: Option<f64>,
+        limit: u32,
+    ) -> Result<Value> {
         let mut q = format!("/api/audit?limit={}", limit.clamp(1, 500));
+        if let Some(b) = before {
+            q.push_str(&format!("&before={b}"));
+        }
         if let Some(g) = guest {
             q.push_str(&format!("&guest={g}"));
         }
