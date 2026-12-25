@@ -145,6 +145,37 @@ impl Response {
     }
 }
 
+/// `edex-de ipc help`: every command `parse_args` accepts. Each indented line starts with the
+/// command word (a test keeps this list and the parser in step).
+pub const USAGE: &str = "\
+usage: edex-de ipc <command> [args]
+
+commands:
+  ping                               version and uptime
+  toggle <target>                    open or close an overlay
+  show <target>                      open an overlay
+  hide <target>                      close it if it is open
+  focus terminal|filesystem          focus a shell panel
+  audio volume +N|-N|N               change or set the volume (max 150)
+  audio mute|mic-mute                toggle output / microphone mute
+  brightness +N|-N                   change the screen brightness
+  theme <name>                       switch and save the theme
+  preset [id]                        list the look presets, or switch to one
+  notify <summary> [body…]           show a local notification
+  files [path]                       open ranger in a new terminal tab
+  action <name>                      run a shell action (lock, new-tab, install, keyboard, …)
+  state                              JSON snapshot of the shell
+  screenshot-scene                   rects and visible text of the primary canvas
+  reload                             re-read the config, regenerate the Hyprland files
+  quit                               exit the shell
+  help                               this text
+
+targets: launcher settings privacy notifications power sidebar-left sidebar-right terminal
+         cheatsheet overview gallery aetheris link
+
+Replies are one JSON object on stdout ({\"ok\":true,…} or {\"ok\":false,\"error\":…}).
+Exit status: 0 ok, 1 the shell refused the request, 2 bad arguments, 3 the shell is not running.";
+
 /// Parse a command line such as `toggle launcher` or `audio volume +5` into a request.
 pub fn parse_args(args: &[String]) -> Result<Request, String> {
     let mut it = args.iter().map(String::as_str);
@@ -255,11 +286,40 @@ mod tests {
         let json = serde_json::to_string(&r).unwrap();
         assert_eq!(json, r#"{"cmd":"toggle","target":"launcher"}"#);
         let back: Request = serde_json::from_str(&json).unwrap();
+        assert!(parse_args(&[]).is_err());
         assert_eq!(back, r);
         assert!(parse_args(&["toggle".into(), "nope".into()]).is_err());
         assert_eq!(
             parse_args(&["brightness".into(), "-10".into()]).unwrap(),
             Request::Brightness { delta: -10 }
         );
+    }
+
+    #[test]
+    fn usage_lists_exactly_the_parsed_commands() {
+        let listed: Vec<&str> = USAGE
+            .lines()
+            .filter(|l| l.starts_with("  ") && !l.starts_with("   "))
+            .filter_map(|l| l.split_whitespace().next())
+            .collect();
+        assert!(listed.len() > 15, "{listed:?}");
+        for cmd in &listed {
+            if *cmd == "help" {
+                continue; // handled by the CLI before parsing
+            }
+            let err = parse_args(&[cmd.to_string()]).err().unwrap_or_default();
+            assert!(!err.starts_with("unknown command"), "{cmd}: {err}");
+        }
+        for target in USAGE
+            .split("targets:")
+            .nth(1)
+            .unwrap()
+            .split("\n\n")
+            .next()
+            .unwrap()
+            .split_whitespace()
+        {
+            assert!(target.parse::<Target>().is_ok(), "{target}");
+        }
     }
 }

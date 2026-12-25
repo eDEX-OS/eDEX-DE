@@ -59,6 +59,7 @@ enum Cmd {
     /// Run the shell (default).
     Run,
     /// Send a command to the running shell: `toggle launcher`, `audio volume +5`, `state`, …
+    #[command(after_help = ipc::proto::USAGE)]
     Ipc {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -269,10 +270,21 @@ fn init_logging() {
 }
 
 fn ipc_cli(args: &[String]) -> i32 {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("help" | "-h" | "--help")
+    ) {
+        println!("{}", ipc::proto::USAGE);
+        return 0;
+    }
     let request = match ipc::proto::parse_args(args) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("edex-de ipc: {e}");
+            if args.is_empty() {
+                eprintln!("edex-de ipc: {e}\n\n{}", ipc::proto::USAGE);
+            } else {
+                eprintln!("edex-de ipc: {e} (see `edex-de ipc help`)");
+            }
             return 2;
         }
     };
