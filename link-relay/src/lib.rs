@@ -233,11 +233,14 @@ async fn connection(s: TcpStream, inner: Arc<Mutex<Relay>>) -> anyhow::Result<()
     if let Some(key) = room_key {
         let mut r = inner.lock().await;
         if let Some(room) = r.rooms.get_mut(&key) {
+            let before = room.members.len();
             room.members.retain(|m| m.conn != conn);
-            let empty = room.members.is_empty();
-            if empty {
+            // A connection a reconnect already replaced isn't a member any more: its end must
+            // not start a new epoch (that would cut the live session over the new connection).
+            let removed = room.members.len() != before;
+            if room.members.is_empty() {
                 r.rooms.remove(&key);
-            } else {
+            } else if removed {
                 r.announce(&key).await;
             }
         }
@@ -348,6 +351,15 @@ async fn control(
     }
 }
 
+/// How long to hold `len` bytes when the bucket has `tokens` and refills at `rate` per second.
+fn throttle_delay(tokens: f64, len: usize, rate: f64) -> Duration {
+    let deficit = len as f64 - tokens;
+    if deficit <= 0.0 || rate <= 0.0 {
+        return Duration::ZERO;
+    }
+    Duration::from_secs_f64(deficit / rate)
+}
+
 async fn forward(
     inner: &Arc<Mutex<Relay>>,
     key: &str,
@@ -362,6 +374,10 @@ async fn forward(
     if room.members.len() < 2 {
         return Ok(()); // the peer isn't there: dropped (the session layer replays)
     }
+    // A connection replaced by the same device's reconnect is no longer in the room.
+    if !room.members.iter().any(|m| m.conn == conn) {
+        return Ok(());
+    }
     let now = Instant::now();
     let since = room
         .refilled
@@ -372,28 +388,34 @@ async fn forward(
         (room.tokens + since * limits.rate).min(limits.burst)
     };
     room.refilled = Some(now);
-    if room.tokens < bytes.len() as f64 {
-        let me = room
-            .members
-            .iter()
-            .find(|m| m.conn == conn)
-            .map(|m| m.tx.clone());
-        drop(r);
-        if let Some(tx) = me {
-            let _ = tx
-                .send(Ws::Text(
-                    json!({"t":"error","code":"limit"}).to_string().into(),
-                ))
-                .await;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        return Ok(());
-    }
+    // Over the limit the sender is slowed down, never dropped: the bytes are the inner TLS
+    // stream, and losing one message would break the link.
+    let wait = throttle_delay(room.tokens, bytes.len(), limits.rate);
     room.tokens -= bytes.len() as f64;
-    if let Some(peer) = room.members.iter().find(|m| m.conn != conn) {
-        let tx = peer.tx.clone();
-        drop(r);
-        let _ = tx.send(Ws::Binary(bytes.into())).await;
+    let Some(tx) = room
+        .members
+        .iter()
+        .find(|m| m.conn != conn)
+        .map(|m| m.tx.clone())
+    else {
+        return Ok(());
+    };
+    drop(r);
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
     }
+    let _ = tx.send(Ws::Binary(bytes.into())).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn throttle_waits_for_the_missing_tokens() {
+        assert_eq!(throttle_delay(1000.0, 500, 100.0), Duration::ZERO);
+        assert_eq!(throttle_delay(0.0, 500, 1000.0), Duration::from_millis(500));
+        assert_eq!(throttle_delay(-500.0, 500, 1000.0), Duration::from_secs(1));
+    }
 }

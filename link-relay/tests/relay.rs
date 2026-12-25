@@ -133,3 +133,86 @@ async fn rendezvous_without_auth() {
         Ws::Binary(b"hello"[..].to_vec().into())
     );
 }
+
+async fn start_with(limits: link_relay::Limits) -> String {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(link_relay::Server::new(None, limits).serve_on(l));
+    format!("ws://{addr}/v1")
+}
+
+/// Both devices registered and joined; returns (laptop, phone, pair_id).
+async fn joined_pair(
+    url: &str,
+    laptop: &link_net::Identity,
+    phone: &link_net::Identity,
+) -> (Client, Client, String) {
+    let pid = link_proto::pairing::pair_id(&laptop.fp, &phone.fp).unwrap();
+    let mut l = authed(url, laptop).await;
+    let mut p = authed(url, phone).await;
+    send(
+        &mut l,
+        json!({"t":"register","pair_id": pid,"peer_fp": phone.fp}),
+    )
+    .await;
+    let _ = text(&mut l).await;
+    send(
+        &mut p,
+        json!({"t":"register","pair_id": pid,"peer_fp": laptop.fp}),
+    )
+    .await;
+    assert_eq!(text(&mut p).await["active"], true);
+    send(&mut l, json!({"t":"join","pair_id": pid})).await;
+    assert_eq!(text(&mut l).await["present"], false);
+    send(&mut p, json!({"t":"join","pair_id": pid})).await;
+    assert_eq!(text(&mut l).await["present"], true);
+    assert_eq!(text(&mut p).await["present"], true);
+    (l, p, pid)
+}
+
+#[tokio::test]
+async fn stale_connection_ending_keeps_the_new_epoch() {
+    let url = start().await;
+    let laptop = link_net::Identity::generate("laptop").unwrap();
+    let phone = link_net::Identity::generate("phone").unwrap();
+    let (mut l, mut old, pid) = joined_pair(&url, &laptop, &phone).await;
+
+    // The phone reconnects (new network) while the old connection still lingers.
+    let mut p = authed(&url, &phone).await;
+    send(&mut p, json!({"t":"join","pair_id": pid})).await;
+    let e = text(&mut l).await;
+    assert_eq!(e["present"], true);
+    assert_eq!(text(&mut p).await["epoch"], e["epoch"]);
+
+    // Bytes from the replaced connection go nowhere.
+    old.send(Ws::Binary(vec![7u8].into())).await.unwrap();
+    // The old connection finally dies: no new epoch, the live one keeps flowing.
+    old.close(None).await.unwrap();
+    while old.next().await.is_some() {}
+    p.send(Ws::Binary(vec![1u8, 2].into())).await.unwrap();
+    assert_eq!(
+        l.next().await.unwrap().unwrap(),
+        Ws::Binary(vec![1u8, 2].into())
+    );
+}
+
+#[tokio::test]
+async fn over_the_rate_limit_is_slowed_not_dropped() {
+    let url = start_with(link_relay::Limits {
+        rate: 200_000.0,
+        burst: 50_000.0,
+    })
+    .await;
+    let laptop = link_net::Identity::generate("laptop").unwrap();
+    let phone = link_net::Identity::generate("phone").unwrap();
+    let (mut l, mut p, _) = joined_pair(&url, &laptop, &phone).await;
+    for i in 0..4u8 {
+        p.send(Ws::Binary(vec![i; 40_000].into())).await.unwrap();
+    }
+    for i in 0..4u8 {
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), l.next())
+            .await
+            .expect("a throttled message was dropped");
+        assert_eq!(got.unwrap().unwrap(), Ws::Binary(vec![i; 40_000].into()));
+    }
+}
