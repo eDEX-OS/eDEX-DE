@@ -423,10 +423,25 @@ pub fn click(
     let kind = forms(app, which)
         .form
         .control(id)
-        .map(|c| (c.kind.clone(), c.enabled));
-    let Some((kind, enabled)) = kind else { return };
-    if forms(app, which).form_state.editing != Some(id) {
+        .map(|c| (c.kind.clone(), c.enabled, c.label.clone()));
+    let Some((kind, enabled, label)) = kind else {
+        return;
+    };
+    if forms(app, which)
+        .form_state
+        .editing
+        .is_some_and(|e| e != id)
+    {
         commit_editing(app, platform, which);
+        // Applying the edit can change what was under the pointer (a filter shortens a list, a
+        // label names another row): the click was aimed at the old content, so drop it.
+        let now = forms(app, which)
+            .form
+            .control(id)
+            .map(|c| (&c.kind, c.enabled, &c.label));
+        if now != Some((&kind, enabled, &label)) {
+            return;
+        }
     }
     forms_mut(app, which).form_state.focused = Some(id);
     if !enabled {

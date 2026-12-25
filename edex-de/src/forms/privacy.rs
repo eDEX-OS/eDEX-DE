@@ -749,7 +749,7 @@ fn devices(app: &App) -> Form {
                 ),
                 info(
                     0,
-                    "Any VPN (Tailscale counts)",
+                    "Other VPN (WireGuard, OpenVPN)",
                     if s.vpn_active { "active" } else { "inactive" },
                 ),
             ],

@@ -622,6 +622,8 @@ fn wispr_controls(app: &App) -> Vec<ui::form::Control> {
 
 fn audio(app: &App) -> Form {
     let a = &app.sys.audio;
+    // Without PipeWire the volume and mute values are placeholders: show them greyed out.
+    let live = |c: ui::form::Control| if a.available { c } else { c.disabled() };
     let sinks = a
         .sinks
         .iter()
@@ -650,8 +652,16 @@ fn audio(app: &App) -> Form {
         .section(
             "Output",
             vec![
-                slider(id::VOLUME, "Volume", a.volume as f32, 0.0, 150.0, 5.0, "%"),
-                toggle(id::MUTE, "Mute", a.muted),
+                live(slider(
+                    id::VOLUME,
+                    "Volume",
+                    a.volume as f32,
+                    0.0,
+                    150.0,
+                    5.0,
+                    "%",
+                )),
+                live(toggle(id::MUTE, "Mute", a.muted)),
                 list(
                     id::SINKS,
                     "Output devices",
@@ -668,13 +678,17 @@ fn audio(app: &App) -> Form {
         .section(
             "Input",
             vec![
-                toggle(id::MIC_MUTE, "Mute microphone", a.mic_muted),
+                live(toggle(id::MIC_MUTE, "Mute microphone", a.mic_muted)),
                 list(
                     id::SOURCES,
                     "Input devices",
                     sources,
                     Some("USE"),
-                    "no sources",
+                    if a.available {
+                        "no sources"
+                    } else {
+                        "PipeWire not running"
+                    },
                 ),
                 button(id::MIXER, "Advanced", "OPEN MIXER"),
             ],
@@ -2607,6 +2621,10 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         id::FILTER => {
             if let Some(t) = f_text(&ch) {
+                if t != app.scratch.service_filter {
+                    // The old highlight is an index into the old matches.
+                    app.state.settings.form_state.set_list_cursor(id::UNITS, 0);
+                }
                 app.scratch.service_filter = t;
             }
         }
