@@ -44,10 +44,24 @@ pub fn safe_name(name: &str) -> String {
     let cleaned: String = base.chars().filter(|c| !c.is_control()).collect();
     let cleaned = cleaned.trim().trim_start_matches('.').to_string();
     if cleaned.is_empty() {
-        "file".into()
-    } else {
-        cleaned.chars().take(200).collect()
+        return "file".into();
     }
+    // Linux file names are at most 255 *bytes*, and the `.part` name adds up to ~45: cap the
+    // name by bytes (not chars, or a long CJK/emoji name could not be created), keeping a short
+    // extension.
+    const MAX: usize = 200;
+    if cleaned.len() <= MAX {
+        return cleaned;
+    }
+    let ext = match cleaned.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && e.len() <= 16 => &cleaned[cleaned.len() - e.len() - 1..],
+        _ => "",
+    };
+    let mut cut = MAX - ext.len();
+    while !cleaned.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}{ext}", cleaned[..cut].trim_end())
 }
 
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
@@ -124,11 +138,14 @@ impl Files {
         }
         let name = safe_name(&o.name);
         // The .part file carries name, size and hash, so a re-offer of the same content resumes.
-        let part = dir.join(format!(
-            ".{name}.{}.{}.part",
-            o.size,
-            o.sha256.get(..16).unwrap_or("")
-        ));
+        // `sha256` comes from the phone: only its hex digits may reach the path (no `/` or `..`).
+        let tag: String = o
+            .sha256
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .take(16)
+            .collect();
+        let part = dir.join(format!(".{name}.{}.{tag}.part", o.size));
         let file = match std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -177,12 +194,17 @@ impl Files {
         let Some(t) = self.incoming.get_mut(&h.xfer_id) else {
             return vec![];
         };
-        // Only contiguous data counts; anything else is a stale or early chunk (resent later).
-        if h.offset != t.received || t.received + data.len() as u64 > t.offer.size {
+        // Only contiguous data counts: an early chunk is resent later and one wholly held is
+        // stale. A chunk overlapping the end of what is held is used from `received` on: after a
+        // link switch the sender resumes from the last `file.progress` with that link's chunk
+        // size, so its chunk edges need not line up with ours (else the transfer would stall).
+        let end = h.offset.saturating_add(data.len() as u64);
+        if h.offset > t.received || end <= t.received || end > t.offer.size {
             return vec![];
         }
+        let data = &data[(t.received - h.offset) as usize..];
         if t.file
-            .seek(SeekFrom::Start(h.offset))
+            .seek(SeekFrom::Start(t.received))
             .and_then(|_| t.file.write_all(data))
             .is_err()
         {
@@ -240,7 +262,19 @@ impl Files {
             dest = self.dir().join(format!("{stem} ({n}){ext}"));
             n += 1;
         }
-        let _ = std::fs::rename(&t.part, &dest);
+        if let Err(e) = std::fs::rename(&t.part, &dest) {
+            // Keep the verified .part (a re-offer completes from it) and say it failed.
+            return vec![
+                Out::Send(Message::FileDone(FileDone {
+                    xfer_id: xfer.into(),
+                    ok: false,
+                    error: Some("write".into()),
+                })),
+                Out::Event(
+                    serde_json::json!({"event": "file.failed", "xfer_id": xfer, "error": e.to_string()}),
+                ),
+            ];
+        }
         vec![
             Out::Send(Message::FileDone(FileDone {
                 xfer_id: xfer.into(),
@@ -447,6 +481,90 @@ mod tests {
         assert_eq!(safe_name(".bashrc"), "bashrc");
         assert_eq!(safe_name(""), "file");
         assert_eq!(safe_name("C:\\x\\photo.jpg"), "photo.jpg");
+        assert_eq!(safe_name(".."), "file");
+        // Long multi-byte names fit a Linux file name (255 bytes) with the .part decoration.
+        let long = format!("{}.jpg", "写真".repeat(100));
+        let s = safe_name(&long);
+        assert!(
+            s.len() <= 200 && s.ends_with(".jpg") && s.starts_with("写真"),
+            "{s}"
+        );
+    }
+
+    fn offer_of(xfer: &str, name: &str, data: &[u8], sha: &str) -> FileOffer {
+        FileOffer {
+            xfer_id: xfer.into(),
+            name: name.into(),
+            size: data.len() as u64,
+            mime: String::new(),
+            sha256: sha.into(),
+            mtime: 0,
+        }
+    }
+
+    #[test]
+    fn hostile_hash_and_long_names_stay_in_the_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        let mut f = Files::with_dir(out.clone());
+        // A `sha256` with path parts must not place the .part outside the download folder.
+        let r = f.on_offer(offer_of("x", "a", b"hi", "/../../../../evil"));
+        assert!(r
+            .iter()
+            .any(|o| matches!(o, Out::Send(Message::FileAccept(_)))));
+        assert_eq!(f.incoming["x"].part.parent(), Some(out.as_path()));
+        // A long CJK name is accepted and lands under a shortened name.
+        let data = b"hello".to_vec();
+        let src = d.path().join("s");
+        std::fs::write(&src, &data).unwrap();
+        let sha = sha256_file(&src).unwrap();
+        let name = format!("{}.txt", "長".repeat(120));
+        let r = f.on_offer(offer_of("y", &name, &data, &sha));
+        assert!(r
+            .iter()
+            .any(|o| matches!(o, Out::Send(Message::FileAccept(_)))));
+        let r = f.on_chunk(&serde_json::json!({"xfer_id":"y","offset":0}), &data);
+        assert!(r
+            .iter()
+            .any(|o| matches!(o, Out::Send(Message::FileDone(d)) if d.ok)));
+        assert_eq!(std::fs::read(out.join(safe_name(&name))).unwrap(), data);
+    }
+
+    #[test]
+    fn resume_with_a_different_chunk_size_completes() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("src.bin");
+        let data: Vec<u8> = (0..1_000_000u32).map(|i| (i * 13) as u8).collect();
+        std::fs::write(&src, &data).unwrap();
+        let sha = sha256_file(&src).unwrap();
+        let mut f = Files::with_dir(d.path().join("out"));
+        f.on_offer(offer_of("x", "b.bin", &data, &sha));
+        // 3 x 16 KiB on Bluetooth, but the sender last heard `received` = 16 KiB...
+        let bt = 16 * 1024;
+        for off in (0..3 * bt).step_by(bt) {
+            f.on_chunk(
+                &serde_json::json!({"xfer_id":"x","offset":off}),
+                &data[off..off + bt],
+            );
+        }
+        // ...so after a switch to LAN it resumes from there in 256 KiB chunks.
+        let mut done = false;
+        let mut off = bt;
+        while off < data.len() {
+            let end = (off + 256 * 1024).min(data.len());
+            for o in f.on_chunk(
+                &serde_json::json!({"xfer_id":"x","offset":off}),
+                &data[off..end],
+            ) {
+                if let Out::Send(Message::FileDone(d)) = o {
+                    assert!(d.ok);
+                    done = true;
+                }
+            }
+            off = end;
+        }
+        assert!(done);
+        assert_eq!(std::fs::read(d.path().join("out/b.bin")).unwrap(), data);
     }
 
     #[tokio::test]
