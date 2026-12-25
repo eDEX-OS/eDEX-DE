@@ -652,7 +652,9 @@ pub fn click(
             HitTarget::OverlayItem(HIT_DND_HOUR) => dnd_timed(app, platform, false),
             HitTarget::OverlayItem(HIT_DND_MORNING) => dnd_timed(app, platform, true),
             HitTarget::OverlayItem(id) => {
-                if let Some(i) = app.state.notifications.rows.iter().position(|r| r.id == id) {
+                if let Some(i) =
+                    ui::overlays::notifications::row_of_hit(id, app.state.notifications.rows.len())
+                {
                     app.state.notifications.selected = i;
                 }
             }
@@ -705,7 +707,10 @@ pub fn click(
                 HitTarget::OverlayItem(HIT_DND_HOUR) => dnd_timed(app, platform, false),
                 HitTarget::OverlayItem(HIT_DND_MORNING) => dnd_timed(app, platform, true),
                 HitTarget::OverlayItem(id) => {
-                    if let Some(i) = app.state.notifications.rows.iter().position(|r| r.id == id) {
+                    if let Some(i) = ui::overlays::notifications::row_of_hit(
+                        id,
+                        app.state.notifications.rows.len(),
+                    ) {
                         app.state.notifications.selected = i;
                     }
                 }
@@ -780,8 +785,7 @@ pub fn scroll(app: &mut App, lines: i32) {
         }
         Some(OverlayKind::Notifications) => {
             let v = &mut app.state.notifications;
-            v.selected = (v.selected as i32 + lines).clamp(0, v.rows.len().saturating_sub(1) as i32)
-                as usize;
+            v.selected = step(v.selected, lines, v.rows.len());
         }
         Some(OverlayKind::Settings) => {
             crate::forms::wheel(app, crate::forms::Which::Settings, lines)
@@ -789,7 +793,16 @@ pub fn scroll(app: &mut App, lines: i32) {
         Some(OverlayKind::Privacy) => crate::forms::wheel(app, crate::forms::Which::Privacy, lines),
         Some(OverlayKind::Popover) => match crate::popover::which(app) {
             Some(w) => crate::forms::wheel(app, w, lines),
-            None => app.state.calendar_offset += lines.signum(),
+            // Only the calendar pages by month; the wheel over another list popover used to
+            // shift the month shown in the sidebar and the next calendar drop-down.
+            None => match app.popover {
+                Some(crate::popover::Pop::Calendar) => app.state.calendar_offset += lines.signum(),
+                Some(crate::popover::Pop::Notifications) => {
+                    let v = &mut app.state.notifications;
+                    v.selected = step(v.selected, lines, v.rows.len());
+                }
+                _ => {}
+            },
         },
         Some(OverlayKind::Terminal) => {
             app.terminal.scroll(-lines * 3);
@@ -797,11 +810,15 @@ pub fn scroll(app: &mut App, lines: i32) {
         Some(OverlayKind::LeftSidebar) => app.state.filesystem.scroll_by(lines),
         Some(OverlayKind::RightSidebar) => {
             let v = &mut app.state.notifications;
-            v.selected = (v.selected as i32 + lines).clamp(0, v.rows.len().saturating_sub(1) as i32)
-                as usize;
+            v.selected = step(v.selected, lines, v.rows.len());
         }
         _ => {}
     }
+}
+
+/// `selected` moved by `lines` within a list of `len` rows.
+fn step(selected: usize, lines: i32, len: usize) -> usize {
+    (selected as i64 + lines as i64).clamp(0, len.saturating_sub(1) as i64) as usize
 }
 
 /// Text into the open overlay's input. `false` when the overlay has no text input.
@@ -853,6 +870,14 @@ pub fn paste(app: &mut App, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_steps_stay_in_the_list() {
+        assert_eq!(step(0, -3, 5), 0);
+        assert_eq!(step(3, 4, 5), 4);
+        assert_eq!(step(2, -1, 5), 1);
+        assert_eq!(step(0, 1, 0), 0);
+    }
 
     #[test]
     fn deleting_a_notification_keeps_others_with_the_same_id() {
