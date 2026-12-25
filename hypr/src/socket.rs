@@ -178,9 +178,11 @@ impl HyprSocket {
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         stream.write_all(command.as_bytes())?;
         stream.flush()?;
-        let mut out = String::new();
-        stream.read_to_string(&mut out)?;
-        Ok(out)
+        // Titles are raw bytes (an X11 app's Latin-1 `WM_NAME`, say) that Hyprland copies into
+        // its JSON unchecked: one bad byte must not fail the whole `clients` query.
+        let mut out = Vec::new();
+        stream.read_to_end(&mut out)?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     fn json<T: for<'de> Deserialize<'de>>(&self, command: &str) -> Result<T> {
@@ -402,19 +404,34 @@ impl HyprSocket {
     /// Active keyboard layout name (from `devices`).
     pub fn active_layout(&self) -> Result<Option<String>> {
         let v: serde_json::Value = self.json("devices")?;
-        Ok(v.get("keyboards")
-            .and_then(|k| k.as_array())
-            .and_then(|ks| {
-                ks.iter()
-                    .find(|k| k.get("main").and_then(|m| m.as_bool()).unwrap_or(false))
-                    .or(ks.first())
-            })
-            .and_then(|k| {
-                k.get("active_keymap")
-                    .and_then(|s| s.as_str())
-                    .map(|s| s.to_string())
-            }))
+        Ok(layout_from_devices(&v))
     }
+}
+
+/// Virtual keyboards (wtype, which Wispr Flow pastes with; ydotool; on-screen keyboards) bring
+/// a one-off keymap that Hyprland reports as "error"; only real layouts count.
+pub(crate) fn real_layout(keyboard: &str, layout: &str) -> bool {
+    let virtual_kb = keyboard.contains("virtual") || keyboard.contains("wtype");
+    !virtual_kb && !layout.is_empty() && !layout.eq_ignore_ascii_case("error")
+}
+
+/// The active layout of the main keyboard in a `devices` reply, skipping virtual keyboards
+/// (after a paste the main one can be wtype's, whose keymap reads "error").
+fn layout_from_devices(v: &serde_json::Value) -> Option<String> {
+    let keyboards = v.get("keyboards")?.as_array()?;
+    let real: Vec<(bool, &str)> = keyboards
+        .iter()
+        .filter_map(|k| {
+            let name = k.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            let layout = k.get("active_keymap").and_then(|s| s.as_str())?;
+            let main = k.get("main").and_then(|m| m.as_bool()).unwrap_or(false);
+            real_layout(name, layout).then_some((main, layout))
+        })
+        .collect();
+    real.iter()
+        .find(|(main, _)| *main)
+        .or(real.first())
+        .map(|(_, l)| l.to_string())
 }
 
 #[cfg(test)]
@@ -448,6 +465,46 @@ mod tests {
         let parsed: Vec<RawWorkspace> = serde_json::from_str(ws).unwrap();
         assert_eq!(ws_id(parsed[0].id, &parsed[0].name), 1);
         assert!(ws_id(parsed[1].id, &parsed[1].name) < 0);
+    }
+
+    #[test]
+    fn layout_skips_virtual_keyboards() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"keyboards":[
+                {"name":"at-translated-set-2-keyboard","active_keymap":"English (US)","main":false},
+                {"name":"virtual-keyboard","active_keymap":"error","main":true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(layout_from_devices(&v).as_deref(), Some("English (US)"));
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"keyboards":[
+                {"name":"kb-a","active_keymap":"German","main":false},
+                {"name":"kb-b","active_keymap":"French","main":true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(layout_from_devices(&v).as_deref(), Some("French"));
+    }
+
+    #[test]
+    fn invalid_utf8_reply_still_parses() {
+        let dir = std::env::temp_dir().join(format!("hypr-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".socket.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 64];
+            let _ = conn.read(&mut buf).unwrap();
+            conn.write_all(b"[{\"address\":\"0x1\",\"workspace\":{\"id\":1,\"name\":\"1\"},\"class\":\"wine\",\"title\":\"caf\xe9\"}]")
+                .unwrap();
+        });
+        let sock = HyprSocket { path: path.clone() };
+        let clients = sock.clients().unwrap();
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(clients.len(), 1);
+        assert!(clients[0].title.starts_with("caf"));
     }
 }
 

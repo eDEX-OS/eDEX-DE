@@ -215,7 +215,10 @@ impl HyprState {
                 if let Some(w) = self.workspaces.iter_mut().find(|w| &w.name == name) {
                     w.monitor = monitor.clone();
                 }
-                false
+                // Moving (or swapping) a workspace changes which workspace each monitor shows,
+                // and its `workspace` event names no monitor (it was credited to the focused
+                // one): re-read the monitors.
+                true
             }
             HyprEvent::OpenWindow { workspace, .. } => {
                 if let Some(w) = self.workspaces.iter_mut().find(|w| &w.name == workspace) {
@@ -228,11 +231,9 @@ impl HyprState {
             | HyprEvent::MoveWindow { .. }
             | HyprEvent::FloatingMode { .. } => true,
             HyprEvent::ActiveLayout { keyboard, layout } => {
-                // Virtual keyboards (wtype, which Wispr Flow pastes with; ydotool; on-screen
-                // keyboards) bring their own one-off keymap, which Hyprland reports as "error":
-                // the bar then showed ERR after every paste. Only real layouts count.
-                let virtual_kb = keyboard.contains("virtual") || keyboard.contains("wtype");
-                if !virtual_kb && !layout.is_empty() && !layout.eq_ignore_ascii_case("error") {
+                // Virtual keyboards (wtype, Wispr Flow's paste) report "error": the bar then
+                // showed ERR after every paste. Only real layouts count.
+                if crate::socket::real_layout(keyboard, layout) {
                     self.keyboard_layout = layout.clone();
                 }
                 false
@@ -488,6 +489,12 @@ mod tests {
         });
         assert_eq!(st.short_layout(), "US");
         assert!(st.apply(&HyprEvent::ConfigReloaded));
+        // A moved workspace changes what the monitors show: re-read them.
+        assert!(st.apply(&HyprEvent::MoveWorkspace {
+            name: "2".into(),
+            monitor: "HDMI-A-1".into()
+        }));
+        assert_eq!(st.workspaces[0].monitor, "HDMI-A-1");
     }
 
     fn client(addr: &str, ws: i32, name: &str, fullscreen: i32) -> ClientInfo {
