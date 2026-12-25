@@ -236,7 +236,7 @@ impl MessageSource for GoogleSource {
                 .request(json!({"cmd": "conversations", "limit": limit}))
                 .await;
             answer_ok(&v)?;
-            Ok(serde_json::from_value(v["items"].clone()).context("conversations")?)
+            serde_json::from_value(v["items"].clone()).context("conversations")
         })
     }
 
@@ -338,7 +338,9 @@ pub struct PhoneSource {
     file_timeout: Duration,
 }
 
-/// What a phone event meant for the hub.
+/// What a phone event meant for the hub. (Short-lived, one at a time: the size gap between
+/// variants doesn't matter.)
+#[allow(clippy::large_enum_variant)]
 pub enum PhoneEvent {
     /// `text.received`: a new message (or one sent from the phone).
     Received(Msg),

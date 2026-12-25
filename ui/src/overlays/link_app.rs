@@ -59,7 +59,10 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     let l = &state.link;
     // Pairing a phone: the QR code and the check get the wide middle column.
     if l.pairing_uri.is_some() {
-        ctx.heading(Rect::new(thread.x, thread.y, thread.w, line), "PAIR A PHONE");
+        ctx.heading(
+            Rect::new(thread.x, thread.y, thread.w, line),
+            "PAIR A PHONE",
+        );
         let area = Rect::new(
             thread.x,
             thread.y + line + 8.0,
@@ -76,7 +79,11 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
         Rect::new(side.x, side.y + line + 6.0, side.w, side.h - line - 6.0),
         state,
     );
-    y = crate::panels::link::draw_details(ctx, Rect::new(side.x, y, side.w, side.bottom() - y), state);
+    y = crate::panels::link::draw_details(
+        ctx,
+        Rect::new(side.x, y, side.w, side.bottom() - y),
+        state,
+    );
     y = crate::panels::link::draw_transfers(
         ctx,
         Rect::new(side.x, y, side.w, side.bottom() - y),

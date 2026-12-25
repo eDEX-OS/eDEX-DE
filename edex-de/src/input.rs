@@ -269,11 +269,7 @@ pub(crate) fn fs_menu_action(app: &mut App, menu: &ui::filesystem::FsMenu, k: us
         Some(ui::filesystem::FsMenuItem::SendToPhone) => {
             // The marked files when the entry is one of them, else just this one.
             let paths: Vec<std::path::PathBuf> = if fs.marked.contains(&entry.path) {
-                fs.marked
-                    .iter()
-                    .filter(|p| p.is_file())
-                    .cloned()
-                    .collect()
+                fs.marked.iter().filter(|p| p.is_file()).cloned().collect()
             } else {
                 vec![entry.path.clone()]
             };

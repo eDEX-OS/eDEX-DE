@@ -372,7 +372,11 @@ mod tests {
     fn send_to_phone_only_for_files_with_a_paired_phone() {
         assert_eq!(
             menu_items(false, true),
-            vec![FsMenuItem::SendToPhone, FsMenuItem::Open, FsMenuItem::TerminalHere]
+            vec![
+                FsMenuItem::SendToPhone,
+                FsMenuItem::Open,
+                FsMenuItem::TerminalHere
+            ]
         );
         assert!(!menu_items(false, false).contains(&FsMenuItem::SendToPhone));
         assert!(!menu_items(true, true).contains(&FsMenuItem::SendToPhone));

@@ -633,14 +633,17 @@ mod tests {
         let mut m = CallMedia::default();
         let a = "org.mpris.MediaPlayer2.a".to_string();
         let b = "org.mpris.MediaPlayer2.b".to_string();
-        assert_eq!(m.ringing(&[a.clone()]), vec![a.clone()]);
+        assert_eq!(m.ringing(std::slice::from_ref(&a)), vec![a.clone()]);
         // A second ringing event (name resolved) pauses nothing twice.
         assert_eq!(m.ringing(&[a.clone(), b.clone()]), vec![b.clone()]);
         m.forget(&b);
-        assert_eq!(m.paused(), &[a.clone()]);
+        assert_eq!(m.paused(), std::slice::from_ref(&a));
         assert_eq!(m.idle(&[a.clone(), b.clone()]), vec![a.clone()]);
-        assert!(m.idle(&[a.clone()]).is_empty(), "nothing left after idle");
-        m.ringing(&[a.clone()]);
+        assert!(
+            m.idle(std::slice::from_ref(&a)).is_empty(),
+            "nothing left after idle"
+        );
+        m.ringing(std::slice::from_ref(&a));
         assert!(m.idle(&[]).is_empty(), "a player that quit is not resumed");
     }
 

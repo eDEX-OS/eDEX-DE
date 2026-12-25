@@ -190,15 +190,16 @@ pub fn kdeconnect_autostarts(system_dirs: &[PathBuf], user_dir: &std::path::Path
     let hidden = |text: &str| {
         text.lines().any(|l| {
             let l = l.trim().replace(' ', "");
-            l.eq_ignore_ascii_case("Hidden=true") || l.eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false")
+            l.eq_ignore_ascii_case("Hidden=true")
+                || l.eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false")
         })
     };
     if let Ok(text) = std::fs::read_to_string(user_dir.join(KDE_AUTOSTART)) {
         return !hidden(&text);
     }
-    system_dirs.iter().any(|d| {
-        std::fs::read_to_string(d.join(KDE_AUTOSTART)).is_ok_and(|t| !hidden(&t))
-    })
+    system_dirs
+        .iter()
+        .any(|d| std::fs::read_to_string(d.join(KDE_AUTOSTART)).is_ok_and(|t| !hidden(&t)))
 }
 
 fn user_autostart_dir() -> PathBuf {
@@ -231,7 +232,8 @@ pub fn check_kdeconnect(app: &mut App) {
     if !app.config.link.kdeconnect.is_empty() || app.state.link.kde_prompt {
         return;
     }
-    if kdeconnect_running() || kdeconnect_autostarts(&system_autostart_dirs(), &user_autostart_dir())
+    if kdeconnect_running()
+        || kdeconnect_autostarts(&system_autostart_dirs(), &user_autostart_dir())
     {
         info!("link: KDE Connect runs too; asking whether to turn it off");
         app.state.link.kde_prompt = true;
@@ -1862,13 +1864,18 @@ mod tests {
 
     #[test]
     fn messages_with_attachments_parse() {
-        let m = parse_message(&json!({"id": "9", "text": "look", "from_me": false, "time": 5,
+        let m = parse_message(
+            &json!({"id": "9", "text": "look", "from_me": false, "time": 5,
             "attachments": [{"id": "a1", "name": "cat.jpg", "mime": "image/jpeg", "size": 1200, "path": "/tmp/cat.jpg"},
-                            {"name": "doc.pdf", "mime": "application/pdf", "size": 9, "path": null}]}));
+                            {"name": "doc.pdf", "mime": "application/pdf", "size": 9, "path": null}]}),
+        );
         assert_eq!(m.attachments.len(), 2);
         assert_eq!(m.attachments[0].id, "a1");
         assert!(m.attachments[0].is_image());
-        assert_eq!(m.attachments[0].image_key().as_deref(), Some("link-att:/tmp/cat.jpg"));
+        assert_eq!(
+            m.attachments[0].image_key().as_deref(),
+            Some("link-att:/tmp/cat.jpg")
+        );
         assert_eq!(m.attachments[1].path, None);
         assert_eq!(m.attachments[1].image_key(), None);
     }
@@ -1895,7 +1902,11 @@ mod tests {
         let text = std::fs::read_to_string(user.join(KDE_AUTOSTART)).unwrap();
         assert!(text.contains("Hidden=true"));
         // A user copy without Hidden still autostarts.
-        std::fs::write(user.join(KDE_AUTOSTART), "[Desktop Entry]\nType=Application\n").unwrap();
+        std::fs::write(
+            user.join(KDE_AUTOSTART),
+            "[Desktop Entry]\nType=Application\n",
+        )
+        .unwrap();
         assert!(kdeconnect_autostarts(&dirs, &user));
     }
 }

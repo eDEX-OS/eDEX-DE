@@ -1094,11 +1094,27 @@ fn link_controls(app: &App) -> Vec<ui::form::Control> {
                 &c.port.to_string(),
                 "47820",
             ));
-            v.push(toggle(id::LINK_NO_LAN, "Never use Wi-Fi (same network)", c.disable_lan));
+            v.push(toggle(
+                id::LINK_NO_LAN,
+                "Never use Wi-Fi (same network)",
+                c.disable_lan,
+            ));
             v.push(toggle(id::LINK_NO_BT, "Never use Bluetooth", c.disable_bt));
-            v.push(toggle(id::LINK_NO_P2P, "Never use Wi-Fi Direct / hotspot", c.disable_p2p));
-            v.push(toggle(id::LINK_NO_TAILNET, "Never use Tailscale", c.disable_tailnet));
-            v.push(toggle(id::LINK_NO_RELAY, "Never use the eDEX relay", c.disable_relay));
+            v.push(toggle(
+                id::LINK_NO_P2P,
+                "Never use Wi-Fi Direct / hotspot",
+                c.disable_p2p,
+            ));
+            v.push(toggle(
+                id::LINK_NO_TAILNET,
+                "Never use Tailscale",
+                c.disable_tailnet,
+            ));
+            v.push(toggle(
+                id::LINK_NO_RELAY,
+                "Never use the eDEX relay",
+                c.disable_relay,
+            ));
             v.push(note(
                 0,
                 "Changes here restart the eDEX Link daemon. With every link off, the phone can't connect.",

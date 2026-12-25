@@ -170,7 +170,12 @@ pub fn draw_in(ctx: &mut Ctx, rect: Rect, inner: Rect, state: &ShellState) {
         // The right-click menu opens inline under its row and pushes the rows below down
         // (text is drawn above every fill, so nothing may sit under it).
         if let Some(menu) = fs.menu.as_ref().filter(|m| m.row == i) {
-            y = draw_menu(ctx, Rect::new(list.x, y, list.w, list.bottom() - y), menu, line);
+            y = draw_menu(
+                ctx,
+                Rect::new(list.x, y, list.w, list.bottom() - y),
+                menu,
+                line,
+            );
         }
     }
     if fs.entries.is_empty() {
@@ -201,7 +206,12 @@ fn draw_menu(ctx: &mut Ctx, area: Rect, menu: &crate::filesystem::FsMenu, line: 
     let mr = Rect::new(area.x + 20.0, area.y + 2.0, (area.w - 24.0).max(40.0), mh);
     ctx.scene.panel(mr, t.panel_bg, t.border, 1.0, 0.4);
     for (k, item) in menu.items.iter().enumerate() {
-        let r = Rect::new(mr.x + 2.0, mr.y + 2.0 + k as f32 * item_h, mr.w - 4.0, item_h);
+        let r = Rect::new(
+            mr.x + 2.0,
+            mr.y + 2.0 + k as f32 * item_h,
+            mr.w - 4.0,
+            item_h,
+        );
         if r.bottom() > mr.bottom() + 0.5 {
             break;
         }
@@ -210,7 +220,11 @@ fn draw_menu(ctx: &mut Ctx, area: Rect, menu: &crate::filesystem::FsMenu, line: 
         } else {
             t.text_primary
         };
-        ctx.label_small(Rect::new(r.x + 8.0, r.y + 2.0, r.w - 12.0, line), item.label(), c);
+        ctx.label_small(
+            Rect::new(r.x + 8.0, r.y + 2.0, r.w - 12.0, line),
+            item.label(),
+            c,
+        );
         ctx.hits.push(r, HitTarget::FsMenu(k));
     }
     mr.bottom() + 4.0

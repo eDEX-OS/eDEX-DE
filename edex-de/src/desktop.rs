@@ -766,7 +766,9 @@ pub fn bar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: BarItem
             if app.state.look.is_desktop() {
                 app.toggle_overlay(platform, OverlayKind::LinkApp);
             } else {
-                crate::panels::edit_layout(app, platform, |l| l.show_panel("link", false).is_some());
+                crate::panels::edit_layout(app, platform, |l| {
+                    l.show_panel("link", false).is_some()
+                });
                 crate::link::opened(app);
             }
         }

@@ -138,13 +138,8 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
         let tw = ctx.text_w(&text, s).ceil() + 4.0;
         let pw = if m.progress.is_some() { 30.0 } else { 0.0 };
         let r = Rect::new(right - tw - pw, rect.y, tw + pw, rect.h);
-        ctx.scene.text_aligned(
-            Rect::new(r.x, ty, tw, line),
-            s,
-            c,
-            Align::Left,
-            text,
-        );
+        ctx.scene
+            .text_aligned(Rect::new(r.x, ty, tw, line), s, c, Align::Left, text);
         if let Some(p) = m.progress {
             let bh = 4.0;
             ctx.scene.bar(
@@ -154,8 +149,7 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
                 c,
             );
         }
-        ctx.hits
-            .push(r, HitTarget::Bar(crate::hit::BarItem::Link));
+        ctx.hits.push(r, HitTarget::Bar(crate::hit::BarItem::Link));
         right -= r.w + 16.0;
     }
 

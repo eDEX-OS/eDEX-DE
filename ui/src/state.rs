@@ -626,9 +626,9 @@ impl LinkView {
             .iter()
             .filter(|t| t.state == "active")
             .collect();
-        let (size, done) = active
-            .iter()
-            .fold((0u64, 0u64), |(s, d), t| (s + t.size, d + t.done.min(t.size)));
+        let (size, done) = active.iter().fold((0u64, 0u64), |(s, d), t| {
+            (s + t.size, d + t.done.min(t.size))
+        });
         let progress = (!active.is_empty()).then(|| {
             if size == 0 {
                 0.0

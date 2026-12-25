@@ -405,9 +405,14 @@ impl Link {
 
     /// The daemon's environment file (systemd `EnvironmentFile=` syntax).
     pub fn daemon_env(&self, home: &str) -> String {
-        let mut out = String::from("# Written by eDEX-DE from [link] in config.toml; edits here are replaced.\n");
+        let mut out = String::from(
+            "# Written by eDEX-DE from [link] in config.toml; edits here are replaced.\n",
+        );
         out.push_str(&format!("EDEX_LINK_PORT={}\n", self.port));
-        out.push_str(&format!("EDEX_LINK_DISABLE={}\n", self.disabled_links().join(",")));
+        out.push_str(&format!(
+            "EDEX_LINK_DISABLE={}\n",
+            self.disabled_links().join(",")
+        ));
         if let Some(d) = self.download_dir_expanded(home) {
             // Quoted: systemd keeps spaces inside double quotes; escape the two specials.
             let q = d.replace('\\', "\\\\").replace('"', "\\\"");
@@ -725,8 +730,10 @@ mod tests {
 
     #[test]
     fn link_blocked_apps() {
-        let mut l = Link::default();
-        l.notif_blocked_apps = vec!["com.whatsapp".into(), " gmail ".into()];
+        let l = Link {
+            notif_blocked_apps: vec!["com.whatsapp".into(), " gmail ".into()],
+            ..Default::default()
+        };
         assert!(l.notif_blocked("com.whatsapp", "WhatsApp"));
         assert!(l.notif_blocked("com.google.android.gm", "Gmail"));
         assert!(!l.notif_blocked("org.thoughtcrime.securesms", "Signal"));

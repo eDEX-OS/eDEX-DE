@@ -645,8 +645,16 @@ fn link() -> crate::state::LinkView {
                 time: 1_766_000_000_000,
                 icon: None,
                 actions: vec![
-                    LinkNotifAction { id: "reply".into(), title: "Reply".into(), input: true },
-                    LinkNotifAction { id: "read".into(), title: "Mark read".into(), input: false },
+                    LinkNotifAction {
+                        id: "reply".into(),
+                        title: "Reply".into(),
+                        input: true,
+                    },
+                    LinkNotifAction {
+                        id: "read".into(),
+                        title: "Mark read".into(),
+                        input: false,
+                    },
                 ],
             },
             LinkNotif {

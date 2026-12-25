@@ -314,9 +314,7 @@ fn link_name(link: &str) -> &str {
 
 /// Signal bars for 0-4.
 fn bars(n: u8) -> String {
-    (0..4)
-        .map(|i| if i < n { '▮' } else { '▯' })
-        .collect()
+    (0..4).map(|i| if i < n { '▮' } else { '▯' }).collect()
 }
 
 /// Device status rows for the app's right column: link, battery, network/signal, ringer.
@@ -472,7 +470,11 @@ pub fn draw_notifications(ctx: &mut Ctx, area: Rect, state: &ShellState) {
             0.0,
         );
         let app = ctx.fit_text(&n.app, w - 40.0, small);
-        ctx.label_small(Rect::new(x + 6.0, y + 3.0, w - 40.0, line), &app, t.text_dim);
+        ctx.label_small(
+            Rect::new(x + 6.0, y + 3.0, w - 40.0, line),
+            &app,
+            t.text_dim,
+        );
         let close = Rect::new(x + w - 24.0, y + 2.0, 20.0, line);
         ctx.scene.text_aligned(
             close,
@@ -484,7 +486,11 @@ pub fn draw_notifications(ctx: &mut Ctx, area: Rect, state: &ShellState) {
         ctx.hits.push(close, target(LinkAction::NotifDismiss(i)));
         let mut ty = y + 3.0 + line;
         let title = ctx.fit_text(&n.title, w - 12.0, ctx.font());
-        ctx.label(Rect::new(x + 6.0, ty, w - 12.0, line), &title, t.text_primary);
+        ctx.label(
+            Rect::new(x + 6.0, ty, w - 12.0, line),
+            &title,
+            t.text_primary,
+        );
         ty += line;
         for b in &body {
             ctx.label_small(Rect::new(x + 6.0, ty, w - 12.0, line), b, t.text_secondary);
@@ -600,7 +606,12 @@ fn draw_reply_box(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool) 
     );
     if notif.is_some() {
         ctx.button(
-            Rect::new(x + w - 64.0 - cancel_w + 2.0, bottom - input_h, 26.0, input_h),
+            Rect::new(
+                x + w - 64.0 - cancel_w + 2.0,
+                bottom - input_h,
+                26.0,
+                input_h,
+            ),
             "×",
             target(LinkAction::CancelReply),
             false,
@@ -678,7 +689,11 @@ pub fn draw_thread(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool,
         };
         let lh = line * 0.9;
         // Attachments: images inline, the rest as a name + OPEN chip.
-        let atts: Vec<(usize, &crate::state::LinkAttachment, Option<&std::sync::Arc<crate::scene::ImageData>>)> = m
+        let atts: Vec<(
+            usize,
+            &crate::state::LinkAttachment,
+            Option<&std::sync::Arc<crate::scene::ImageData>>,
+        )> = m
             .attachments
             .iter()
             .enumerate()
@@ -722,9 +737,10 @@ pub fn draw_thread(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool,
                 let (iw, ih) = image_size(img.map(|i| i.as_ref()), max_w - 12.0, 240.0);
                 let r = Rect::new(bx + 6.0, cy, iw, ih);
                 match img {
-                    Some(img) => ctx
-                        .scene
-                        .image(r, img, crate::scene::ImageOptions::icon().radius(3.0)),
+                    Some(img) => {
+                        ctx.scene
+                            .image(r, img, crate::scene::ImageOptions::icon().radius(3.0))
+                    }
                     None => {
                         ctx.scene.fill_rounded(r, ctx.tint(t.border, 0.12), 3.0);
                         ctx.label_small(
@@ -742,7 +758,11 @@ pub fn draw_thread(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool,
                 continue;
             }
             let chip_w = 52.0;
-            let label = if a.name.is_empty() { "attachment" } else { &a.name };
+            let label = if a.name.is_empty() {
+                "attachment"
+            } else {
+                &a.name
+            };
             let name = ctx.fit_text(&format!("📎 {label}"), tw - 18.0 - chip_w, small);
             ctx.label_small(
                 Rect::new(bx + 6.0, cy + 2.0, tw - 18.0 - chip_w, line),
@@ -780,7 +800,13 @@ pub fn draw_thread(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool,
         if l.loading_older {
             ctx.label_center(r, "loading older messages…", t.text_dim);
         } else {
-            ctx.chip_sized(r, "↑ OLDER MESSAGES", false, target(LinkAction::Older), small);
+            ctx.chip_sized(
+                r,
+                "↑ OLDER MESSAGES",
+                false,
+                target(LinkAction::Older),
+                small,
+            );
         }
     }
     if l.scroll > 0 {
