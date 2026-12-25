@@ -53,12 +53,21 @@ impl Palette {
         match color {
             Color::Spec(c) => rgb(c),
             Color::Indexed(i) => {
+                // Bold text in colours 0-7 is drawn in the bright variant (8-15), so an OSC 4
+                // override of that bright colour must win, as in xterm.
+                let i = if bold && i < 8 { i + 8 } else { i };
                 if let Some(c) = overrides[i as usize] {
                     return rgb(c);
                 }
                 self.indexed(i, bold)
             }
             Color::Named(n) => {
+                if bold && (n as usize) < 8 {
+                    if let Some(c) = overrides[n as usize + 8] {
+                        return rgb(c);
+                    }
+                    return self.named(n, bold);
+                }
                 if let Some(c) = overrides[n] {
                     return rgb(c);
                 }
