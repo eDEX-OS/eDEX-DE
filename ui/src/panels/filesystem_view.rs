@@ -167,6 +167,11 @@ pub fn draw_in(ctx: &mut Ctx, rect: Rect, inner: Rect, state: &ShellState) {
             );
         }
         y += row_h;
+        // The right-click menu opens inline under its row and pushes the rows below down
+        // (text is drawn above every fill, so nothing may sit under it).
+        if let Some(menu) = fs.menu.as_ref().filter(|m| m.row == i) {
+            y = draw_menu(ctx, Rect::new(list.x, y, list.w, list.bottom() - y), menu, line);
+        }
     }
     if fs.entries.is_empty() {
         ctx.label_small(
@@ -174,36 +179,6 @@ pub fn draw_in(ctx: &mut Ctx, rect: Rect, inner: Rect, state: &ShellState) {
             "(empty)",
             t.text_dim,
         );
-    }
-    // The right-click menu, under (or above) its row.
-    if let Some(menu) = &fs.menu {
-        let small = ctx.small();
-        let item_h = line + 4.0;
-        let mw = menu
-            .items
-            .iter()
-            .map(|i| ctx.text_w(i.label(), small))
-            .fold(0.0, f32::max)
-            + 28.0;
-        let mh = item_h * menu.items.len() as f32 + 4.0;
-        let row_y = list.y + menu.row as f32 * row_h;
-        let my = if row_y + row_h + mh <= list.bottom() {
-            row_y + row_h
-        } else {
-            (row_y - mh).max(list.y)
-        };
-        let mr = Rect::new(list.x + 24.0, my, mw.min(list.w - 24.0), mh);
-        ctx.scene.panel(mr, t.panel_bg, t.border, 1.0, 0.4);
-        for (k, item) in menu.items.iter().enumerate() {
-            let r = Rect::new(mr.x + 2.0, mr.y + 2.0 + k as f32 * item_h, mr.w - 4.0, item_h);
-            let c = if *item == crate::filesystem::FsMenuItem::SendToPhone {
-                t.accent
-            } else {
-                t.text_primary
-            };
-            ctx.label_small(Rect::new(r.x + 8.0, r.y + 2.0, r.w - 12.0, line), item.label(), c);
-            ctx.hits.push(r, HitTarget::FsMenu(k));
-        }
     }
     // Scroll indicator
     if fs.entries.len() > fs.max_visible {
@@ -216,4 +191,27 @@ pub fn draw_in(ctx: &mut Ctx, rect: Rect, inner: Rect, state: &ShellState) {
             with_alpha(t.border, 0.7),
         );
     }
+}
+
+/// The FILESYSTEM context menu in `area` (from its top); returns the y below it.
+fn draw_menu(ctx: &mut Ctx, area: Rect, menu: &crate::filesystem::FsMenu, line: f32) -> f32 {
+    let t = ctx.theme;
+    let item_h = line + 4.0;
+    let mh = (item_h * menu.items.len() as f32 + 4.0).min(area.h.max(0.0));
+    let mr = Rect::new(area.x + 20.0, area.y + 2.0, (area.w - 24.0).max(40.0), mh);
+    ctx.scene.panel(mr, t.panel_bg, t.border, 1.0, 0.4);
+    for (k, item) in menu.items.iter().enumerate() {
+        let r = Rect::new(mr.x + 2.0, mr.y + 2.0 + k as f32 * item_h, mr.w - 4.0, item_h);
+        if r.bottom() > mr.bottom() + 0.5 {
+            break;
+        }
+        let c = if *item == crate::filesystem::FsMenuItem::SendToPhone {
+            t.accent
+        } else {
+            t.text_primary
+        };
+        ctx.label_small(Rect::new(r.x + 8.0, r.y + 2.0, r.w - 12.0, line), item.label(), c);
+        ctx.hits.push(r, HitTarget::FsMenu(k));
+    }
+    mr.bottom() + 4.0
 }

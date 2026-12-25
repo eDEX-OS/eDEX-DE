@@ -77,6 +77,7 @@ pub fn state(look: Look, theme: Theme, metrics: Metrics) -> ShellState {
     ];
     s.aetheris = AetherisStatus::Idle;
     s.notifications = notifications();
+    s.link = link();
     s.terminal = terminal(&s.theme);
     s.filesystem = filesystem();
     s.dock_items = look
@@ -565,5 +566,94 @@ fn settings() -> TabbedForms {
         form_state: Default::default(),
         title: "SETTINGS".into(),
         status: None,
+    }
+}
+
+/// eDEX Link: a phone paired over Wi-Fi, texts, a transfer and mirrored notifications.
+fn link() -> crate::state::LinkView {
+    use crate::state::*;
+    let conv = |id: &str, name: &str, snippet: &str, unread: u32| LinkConversation {
+        id: id.into(),
+        name: name.into(),
+        snippet: snippet.into(),
+        time: 1_766_000_000_000,
+        unread,
+        rcs: true,
+    };
+    let msg = |id: &str, text: &str, from_me: bool, min: i64| LinkMessage {
+        id: id.into(),
+        text: text.into(),
+        from_me,
+        time: 1_766_000_000_000 + min * 60_000,
+        ..Default::default()
+    };
+    let mut photo = msg("4", "", false, 4);
+    photo.attachments = vec![LinkAttachment {
+        name: "grid-schematic.pdf".into(),
+        mime: "application/pdf".into(),
+        size: 482_000,
+        path: Some("/tmp/grid-schematic.pdf".into()),
+    }];
+    LinkView {
+        enabled: true,
+        daemon: true,
+        paired: Some("Pixel 9".into()),
+        link: Some("lan".into()),
+        battery: Some((64, false)),
+        texts_paired: true,
+        texts_connected: true,
+        conversations: vec![
+            conv("1", "Quorra", "see you at the arcade", 2),
+            conv("2", "Alan Bradley", "Tron is running", 0),
+            conv("3", "Ram", "ok", 0),
+        ],
+        selected: Some(0),
+        messages: vec![
+            msg("1", "are you on the grid tonight?", false, 0),
+            msg("2", "yes, after the build finishes", true, 1),
+            msg("3", "bring the schematic", false, 3),
+            photo,
+            msg("5", "see you at the arcade", false, 6),
+        ],
+        more: true,
+        device: Some(LinkDevice {
+            network: "wifi".into(),
+            signal: Some(3),
+            carrier: "Encom Mobile".into(),
+            dnd: false,
+            ringer: "normal".into(),
+        }),
+        bt_adapter: Some(true),
+        transfers: vec![LinkTransfer {
+            id: "x1".into(),
+            name: "lightcycle.mp4".into(),
+            size: 40_000_000,
+            done: 15_000_000,
+            incoming: false,
+        }],
+        notifications: vec![
+            LinkNotif {
+                key: "n1".into(),
+                pkg: "org.signal".into(),
+                app: "Signal".into(),
+                title: "Kevin Flynn".into(),
+                text: "The grid. A digital frontier.".into(),
+                time: 1_766_000_000_000,
+                actions: vec![
+                    LinkNotifAction { id: "reply".into(), title: "Reply".into(), input: true },
+                    LinkNotifAction { id: "read".into(), title: "Mark read".into(), input: false },
+                ],
+            },
+            LinkNotif {
+                key: "n2".into(),
+                pkg: "com.google.android.calendar".into(),
+                app: "Calendar".into(),
+                title: "Encom board meeting".into(),
+                text: "in 15 minutes".into(),
+                time: 1_766_000_000_000,
+                actions: vec![],
+            },
+        ],
+        ..Default::default()
     }
 }
