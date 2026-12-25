@@ -155,9 +155,20 @@ impl SysmonCollector {
                 Some(acc.map_or(t, |a| a.max(t)))
             });
 
-        // sysinfo reports bytes since the previous refresh; convert to kB/s.
-        let tx_bytes: u64 = self.networks.values().map(|n| n.transmitted()).sum();
-        let rx_bytes: u64 = self.networks.values().map(|n| n.received()).sum();
+        // sysinfo reports bytes since the previous refresh; convert to kB/s. Loopback traffic
+        // never leaves the machine and is not network activity.
+        let tx_bytes: u64 = self
+            .networks
+            .iter()
+            .filter(|(name, _)| counts_as_network(name))
+            .map(|(_, n)| n.transmitted())
+            .sum();
+        let rx_bytes: u64 = self
+            .networks
+            .iter()
+            .filter(|(name, _)| counts_as_network(name))
+            .map(|(_, n)| n.received())
+            .sum();
         let net_tx_kbps = tx_bytes as f32 / 1024.0 / elapsed;
         let net_rx_kbps = rx_bytes as f32 / 1024.0 / elapsed;
         push_history(&mut self.tx_history, net_tx_kbps, self.history_len);
@@ -217,8 +228,7 @@ impl SysmonCollector {
             .filter_map(|c| Some((short_sensor_label(c.label())?, c.temperature()?)))
             .filter(|(_, t)| *t > 0.0 && *t < 150.0)
             .collect();
-        temps.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        temps.dedup_by(|a, b| a.0 == b.0);
+        hottest_per_label(&mut temps);
 
         let battery = read_battery();
         let load = System::load_average();
@@ -447,6 +457,20 @@ fn drive_of(dev: &str) -> Option<String> {
     None
 }
 
+/// Sort sensors hottest first and keep one reading per label (the hottest). `dedup_by` alone
+/// only drops adjacent duplicates, so two same-label sensors with another reading between them
+/// both stayed.
+fn hottest_per_label(temps: &mut Vec<(String, f32)>) {
+    temps.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut seen = std::collections::HashSet::new();
+    temps.retain(|(label, _)| seen.insert(label.clone()));
+}
+
+/// Whether an interface's traffic counts toward the network rate (not loopback).
+fn counts_as_network(name: &str) -> bool {
+    name != "lo"
+}
+
 fn push_history(history: &mut VecDeque<f32>, value: f32, max_len: usize) {
     history.push_back(value);
     while history.len() > max_len {
@@ -492,6 +516,32 @@ fn default_route_interface() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_temperature_per_label_hottest_first() {
+        let mut t = vec![
+            ("NVMe KINGSTON".to_string(), 41.0),
+            ("GPU edge".to_string(), 45.0),
+            ("NVMe KINGSTON".to_string(), 50.0),
+            ("CPU Tctl".to_string(), 60.0),
+        ];
+        hottest_per_label(&mut t);
+        assert_eq!(
+            t,
+            vec![
+                ("CPU Tctl".to_string(), 60.0),
+                ("NVMe KINGSTON".to_string(), 50.0),
+                ("GPU edge".to_string(), 45.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn loopback_is_not_network_traffic() {
+        assert!(!counts_as_network("lo"));
+        assert!(counts_as_network("wlan0"));
+        assert!(counts_as_network("enp5s0"));
+    }
 
     #[test]
     fn snapshot_has_basic_fields() {

@@ -1,7 +1,7 @@
 //! Active toasts, history and policy (DND, per-app mute, timeouts).
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -65,6 +65,11 @@ pub struct NotificationStore {
     pub max_visible: usize,
     pub history_limit: usize,
     pub unread: usize,
+    /// Ids recorded since startup: a notification reusing one replaces that entry (spec
+    /// `replaces_id`). Ids loaded from disk belong to an earlier session and are never replaced.
+    session_ids: HashSet<u32>,
+    /// Sequence for `local_id`.
+    local_seq: u32,
 }
 
 impl Default for NotificationStore {
@@ -78,6 +83,8 @@ impl Default for NotificationStore {
             max_visible: 4,
             history_limit: 200,
             unread: 0,
+            session_ids: HashSet::new(),
+            local_seq: 0,
         }
     }
 }
@@ -106,6 +113,16 @@ impl NotificationStore {
             .any(|m| m.eq_ignore_ascii_case(&n.app));
         let show = may_show && !muted && (!self.dnd || n.urgency == Urgency::Critical);
         if !n.transient {
+            // A replacement (same id as one shown this session) updates its history entry
+            // rather than adding another: a progress or now-playing notification updated 50
+            // times is one entry, not 50, and counts as unread once.
+            let mut was_unread = false;
+            if self.session_ids.contains(&n.id) {
+                if let Some(pos) = self.history.iter().position(|h| h.id == n.id) {
+                    was_unread = pos < self.unread;
+                    self.history.remove(pos);
+                }
+            }
             self.history.push_front(HistoryEntry {
                 id: n.id,
                 app: n.app.clone(),
@@ -117,8 +134,11 @@ impl NotificationStore {
             while self.history.len() > self.history_limit {
                 self.history.pop_back();
             }
-            self.unread += 1;
+            if !was_unread {
+                self.unread += 1;
+            }
         }
+        self.session_ids.insert(n.id);
         if show {
             self.active.push(n);
             while self.active.len() > self.max_visible {
@@ -135,6 +155,21 @@ impl NotificationStore {
             }
         }
         show
+    }
+
+    /// A fresh id in `base`'s range (`base` + up to 0x00ff_ffff) for a notification eDEX raises
+    /// itself, never one held by a live toast or a history entry, so it cannot replace or be
+    /// deleted together with another notification.
+    pub fn local_id(&mut self, base: u32) -> u32 {
+        loop {
+            let id = base.wrapping_add(self.local_seq % 0x00ff_ffff);
+            self.local_seq = self.local_seq.wrapping_add(1);
+            let taken =
+                self.active.iter().any(|n| n.id == id) || self.history.iter().any(|h| h.id == id);
+            if !taken {
+                return id;
+            }
+        }
     }
 
     /// Remove expired toasts; returns their ids.
@@ -248,5 +283,70 @@ mod tests {
         assert_eq!(s.active.len(), 1);
         assert!(s.dismiss(3));
         assert!(s.active.is_empty());
+    }
+
+    #[test]
+    fn replacement_updates_history_instead_of_duplicating() {
+        let mut s = NotificationStore::default();
+        s.push(n(7, "player", Urgency::Normal, None));
+        s.push(n(8, "mail", Urgency::Normal, None));
+        let mut update = n(7, "player", Urgency::Normal, None);
+        update.summary = "track 2".into();
+        s.push(update);
+        assert_eq!(s.history.len(), 2);
+        assert_eq!(s.history[0].summary, "track 2");
+        assert_eq!(s.history[1].id, 8);
+        assert_eq!(s.unread, 2);
+        assert_eq!(s.active.len(), 2);
+        // Once read, a replacement is news again.
+        s.mark_read();
+        s.push(n(7, "player", Urgency::Normal, None));
+        assert_eq!(s.history.len(), 2);
+        assert_eq!(s.unread, 1);
+    }
+
+    #[test]
+    fn ids_from_an_earlier_session_are_not_replaced() {
+        let mut s = NotificationStore::default();
+        s.history.push_back(HistoryEntry {
+            id: 1,
+            app: "old".into(),
+            summary: "yesterday".into(),
+            body: String::new(),
+            urgency: Urgency::Normal,
+            time: 0,
+        });
+        s.push(n(1, "new", Urgency::Normal, None));
+        assert_eq!(s.history.len(), 2);
+        assert_eq!(s.history[1].summary, "yesterday");
+    }
+
+    #[test]
+    fn local_ids_stay_unique_with_a_full_history() {
+        let mut s = NotificationStore {
+            history_limit: 3,
+            ..Default::default()
+        };
+        let base = 0x7e00_0000;
+        let mut seen = HashSet::new();
+        for _ in 0..10 {
+            let id = s.local_id(base);
+            assert!(seen.insert(id), "id {id:#x} reused");
+            s.push(n(id, "Aetheris", Urgency::Critical, Some(0)));
+        }
+        assert_eq!(s.history.len(), 3);
+        // Two live question toasts both survive: neither replaced the other.
+        assert_eq!(s.active.len(), 4);
+        // Never collides with an entry loaded from disk.
+        let mut fresh = NotificationStore::default();
+        fresh.history.push_back(HistoryEntry {
+            id: base,
+            app: "a".into(),
+            summary: String::new(),
+            body: String::new(),
+            urgency: Urgency::Normal,
+            time: 0,
+        });
+        assert_eq!(fresh.local_id(base), base + 1);
     }
 }

@@ -175,7 +175,7 @@ pub fn push_local_notification_with(
     body: &str,
     actions: Vec<(String, String)>,
 ) {
-    let id = 0x7f00_0000 + (app.store.history.len() as u32 % 0x00ff_ffff);
+    let id = app.store.local_id(0x7f00_0000);
     let n = Notification {
         id,
         app: "eDEX-DE".into(),

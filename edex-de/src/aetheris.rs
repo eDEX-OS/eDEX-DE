@@ -908,7 +908,7 @@ fn deliver(app: &mut App, platform: &mut Platform<AppEvent>, t: PendingToast, ho
             actions.push((format!("ae:answer:{qid}:{}", i + 1), o.clone()));
         }
     }
-    let id = 0x7e00_0000 + (app.store.history.len() as u32 % 0x00ff_ffff);
+    let id = app.store.local_id(0x7e00_0000);
     let n = notifications::Notification {
         id,
         app: "Aetheris".into(),
