@@ -37,7 +37,10 @@ pub enum ToastKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     /// A phone notification action (`input`: it takes a reply).
-    Notif { id: String, input: bool },
+    Notif {
+        id: String,
+        input: bool,
+    },
     TextReply,
     TextRead,
     Silence,
@@ -248,7 +251,7 @@ pub struct ClipEcho {
 
 impl ClipEcho {
     /// The phone set the laptop's clipboard to `text`: it must not go back.
-    pub fn from_phone(&mut self, text: &str) {
+    pub fn set_by_phone(&mut self, text: &str) {
         let d = digest(text);
         self.from_phone = Some(d);
         self.last = Some(d);
@@ -413,7 +416,16 @@ pub fn media_state_body(sessions: &[LinkMediaSession]) -> Value {
 pub fn media_signature(sessions: &[LinkMediaSession], sampled_ms: &[i64]) -> u64 {
     let mut h = DefaultHasher::new();
     for (i, s) in sessions.iter().enumerate() {
-        (&s.id, &s.title, &s.artist, &s.album, s.playing, s.duration_ms, &s.can).hash(&mut h);
+        (
+            &s.id,
+            &s.title,
+            &s.artist,
+            &s.album,
+            s.playing,
+            s.duration_ms,
+            &s.can,
+        )
+            .hash(&mut h);
         // Seconds are enough: a tiny resample is not a seek.
         (sampled_ms.get(i).copied().unwrap_or(0) / 1000).hash(&mut h);
     }
@@ -421,7 +433,10 @@ pub fn media_signature(sessions: &[LinkMediaSession], sampled_ms: &[i64]) -> u64
 }
 
 /// A `media.control` from the phone as an MPRIS command.
-pub fn control_command(action: &str, position_ms: Option<i64>) -> Option<desktop_bus::MediaCommand> {
+pub fn control_command(
+    action: &str,
+    position_ms: Option<i64>,
+) -> Option<desktop_bus::MediaCommand> {
     use desktop_bus::MediaCommand as C;
     Some(match action {
         "play" => C::Play,
@@ -465,11 +480,11 @@ mod tests {
 
     fn posted() -> Value {
         json!({"key": "0|com.whatsapp|1", "pkg": "com.whatsapp", "app": "WhatsApp",
-            "title": "Sam", "text": "dinner?", "time": 5, "ongoing": false, "silent": false,
-            "icon": null, "actions": [
-                {"id": "0", "title": "Reply", "input": true},
-                {"id": "1", "title": "Mark as read", "input": false},
-            ]})
+        "title": "Sam", "text": "dinner?", "time": 5, "ongoing": false, "silent": false,
+        "icon": null, "actions": [
+            {"id": "0", "title": "Reply", "input": true},
+            {"id": "1", "title": "Mark as read", "input": false},
+        ]})
     }
 
     #[test]
@@ -586,10 +601,13 @@ mod tests {
     fn clipboard_echo_suppression() {
         let mut c = ClipEcho::default();
         c.prime("already there");
-        assert!(!c.changed("already there"), "the clipboard at start is not sent");
+        assert!(
+            !c.changed("already there"),
+            "the clipboard at start is not sent"
+        );
         assert!(c.changed("hello"));
         assert!(!c.changed("hello"), "the same text once");
-        c.from_phone("from the phone");
+        c.set_by_phone("from the phone");
         assert!(!c.changed("from the phone"), "no echo back to the phone");
         assert!(c.changed("new laptop text"));
         assert!(!c.changed("   "));
@@ -656,7 +674,10 @@ mod tests {
     #[test]
     fn laptop_players_map_to_sessions() {
         let mut p = desktop_bus::MediaPlayer::new("org.mpris.MediaPlayer2.mpv");
-        assert!(laptop_sessions(std::slice::from_ref(&p)).is_empty(), "nothing loaded");
+        assert!(
+            laptop_sessions(std::slice::from_ref(&p)).is_empty(),
+            "nothing loaded"
+        );
         p.title = "Track".into();
         p.artist = "Band".into();
         p.status = desktop_bus::PlaybackStatus::Paused;
@@ -672,9 +693,17 @@ mod tests {
         assert_eq!(s[0].app, "mpv");
         assert!(!s[0].playing);
         assert_eq!((s[0].position_ms, s[0].duration_ms), (3000, 200_000));
-        assert_eq!(s[0].can, vec!["play", "pause", "next"], "no seek without a track id");
+        assert_eq!(
+            s[0].can,
+            vec!["play", "pause", "next"],
+            "no seek without a track id"
+        );
         let sig = media_signature(&s, &[3000]);
-        assert_eq!(sig, media_signature(&s, &[3400]), "sub-second resample is no change");
+        assert_eq!(
+            sig,
+            media_signature(&s, &[3400]),
+            "sub-second resample is no change"
+        );
         assert_ne!(sig, media_signature(&s, &[9000]), "a seek is a change");
         let mut playing = s.clone();
         playing[0].playing = true;

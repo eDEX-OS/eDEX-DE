@@ -19,9 +19,7 @@ use tracing::{info, warn};
 
 use platform::Platform;
 use ui::hit::LinkAction;
-use ui::state::{
-    LinkCall, LinkConversation, LinkDevice, LinkMessage, LinkTransfer, PanelFocus,
-};
+use ui::state::{LinkCall, LinkConversation, LinkDevice, LinkMessage, LinkTransfer, PanelFocus};
 
 use crate::link_logic::{self as logic, Act, LinkToast, ToastKind};
 use crate::{app::App, events::AppEvent};
@@ -192,7 +190,17 @@ fn conversations(app: &App) {
 /// A plain toast (no buttons).
 fn notify(app: &mut App, platform: &mut Platform<AppEvent>, source: &str, title: &str, body: &str) {
     let id = 0x7d00_0000 + (app.store.history.len() as u32 % 0x00ff_ffff);
-    push_toast(app, platform, id, source, title, body, String::new(), Vec::new(), None);
+    push_toast(
+        app,
+        platform,
+        id,
+        source,
+        title,
+        body,
+        String::new(),
+        Vec::new(),
+        None,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -260,7 +268,9 @@ fn link_toast(
         timeout_ms
     };
     app.link.toasts.insert(id, toast);
-    push_toast(app, platform, id, source, title, body, icon, actions, timeout);
+    push_toast(
+        app, platform, id, source, title, body, icon, actions, timeout,
+    );
     id
 }
 
@@ -399,7 +409,10 @@ fn send_toast_reply(app: &mut App, platform: &mut Platform<AppEvent>) {
         return;
     }
     if let Some(req) = logic::act_request(&toast.kind, act, Some(r.input.trim())) {
-        info!(chars = r.input.chars().count(), "link: inline reply from a toast");
+        info!(
+            chars = r.input.chars().count(),
+            "link: inline reply from a toast"
+        );
         job(app, "toast.reply", req);
     }
     end_reply(app, platform);
@@ -519,10 +532,7 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
         }
         "file.incoming" | "file.receiving" | "file.sending" | "file.progress" => {
             let incoming = ev == "file.incoming" || ev == "file.receiving";
-            let done = v["received"]
-                .as_u64()
-                .or(v["offset"].as_u64())
-                .unwrap_or(0);
+            let done = v["received"].as_u64().or(v["offset"].as_u64()).unwrap_or(0);
             let tr = transfer(app, &v, incoming);
             tr.done = done;
             tr.state = "active".into();
@@ -654,7 +664,12 @@ fn on_phone(app: &mut App, platform: &mut Platform<AppEvent>, t: &str, b: &Value
             let charging = b["charging"] == true;
             app.state.link.battery = Some((level, charging));
             if app.link.battery.update(level, charging) {
-                let name = app.state.link.paired.clone().unwrap_or_else(|| "Phone".into());
+                let name = app
+                    .state
+                    .link
+                    .paired
+                    .clone()
+                    .unwrap_or_else(|| "Phone".into());
                 link_toast(
                     app,
                     platform,
@@ -694,8 +709,12 @@ fn on_phone(app: &mut App, platform: &mut Platform<AppEvent>, t: &str, b: &Value
             let icon = load_icon(app, &n.pkg, b["icon"].as_str());
             n.icon = (!icon.is_empty()).then(|| icon.clone());
             let toast = logic::notif_toast(&n);
-            let (key, app_name, title, text) =
-                (n.key.clone(), n.app.clone(), n.title.clone(), n.text.clone());
+            let (key, app_name, title, text) = (
+                n.key.clone(),
+                n.app.clone(),
+                n.title.clone(),
+                n.text.clone(),
+            );
             logic::upsert_notif(&mut app.state.link.notifs, n);
             link_toast(
                 app,
@@ -744,7 +763,7 @@ fn on_phone(app: &mut App, platform: &mut Platform<AppEvent>, t: &str, b: &Value
         "clip.set" => {
             // The daemon put it on the clipboard already: it must not come back as a change.
             if let Some(text) = b["text"].as_str() {
-                app.link.clip.from_phone(text);
+                app.link.clip.set_by_phone(text);
             }
         }
         "media.state" => {
@@ -775,8 +794,14 @@ fn on_phone(app: &mut App, platform: &mut Platform<AppEvent>, t: &str, b: &Value
 
 fn on_call(app: &mut App, platform: &mut Platform<AppEvent>, b: &Value) {
     let state = b["state"].as_str().unwrap_or("idle");
-    let name = b["name"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
-    let number = b["number"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    let name = b["name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let number = b["number"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     match state {
         "ringing" => {
             let who = name
@@ -890,9 +915,9 @@ pub fn laptop_media_changed(app: &mut App) {
             .paused()
             .iter()
             .filter(|b| {
-                m.players.iter().any(|p| {
-                    &p.bus_name == *b && p.status == desktop_bus::PlaybackStatus::Playing
-                })
+                m.players
+                    .iter()
+                    .any(|p| &p.bus_name == *b && p.status == desktop_bus::PlaybackStatus::Playing)
             })
             .cloned()
             .collect();
@@ -934,7 +959,10 @@ pub fn tick(app: &mut App) {
     let locked = app.sysmon.process_running("hyprlock");
     let status = (
         app.state.status.battery_pct,
-        app.state.status.battery_pct.map(|_| app.state.status.battery_charging),
+        app.state
+            .status
+            .battery_pct
+            .map(|_| app.state.status.battery_charging),
         locked,
     );
     if app.link.laptop_status != Some(status) {
