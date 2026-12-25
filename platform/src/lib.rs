@@ -253,6 +253,8 @@ enum Internal {
     },
     /// The `text/uri-list` of a drop on one of our surfaces arrived.
     Drop {
+        /// Which [`IncomingDrop`] the text belongs to (see [`PendingDrops`]).
+        id: u64,
         text: String,
     },
 }
@@ -278,6 +280,35 @@ struct OutgoingDrag {
         smithay_client_toolkit::shm::slot::Buffer,
     )>,
     action: DndAction,
+}
+
+/// Drops whose data is still being read, keyed by an id that travels with the reader thread's
+/// result. A second drop can land before the first one's URI list arrives; each keeps its own
+/// offer (finished and destroyed once its own data arrives) instead of replacing the first.
+struct PendingDrops<T> {
+    next_id: u64,
+    pending: Vec<(u64, T)>,
+}
+
+impl<T> PendingDrops<T> {
+    fn new() -> Self {
+        Self {
+            next_id: 0,
+            pending: Vec::new(),
+        }
+    }
+
+    fn insert(&mut self, item: T) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.pending.push((id, item));
+        id
+    }
+
+    fn take(&mut self, id: u64) -> Option<T> {
+        let i = self.pending.iter().position(|(k, _)| *k == id)?;
+        Some(self.pending.remove(i).1)
+    }
 }
 
 /// A drop on our surface whose data is still being read.
@@ -323,7 +354,7 @@ pub struct Platform<E: 'static> {
     copy_source: Option<CopyPasteSource>,
     copy_text: String,
     drag_out: Option<OutgoingDrag>,
-    drop_in: Option<IncomingDrop>,
+    drops_in: PendingDrops<IncomingDrop>,
     /// Surface and position of a drag currently over one of our surfaces.
     drag_over: Option<(SurfaceId, f64, f64)>,
     internal_tx: channel::Sender<Internal>,
@@ -363,7 +394,7 @@ impl<E: 'static> Platform<E> {
                 channel::Event::Msg(Internal::Paste { text, primary }) => state
                     .events
                     .push_back(PlatformEvent::Paste { text, primary }),
-                channel::Event::Msg(Internal::Drop { text }) => state.finish_drop(text),
+                channel::Event::Msg(Internal::Drop { id, text }) => state.finish_drop(id, text),
                 _ => {}
             })
             .map_err(|e| anyhow!("failed to insert internal channel: {e}"))?;
@@ -406,7 +437,7 @@ impl<E: 'static> Platform<E> {
             copy_source: None,
             copy_text: String::new(),
             drag_out: None,
-            drop_in: None,
+            drops_in: PendingDrops::new(),
             drag_over: None,
             internal_tx,
             events: VecDeque::new(),
@@ -979,7 +1010,10 @@ impl<E: 'static> Platform<E> {
             canvas[..bgra.len()].copy_from_slice(&bgra);
             let surface = self.compositor.create_surface(&self.qh);
             surface.set_buffer_scale(scale);
-            buffer.attach_to(&surface).ok()?;
+            if buffer.attach_to(&surface).is_err() {
+                surface.destroy();
+                return None;
+            }
             surface.damage_buffer(0, 0, w as i32, h as i32);
             surface.commit();
             Some((surface, buffer))
@@ -1006,6 +1040,9 @@ impl<E: 'static> Platform<E> {
                 action: DndAction::empty(),
             });
             let _ = self.conn.flush();
+        } else if let Some((surface, _)) = icon {
+            // No seat could start it: the icon surface would otherwise outlive the attempt.
+            surface.destroy();
         }
         started
     }
@@ -1027,8 +1064,8 @@ impl<E: 'static> Platform<E> {
     }
 
     /// The drop's URI list arrived: deliver it and tell the source we are done.
-    fn finish_drop(&mut self, text: String) {
-        let Some(d) = self.drop_in.take() else {
+    fn finish_drop(&mut self, id: u64, text: String) {
+        let Some(d) = self.drops_in.take(id) else {
             return;
         };
         let paths: Vec<std::path::PathBuf> = parse_uri_list(&text);
@@ -1778,32 +1815,43 @@ impl<E: 'static> DataDeviceHandler for Platform<E> {
     }
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
     fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
+        // Once dropped, the toolkit no longer destroys the offer on leave: every path that
+        // does not hand it to `drops_in` must destroy it here.
+        let offer = drag_offer_of(device);
         let Some((surface, x, y)) = self.drag_over.take() else {
+            // Not a file drag over one of our surfaces: nothing to read.
+            if let Some(offer) = offer {
+                offer.destroy();
+            }
             return;
         };
         self.events.push_back(PlatformEvent::DragLeft { surface });
-        let Some(offer) = drag_offer_of(device) else {
+        let Some(offer) = offer else {
             return;
         };
         match offer.receive(URI_LIST_MIME.to_string()) {
             Ok(mut pipe) => {
+                let id = self.drops_in.insert(IncomingDrop {
+                    offer,
+                    surface,
+                    x,
+                    y,
+                });
                 let tx = self.internal_tx.clone();
                 let _ = self.conn.flush();
                 std::thread::spawn(move || {
                     let mut buf = Vec::new();
                     let _ = pipe.read_to_end(&mut buf);
                     let _ = tx.send(Internal::Drop {
+                        id,
                         text: String::from_utf8_lossy(&buf).into_owned(),
                     });
                 });
-                self.drop_in = Some(IncomingDrop {
-                    offer,
-                    surface,
-                    x,
-                    y,
-                });
             }
-            Err(e) => warn!("drop: cannot read the URI list: {e}"),
+            Err(e) => {
+                warn!("drop: cannot read the URI list: {e}");
+                offer.destroy();
+            }
         }
     }
 }
@@ -2015,6 +2063,20 @@ smithay_client_toolkit::delegate_dispatch2!(@<E: 'static> Platform<E>);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_drops_each_keep_their_own_entry() {
+        let mut drops = PendingDrops::new();
+        let first = drops.insert("first");
+        let second = drops.insert("second");
+        assert_ne!(first, second);
+        // The second drop's data can arrive first; neither entry replaces the other.
+        assert_eq!(drops.take(second), Some("second"));
+        assert_eq!(drops.take(first), Some("first"));
+        assert!(drops.pending.is_empty());
+        // A stale or duplicate result matches nothing.
+        assert_eq!(drops.take(first), None);
+    }
 
     #[test]
     fn file_uris_round_trip() {
