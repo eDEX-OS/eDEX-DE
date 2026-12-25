@@ -499,7 +499,11 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
                         // while the saved history keeps the old ones), so removing by id also
                         // deleted unrelated older entries.
                         delete_history_row(&mut app.store.history, v.selected, id);
-                        app.store.dismiss(id);
+                        if app.store.dismiss(id) {
+                            if let Some(s) = &app.notif_server {
+                                s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
+                            }
+                        }
                         refresh_notifications(app);
                         crate::status::sync_toasts(app);
                         app.sync_toast_surface(platform);
