@@ -105,6 +105,25 @@ fn parse_list(text: &str, allowed: &[&str]) -> Vec<String> {
         })
 }
 
+/// The System panel row the selection points at (it can outlive a removed last row).
+fn selected_widget(sel: usize, len: usize) -> usize {
+    sel.min(len.saturating_sub(1))
+}
+
+/// The accent field: empty (the theme's), or `#rrggbb` / `#rrggbbaa` (the `#` may be left out).
+fn accent_colour(text: &str) -> Result<String, ()> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(String::new());
+    }
+    let hex = t.strip_prefix('#').unwrap_or(t);
+    if matches!(hex.len(), 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(format!("#{}", hex.to_ascii_lowercase()))
+    } else {
+        Err(())
+    }
+}
+
 /// The Look sections at the top of Settings.
 pub fn sections(app: &App, form: Form) -> Form {
     let p = &app.desktop.preset;
@@ -418,10 +437,7 @@ pub fn sections(app: &App, form: Form) -> Form {
 /// and remove, and the hidden ones to add back.
 fn system_panel(app: &App) -> Vec<ui::form::Control> {
     let l = &app.desktop.preset.layout;
-    let sel = app
-        .scratch
-        .sys_widget
-        .min(l.system_widgets.len().saturating_sub(1));
+    let sel = selected_widget(app.scratch.sys_widget, l.system_widgets.len());
     let shown = l
         .system_widgets
         .iter()
@@ -562,7 +578,18 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         id::THEME => pick(&ch)
             .and_then(|i| themes.get(i))
             .map(|t| p.palette.theme = t.clone()),
-        id::ACCENT => txt(&ch).map(|t| p.palette.accent = t.trim().to_string()),
+        id::ACCENT => match txt(&ch).map(|t| accent_colour(&t)) {
+            Some(Ok(a)) => {
+                p.palette.accent = a;
+                Some(())
+            }
+            Some(Err(())) => {
+                app.state.settings.status =
+                    Some("accent not understood: use #rrggbb, for example #00d4ff".into());
+                None
+            }
+            None => None,
+        },
         id::ACCENT_WALL => flag(&ch).map(|v| p.palette.accent_from_wallpaper = v),
         id::UI_FONT => txt(&ch).map(|t| p.typography.ui_font = t.trim().to_string()),
         id::MONO_FONT => txt(&ch).map(|t| p.typography.mono_font = t.trim().to_string()),
@@ -606,7 +633,8 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
             _ => None,
         },
         id::SYS_UP | id::SYS_DOWN => {
-            let sel = app.scratch.sys_widget;
+            // The highlighted row (the selection may point past a removed last section).
+            let sel = selected_widget(app.scratch.sys_widget, p.layout.system_widgets.len());
             let delta = if id == id::SYS_UP { -1 } else { 1 };
             p.layout.move_system_widget(sel, delta).then(|| {
                 app.scratch.sys_widget = (sel as i32 + delta).max(0) as usize;
@@ -700,5 +728,25 @@ mod tests {
             ["clock", "battery", "tray"]
         );
         assert!(parse_list("", &SIDEBAR_WIDGETS).is_empty());
+    }
+
+    #[test]
+    fn move_buttons_use_the_highlighted_section() {
+        // Seven sections left after removing the eighth: the highlight (and MOVE UP) is on 6.
+        assert_eq!(selected_widget(7, 7), 6);
+        assert_eq!(selected_widget(2, 7), 2);
+        assert_eq!(selected_widget(3, 0), 0);
+    }
+
+    #[test]
+    fn accent_is_a_colour_or_empty() {
+        assert_eq!(accent_colour("  ").as_deref(), Ok(""));
+        assert_eq!(accent_colour("#00D4FF").as_deref(), Ok("#00d4ff"));
+        assert_eq!(accent_colour("00d4ff").as_deref(), Ok("#00d4ff"));
+        assert_eq!(accent_colour("#00d4ff80").as_deref(), Ok("#00d4ff80"));
+        assert!(accent_colour("red").is_err());
+        assert!(accent_colour("#00d4f").is_err());
+        // Multi-byte text of a hex length never reaches the byte-slicing colour parser.
+        assert!(accent_colour("#aéééb").is_err());
     }
 }

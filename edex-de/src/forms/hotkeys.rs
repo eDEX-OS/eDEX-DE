@@ -246,6 +246,15 @@ pub fn form(app: &App) -> Form {
         )
 }
 
+/// The list row of a shortcut: an eDEX one by its action, a Hyprland one by its keys.
+fn row_of(rows: &[Row], keys: &str, action: usize) -> Option<usize> {
+    let want = action.checked_sub(ACTIONS.len()).map(Source::Shell);
+    rows.iter().position(|r| match &want {
+        Some(src) => r.source == *src,
+        None => r.source == Source::Hypr && r.keys == keys,
+    })
+}
+
 fn load_row(app: &mut App, i: usize) {
     let all = rows(app);
     let Some(r) = all.get(i).cloned() else { return };
@@ -406,7 +415,16 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         id::SAVE => {
             let msg = match save(app, platform) {
-                Ok(m) => m,
+                Ok(m) => {
+                    // The editor now holds the saved shortcut: REMOVE (or a second SAVE that
+                    // moves it) acts on the new keys, and the highlight follows the row.
+                    let keys = normalize(&app.hkscratch.keys);
+                    app.hkscratch.keys = keys.clone();
+                    app.hkscratch.original = keys.clone();
+                    let row = row_of(&rows(app), &keys, app.hkscratch.action);
+                    app.hkscratch.row = row.or(app.hkscratch.row);
+                    m
+                }
                 Err(e) => e,
             };
             app.state.settings.status = Some(msg);
@@ -435,5 +453,27 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_shortcut_keeps_its_row() {
+        let row = |keys: &str, source| Row {
+            keys: keys.into(),
+            label: String::new(),
+            source,
+        };
+        let rows = [
+            row("SUPER+Q", Source::Hypr),
+            row("SUPER+T", Source::Hypr),
+            row("SUPER+T", Source::Shell(0)),
+        ];
+        assert_eq!(row_of(&rows, "SUPER+T", 0), Some(1));
+        assert_eq!(row_of(&rows, "SUPER+T", ACTIONS.len()), Some(2));
+        assert_eq!(row_of(&rows, "SUPER+Z", 0), None);
     }
 }
