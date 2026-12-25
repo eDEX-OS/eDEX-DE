@@ -433,7 +433,12 @@ pub fn render_overlay(state: &ShellState, width: f32, height: f32) -> Option<Ren
 
 /// Build the toast surface contents; `None` when there is nothing to show.
 pub fn render_toasts(state: &ShellState, width: f32, height: f32) -> Option<Rendered> {
-    if state.toasts.is_empty() && state.osd.is_none() && state.wispr.is_none() {
+    // Toasts that are leaving still need drawing (sliding out) after the last one is gone.
+    if state.toasts.is_empty()
+        && state.motion.toasts_out.is_empty()
+        && state.osd.is_none()
+        && state.wispr.is_none()
+    {
         return None;
     }
     let mut scene = Scene::new(width, height, [0.0, 0.0, 0.0, 0.0]);

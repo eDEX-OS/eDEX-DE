@@ -303,13 +303,15 @@ impl Ctx<'_> {
             let cw = self.char_w();
             if editing {
                 if let Some((a, b)) = selection {
-                    let sel = Rect::new(
-                        text_rect.x + a as f32 * cw,
-                        text_rect.y,
-                        (b - a) as f32 * cw,
-                        text_rect.h,
-                    );
-                    self.scene.fill(sel, with_alpha(t.border, 0.35));
+                    // Clipped to the box: a long selected value would otherwise paint the
+                    // highlight past the input's right edge.
+                    let (a, b) = (a.min(b), a.max(b));
+                    let x0 = (text_rect.x + a as f32 * cw).min(text_rect.right());
+                    let x1 = (text_rect.x + b as f32 * cw).min(text_rect.right());
+                    if x1 > x0 {
+                        let sel = Rect::new(x0, text_rect.y, x1 - x0, text_rect.h);
+                        self.scene.fill(sel, with_alpha(t.border, 0.35));
+                    }
                 }
                 if (self.pulse * 4.0) as i32 % 2 == 0 || selection.is_some() {
                     let x = (text_rect.x + caret as f32 * cw).min(text_rect.right());
@@ -422,5 +424,41 @@ impl Ctx<'_> {
     pub fn backdrop(&mut self, rect: Rect) {
         let c = with_alpha(mix(self.theme.background, [0.0, 0.0, 0.0, 1.0], 0.5), 0.72);
         self.scene.fill(rect, c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::builtin_tron;
+
+    #[test]
+    fn selection_highlight_stays_inside_the_input() {
+        let theme = builtin_tron();
+        let metrics = Metrics::default();
+        let mut scene = Scene::new(800.0, 600.0, [0.0; 4]);
+        let mut hits = HitMap::default();
+        let mut ctx = Ctx {
+            scene: &mut scene,
+            hits: &mut hits,
+            theme: &theme,
+            metrics: &metrics,
+            pulse: 0.0,
+        };
+        let value = "x".repeat(200);
+        let rect = Rect::new(10.0, 10.0, 200.0, 30.0);
+        ctx.text_input_at(
+            rect,
+            &value,
+            "",
+            true,
+            false,
+            200,
+            Some((0, 200)),
+            HitTarget::OverlayPanel,
+        );
+        for r in &scene.rects {
+            assert!(r.rect.right() <= rect.right() + 0.01, "{:?}", r.rect);
+        }
     }
 }
