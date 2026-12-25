@@ -17,8 +17,15 @@ use crate::config::Config;
 /// (renamed with `.broken`) and defaults are used so the shell always starts.
 pub fn load(path: &Path) -> Config {
     match fs::read_to_string(path) {
-        Ok(text) => match toml::from_str::<Config>(&text) {
-            Ok(mut c) => {
+        Ok(text) => match Config::from_toml_lenient(&text) {
+            Ok((mut c, dropped)) => {
+                if !dropped.is_empty() {
+                    warn!(
+                        "config {}: ignoring invalid {} (defaults used for those)",
+                        path.display(),
+                        dropped.join(", ")
+                    );
+                }
                 c.sanitize();
                 c
             }
