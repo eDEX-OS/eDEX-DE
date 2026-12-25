@@ -29,7 +29,11 @@ pub struct GpuContext {
     pub font_system: FontSystem,
     pub swash_cache: SwashCache,
     glyph_cache: Option<Cache>,
+    /// The configured family, as given (what [`GpuContext::font_family`] reports).
     font_family: Option<String>,
+    /// The family text is actually drawn and measured with: the configured one when it is
+    /// installed, `None` (the default monospace) otherwise.
+    render_family: Option<String>,
 }
 
 impl GpuContext {
@@ -75,15 +79,7 @@ impl GpuContext {
             info!("hybrid GPUs: the NVIDIA driver is kept out of eDEX's own renderer");
         }
         let font_system = FontSystem::new();
-        if let Some(fam) = &font_family {
-            let available = font_system
-                .db()
-                .faces()
-                .any(|f| f.families.iter().any(|(n, _)| n == fam));
-            if !available {
-                warn!(font = %fam, "configured font not found; falling back to the default monospace");
-            }
-        }
+        let render_family = resolve_family(font_system.db(), font_family.as_deref());
         Self {
             instance,
             adapter: None,
@@ -93,6 +89,7 @@ impl GpuContext {
             swash_cache: SwashCache::new(),
             glyph_cache: None,
             font_family,
+            render_family,
         }
     }
 
@@ -101,6 +98,7 @@ impl GpuContext {
     }
 
     pub fn set_font_family(&mut self, family: Option<String>) {
+        self.render_family = resolve_family(self.font_system.db(), family.as_deref());
         self.font_family = family;
     }
 
@@ -195,7 +193,7 @@ impl GpuContext {
 
     /// Measure font metrics for the given UI and terminal font sizes.
     pub fn metrics(&mut self, ui_font: f32, term_font: f32) -> Metrics {
-        let family = self.font_family.clone();
+        let family = self.render_family.clone();
         let line = (ui_font * 1.45).round();
         let cell_h = (term_font * 1.35).round();
         let (cell_w, _) = measure_mono(&mut self.font_system, family.as_deref(), term_font, cell_h);
@@ -222,6 +220,20 @@ impl GpuContext {
             ui_lower_w: (lower * 100.0).round() / 100.0,
             ui_upper_w: (upper * 100.0).round() / 100.0,
         }
+    }
+}
+
+/// The family to draw with for a configured `family`: itself when the font database has it,
+/// otherwise `None` so text uses the default monospace. A missing `Family::Name` does not fall
+/// back to a monospace font on its own (cosmic-text picks a proportional sans-serif), which
+/// misaligned the terminal grid and every width estimate.
+fn resolve_family(db: &glyphon::fontdb::Database, family: Option<&str>) -> Option<String> {
+    let fam = family?;
+    if db.faces().any(|f| f.families.iter().any(|(n, _)| n == fam)) {
+        Some(fam.to_string())
+    } else {
+        warn!(font = %fam, "configured font not found; falling back to the default monospace");
+        None
     }
 }
 
@@ -339,7 +351,7 @@ impl Painter {
             atlas,
             text_renderer,
             viewport,
-            text_cache: TextCache::new(ctx.font_family.clone()),
+            text_cache: TextCache::new(ctx.render_family.clone()),
             srgb: format.is_srgb(),
         }
     }
@@ -360,7 +372,7 @@ impl Painter {
         } = target;
         let device = ctx.device.as_ref().context("no device")?;
         let queue = ctx.queue.as_ref().context("no queue")?;
-        self.text_cache.set_family(ctx.font_family.clone());
+        self.text_cache.set_family(ctx.render_family.clone());
         let srgb = self.srgb;
 
         self.rects.upload(device, queue, scene, scale, srgb);
@@ -671,6 +683,27 @@ fn to_linear_if(c: [f32; 4], srgb: bool) -> [f32; 4] {
 #[cfg(test)]
 mod power_tests {
     use super::*;
+
+    #[test]
+    fn missing_font_falls_back_to_default_monospace() {
+        use glyphon::fontdb::{Database, FaceInfo, Language, Source, Stretch, Style, Weight, ID};
+        let mut db = Database::new();
+        assert_eq!(resolve_family(&db, None), None);
+        assert_eq!(resolve_family(&db, Some("Hack")), None);
+        db.push_face_info(FaceInfo {
+            id: ID::dummy(),
+            source: Source::Binary(std::sync::Arc::new(Vec::<u8>::new())),
+            index: 0,
+            families: vec![("Hack".into(), Language::English_UnitedStates)],
+            post_script_name: "Hack-Regular".into(),
+            style: Style::Normal,
+            weight: Weight::NORMAL,
+            stretch: Stretch::Normal,
+            monospaced: true,
+        });
+        assert_eq!(resolve_family(&db, Some("Hack")), Some("Hack".into()));
+        assert_eq!(resolve_family(&db, Some("JetBrains Mono")), None);
+    }
 
     #[test]
     fn integrated_unless_discrete_chosen() {
