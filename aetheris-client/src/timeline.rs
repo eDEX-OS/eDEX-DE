@@ -213,6 +213,10 @@ pub struct ThreadState {
     pub oldest_id: Option<u64>,
     pub newest_id: Option<u64>,
     pub more: bool,
+    /// Every answer seen, by qid (answer, by): an answer on a newer page arrives before its
+    /// question from an older one, and a question paged in again after [`ThreadState::trim`] must
+    /// still show as answered (its answer's event id is already seen).
+    pub answers: HashMap<String, (String, String)>,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -256,6 +260,7 @@ impl Default for ThreadState {
             oldest_id: None,
             newest_id: None,
             more: true,
+            answers: HashMap::new(),
         }
     }
 }
@@ -549,17 +554,24 @@ impl ThreadState {
                         .unwrap_or_default(),
                     urgency: opt(d, "urgency").unwrap_or_else(|| "normal".into()),
                     ts: e.ts,
-                    answer: None,
-                    by: None,
+                    answer: self.answers.get(&qid).map(|(a, _)| a.clone()),
+                    by: self.answers.get(&qid).map(|(_, b)| b.clone()),
                 };
                 self.questions.insert(qid.clone(), q);
                 self.insert_by_ts(Item::Question(qid));
             }
             "question_answered" => {
-                if let Some(q) = self.questions.get_mut(&s(d, "qid")) {
-                    q.answer = Some(s(d, "answer"));
-                    q.by = Some(opt(d, "by").unwrap_or_else(|| "owner".into()));
+                let qid = s(d, "qid");
+                if qid.is_empty() {
+                    return;
                 }
+                let answer = s(d, "answer");
+                let by = opt(d, "by").unwrap_or_else(|| "owner".into());
+                if let Some(q) = self.questions.get_mut(&qid) {
+                    q.answer = Some(answer.clone());
+                    q.by = Some(by.clone());
+                }
+                self.answers.insert(qid, (answer, by));
             }
             "notice" => {
                 let level = match s(d, "level").as_str() {
@@ -1037,6 +1049,38 @@ mod tests {
         ));
         assert!(s.open_questions().is_empty());
         assert_eq!(s.questions["q1"].by.as_deref(), Some("owner"));
+    }
+
+    #[test]
+    fn an_answer_on_a_newer_page_still_closes_its_question() {
+        let q = |id| {
+            ev(
+                id,
+                1.0,
+                "question",
+                None,
+                json!({"qid":"q1","question":"Ship?"}),
+            )
+        };
+        let mut s = ThreadState::new();
+        // The newest page holds only the answer; the question comes with the older page.
+        s.apply(&ev(
+            9,
+            5.0,
+            "question_answered",
+            None,
+            json!({"qid":"q1","answer":"No","by":"Ari"}),
+        ));
+        s.apply(&q(1));
+        assert!(s.open_questions().is_empty());
+        assert_eq!(s.questions["q1"].answer.as_deref(), Some("No"));
+        assert_eq!(s.questions["q1"].by.as_deref(), Some("Ari"));
+        // Trimmed away and paged in again: still answered.
+        s.apply(&ev(10, 6.0, "notice", None, json!({"text":"x"})));
+        s.trim(1);
+        assert!(s.questions.is_empty());
+        s.apply(&q(1));
+        assert!(s.open_questions().is_empty());
     }
 
     #[test]
