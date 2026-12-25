@@ -794,11 +794,9 @@ pub fn paste(app: &mut App, text: &str) -> bool {
         {
             crate::forms::insert_text(app, crate::forms::Which::Aetheris, &text)
         }
-        Some(OverlayKind::AetherisApp) => return crate::aetheris_ui::paste(app, &text),
         // The sidebar takes text only on its Aetheris tab (other tabs have no text field).
-        Some(OverlayKind::LeftSidebar) => {
-            return crate::aetheris_ui::sidebar_on_chat(app)
-                && crate::aetheris_ui::paste(app, &text)
+        Some(OverlayKind::AetherisApp | OverlayKind::LeftSidebar) => {
+            return crate::aetheris_ui::paste_overlay(app, &text)
         }
         Some(OverlayKind::Settings) => {
             crate::forms::insert_text(app, crate::forms::Which::Settings, &text)

@@ -411,14 +411,17 @@ pub fn scroll(app: &mut App, left: bool, lines: i32, px: f32) -> bool {
     true
 }
 
-/// Clipboard text for the composer in a classic panel tab.
-pub fn paste(app: &mut App, text: &str) {
+/// Clipboard or dictated text for the composer in a classic panel tab. `false` when nothing
+/// took it (not paired, or the Settings screen while the tab isn't shown), so the caller puts
+/// it on the clipboard instead of claiming it was typed.
+pub fn paste(app: &mut App, text: &str) -> bool {
     let text: String = text.chars().filter(|c| !c.is_control()).collect();
     if app.state.ae.screen == ui::state::AeScreen::Settings && chat_shown(app) {
         crate::forms::insert_text(app, crate::forms::Which::Aetheris, &text);
         app.mark_canvas_dirty();
-        return;
+        return true;
     }
-    crate::aetheris_ui::paste(app, &text);
+    let taken = crate::aetheris_ui::paste(app, &text);
     app.mark_canvas_dirty();
+    taken
 }
