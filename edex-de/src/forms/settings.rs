@@ -186,6 +186,8 @@ pub struct SettingsScratch {
     pub services_user: bool,
     pub finger: usize,
     pub monitor: usize,
+    /// The output the `mon_*` draft below was loaded for (empty = not loaded yet).
+    pub mon_loaded: String,
     pub mon_mode: usize,
     pub mon_pos: String,
     pub mon_scale: f32,
@@ -412,16 +414,27 @@ fn display(app: &App) -> Form {
         )],
     );
     if let Some(m) = mons.get(s.monitor) {
-        let mut modes = vec!["preferred".to_string(), "highrr".into(), "highres".into()];
-        modes.extend(m.available_modes.iter().cloned());
+        let modes = monitor_modes(m);
+        // Until the draft is loaded for this output, show what it runs now.
+        let d = if s.mon_loaded == m.name {
+            MonDraft {
+                mode: s.mon_mode,
+                pos: s.mon_pos.clone(),
+                scale: s.mon_scale,
+                transform: s.mon_transform,
+                disabled: s.mon_disabled,
+            }
+        } else {
+            monitor_draft(m, saved_monitor(&c.display.monitors, &m.name))
+        };
         form = form.section(
             format!("Configure {}", m.name),
             vec![
-                choice_owned(id::MON_MODE, "Mode", modes, s.mon_mode),
-                text(id::MON_POS, "Position", &s.mon_pos, "auto or x,y"),
-                slider(id::MON_SCALE, "Scale", s.mon_scale, 1.0, 3.0, 0.25, "x"),
-                choice(id::MON_TRANSFORM, "Rotation", &TRANSFORMS, s.mon_transform),
-                toggle(id::MON_DISABLED, "Disabled", s.mon_disabled),
+                choice_owned(id::MON_MODE, "Mode", modes, d.mode),
+                text(id::MON_POS, "Position", &d.pos, "auto or x,y"),
+                slider(id::MON_SCALE, "Scale", d.scale, 1.0, 3.0, 0.25, "x"),
+                choice(id::MON_TRANSFORM, "Rotation", &TRANSFORMS, d.transform),
+                toggle(id::MON_DISABLED, "Disabled", d.disabled),
                 button(id::MON_APPLY, "Apply and save", "APPLY"),
             ],
         );
@@ -463,6 +476,83 @@ fn display(app: &App) -> Form {
             ),
         ],
     )
+}
+
+/// The Mode choices of an output: Hyprland's keywords, then its modes.
+fn monitor_modes(m: &hypr::MonitorInfo) -> Vec<String> {
+    let mut modes = vec!["preferred".to_string(), "highrr".into(), "highres".into()];
+    modes.extend(m.available_modes.iter().cloned());
+    modes
+}
+
+fn saved_monitor<'a>(saved: &'a [settings::Monitor], name: &str) -> Option<&'a settings::Monitor> {
+    saved.iter().find(|x| x.name == name)
+}
+
+/// What the Configure section edits for one output.
+#[derive(Debug, PartialEq)]
+struct MonDraft {
+    mode: usize,
+    pos: String,
+    scale: f32,
+    transform: usize,
+    disabled: bool,
+}
+
+/// The draft for an output: its saved mode and position, its live scale, rotation and state.
+fn monitor_draft(m: &hypr::MonitorInfo, saved: Option<&settings::Monitor>) -> MonDraft {
+    MonDraft {
+        mode: saved
+            .and_then(|s| monitor_modes(m).iter().position(|x| *x == s.mode))
+            .unwrap_or(0),
+        pos: saved
+            .map(|s| s.position.clone())
+            .unwrap_or_else(|| format!("{},{}", m.x, m.y)),
+        scale: if m.scale > 0.0 { m.scale } else { 1.0 },
+        transform: m.transform.clamp(0, 7) as usize,
+        disabled: m.disabled,
+    }
+}
+
+/// A monitor position Hyprland accepts: `auto` (or `auto-right`, `auto-center-up`, …) or two
+/// whole numbers as `x,y` / `XxY`. Empty means auto; anything else is refused instead of
+/// writing a rule that breaks the generated config.
+fn monitor_position(text: &str) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Some("auto".into());
+    }
+    if t == "auto"
+        || t.strip_prefix("auto-").is_some_and(|r| {
+            !r.is_empty()
+                && r.split('-')
+                    .all(|w| matches!(w, "left" | "right" | "up" | "down" | "center"))
+        })
+    {
+        return Some(t.to_string());
+    }
+    let (x, y) = t.split_once(',').or_else(|| t.split_once('x'))?;
+    let (x, y) = (x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?);
+    Some(format!("{x},{y}"))
+}
+
+/// Load the Configure draft for the selected output unless it already belongs to it (the
+/// first output is selected before any click, and the list can change under the index).
+fn ensure_monitor_draft(app: &mut App) {
+    let Some(m) = app.sys.display.monitors.get(app.scratch.monitor) else {
+        return;
+    };
+    if app.scratch.mon_loaded == m.name {
+        return;
+    }
+    let d = monitor_draft(m, saved_monitor(&app.config.display.monitors, &m.name));
+    let s = &mut app.scratch;
+    s.mon_loaded = m.name.clone();
+    s.mon_mode = d.mode;
+    s.mon_pos = d.pos;
+    s.mon_scale = d.scale;
+    s.mon_transform = d.transform;
+    s.mon_disabled = d.disabled;
 }
 
 fn input(app: &App) -> Form {
@@ -2240,27 +2330,18 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         return;
     }
+    // Edits and APPLY work on the selected output's draft, loaded before the first edit.
+    if (id::MON_MODE..=id::MON_APPLY).contains(&id) {
+        ensure_monitor_draft(app);
+    }
     // Backend-driven controls.
     match id {
         // Display
         id::MONITORS => {
             if let Change::ListSelect(i) | Change::ListAction(i) = ch {
                 app.scratch.monitor = i;
-                if let Some(m) = app.sys.display.monitors.get(i) {
-                    let saved = app
-                        .config
-                        .display
-                        .monitors
-                        .iter()
-                        .find(|x| x.name == m.name);
-                    app.scratch.mon_mode = 0;
-                    app.scratch.mon_pos = saved
-                        .map(|s| s.position.clone())
-                        .unwrap_or_else(|| format!("{},{}", m.x, m.y));
-                    app.scratch.mon_scale = m.scale;
-                    app.scratch.mon_transform = m.transform.clamp(0, 7) as usize;
-                    app.scratch.mon_disabled = m.disabled;
-                }
+                app.scratch.mon_loaded.clear();
+                ensure_monitor_draft(app);
             }
         }
         id::MON_MODE => {
@@ -2291,16 +2372,16 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         id::MON_APPLY => {
             let s = &app.scratch;
             if let Some(m) = app.sys.display.monitors.get(s.monitor).cloned() {
-                let mut modes = vec!["preferred".to_string(), "highrr".into(), "highres".into()];
-                modes.extend(m.available_modes.iter().cloned());
-                let mode = modes
+                let mode = monitor_modes(&m)
                     .get(s.mon_mode)
                     .cloned()
                     .unwrap_or_else(|| "preferred".into());
-                let position = if s.mon_pos.trim().is_empty() {
-                    "auto".to_string()
-                } else {
-                    s.mon_pos.trim().to_string()
+                let Some(position) = monitor_position(&s.mon_pos) else {
+                    app.state.settings.status = Some(format!(
+                        "position \"{}\" not understood: use auto or x,y (for example 1920,0)",
+                        s.mon_pos.trim()
+                    ));
+                    return;
                 };
                 let entry = settings::Monitor {
                     name: m.name.clone(),
@@ -2704,6 +2785,62 @@ mod bind_tests {
         // Clearing the name on purpose still saves the empty name.
         s.real_name.clear();
         assert_eq!(full_name_draft(&s, &bob), "");
+    }
+
+    #[test]
+    fn monitor_draft_starts_from_the_output() {
+        use super::{monitor_draft, MonDraft};
+        let m = hypr::MonitorInfo {
+            name: "eDP-1".into(),
+            x: 0,
+            y: 0,
+            scale: 1.5,
+            transform: 1,
+            available_modes: vec!["2560x1600@165.00Hz".into(), "1920x1200@60.00Hz".into()],
+            ..Default::default()
+        };
+        // Never applied: the live values, never scale 0 or an empty position.
+        assert_eq!(
+            monitor_draft(&m, None),
+            MonDraft {
+                mode: 0,
+                pos: "0,0".into(),
+                scale: 1.5,
+                transform: 1,
+                disabled: false
+            }
+        );
+        // Saved before: the saved mode stays selected (APPLY does not reset it to preferred).
+        let saved = settings::Monitor {
+            name: "eDP-1".into(),
+            mode: "1920x1200@60.00Hz".into(),
+            position: "auto".into(),
+            ..Default::default()
+        };
+        let d = monitor_draft(&m, Some(&saved));
+        assert_eq!((d.mode, d.pos.as_str()), (4, "auto"));
+        let unknown = hypr::MonitorInfo {
+            scale: 0.0,
+            ..Default::default()
+        };
+        assert_eq!(monitor_draft(&unknown, None).scale, 1.0);
+    }
+
+    #[test]
+    fn monitor_positions_are_checked() {
+        use super::monitor_position;
+        assert_eq!(monitor_position("").as_deref(), Some("auto"));
+        assert_eq!(monitor_position(" auto ").as_deref(), Some("auto"));
+        assert_eq!(
+            monitor_position("auto-center-right").as_deref(),
+            Some("auto-center-right")
+        );
+        assert_eq!(monitor_position("1920, 0").as_deref(), Some("1920,0"));
+        assert_eq!(monitor_position("-1920x0").as_deref(), Some("-1920,0"));
+        assert_eq!(monitor_position("left"), None);
+        assert_eq!(monitor_position("auto-"), None);
+        assert_eq!(monitor_position("10,"), None);
+        assert_eq!(monitor_position("0,0\" })"), None);
     }
 
     #[test]
