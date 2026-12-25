@@ -1143,6 +1143,7 @@ mod tests {
             text: "hi".into(),
             from_me: true,
             time: 1,
+            attachments: vec![],
         };
         assert!(same_message(&m("1", ""), &m("1", "")));
         assert!(same_message(&m("tmp_5", "tmp_5"), &m("9", "tmp_5")));
