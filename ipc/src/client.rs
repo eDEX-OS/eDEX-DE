@@ -56,4 +56,28 @@ mod tests {
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn a_client_that_never_reads_does_not_block_the_reply() {
+        let dir = std::env::temp_dir().join(format!("edex-ipc-stall-{}", std::process::id()));
+        let path = dir.join("ipc.sock");
+        let server = IpcServer::bind(path.clone()).unwrap();
+        let mut stalled = UnixStream::connect(&path).unwrap();
+        stalled.write_all(b"{\"cmd\":\"state\"}\n").unwrap();
+        let pending = (0..200)
+            .find_map(|_| {
+                let p = server.accept_all().into_iter().next();
+                if p.is_none() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                p
+            })
+            .expect("request accepted");
+        let start = std::time::Instant::now();
+        pending.reply(&Response::with_data(serde_json::json!("x".repeat(8 << 20))));
+        assert!(start.elapsed() < Duration::from_secs(4));
+        drop(stalled);
+        drop(server);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
