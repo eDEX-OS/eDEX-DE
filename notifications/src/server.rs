@@ -81,35 +81,97 @@ fn hint_str(hints: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
 }
 
 /// Strip the limited markup the spec allows (`<b>`, `<i>`, `<u>`, `<a>`, `<img>`) to plain text.
+///
+/// A `<` only starts a tag when it is followed by a tag name (optionally after `/`) and closed by
+/// `>` before the next `<`; anything else ("a < b", "<3", "x<y" with no `>`) is literal text, so
+/// a stray `<` from a client that forgot to escape it cannot swallow the rest of the body.
 pub fn strip_markup(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
-    let mut in_tag = false;
-    for c in body.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
+    let mut rest = body;
+    while let Some(pos) = rest.find('<') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        match tag_len(after) {
+            Some(len) => rest = &after[len..],
+            None => {
+                out.push('<');
+                rest = &after[1..];
+            }
         }
     }
-    // `&amp;` last, so an escaped entity ("&amp;quot;") decodes once, to "&quot;".
-    out.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+    out.push_str(rest);
+    decode_entities(&out)
+}
+
+/// Length in bytes of the tag at the start of `s` (which begins with `<`), if it is one.
+fn tag_len(s: &str) -> Option<usize> {
+    let inner = &s[1..];
+    let name = inner.strip_prefix('/').unwrap_or(inner);
+    let first = name.chars().next()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    let end = inner.find(['>', '<'])?;
+    if inner.as_bytes()[end] != b'>' {
+        return None;
+    }
+    // The name must end at whitespace, `/` or the closing `>`.
+    let name_end = name
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(name.len());
+    let next = name[name_end..].chars().next()?;
+    if !(next.is_whitespace() || next == '/' || next == '>') {
+        return None;
+    }
+    Some(1 + end + 1)
+}
+
+/// Decode XML entities (named and numeric) in one pass, so an escaped entity ("&amp;quot;")
+/// decodes once, to "&quot;". Unknown or malformed entities are kept as written.
+fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        let decoded = after.find(';').filter(|&end| end <= 10).and_then(|end| {
+            let ent = &after[1..end];
+            let c = match ent {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => {
+                    let num = ent.strip_prefix('#')?;
+                    let code = match num.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                        None => num.parse::<u32>().ok()?,
+                    };
+                    char::from_u32(code)
+                }
+            }?;
+            Some((c, end + 1))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &after[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &after[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[interface(name = "org.freedesktop.Notifications")]
 impl Interface {
     fn get_capabilities(&self) -> Vec<&'static str> {
-        vec![
-            "body",
-            "body-markup",
-            "actions",
-            "persistence",
-            "action-icons",
-        ]
+        vec!["body", "body-markup", "actions", "persistence"]
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -153,6 +215,7 @@ impl Interface {
             },
             progress: hint_i32(&hints, "value").map(|v| (v as f32 / 100.0).clamp(0.0, 1.0)),
             transient: hint_bool(&hints, "transient").unwrap_or(false),
+            resident: hint_bool(&hints, "resident").unwrap_or(false),
             desktop_entry: hint_str(&hints, "desktop-entry"),
             created: Instant::now(),
             wall_time: 0,
@@ -269,6 +332,24 @@ mod tests {
             strip_markup("&amp;quot; &amp;apos; &amp;lt;"),
             "&quot; &apos; &lt;"
         );
+    }
+
+    #[test]
+    fn stray_angle_brackets_are_text() {
+        assert_eq!(strip_markup("if a < b then"), "if a < b then");
+        assert_eq!(strip_markup("x<y and more"), "x<y and more");
+        assert_eq!(strip_markup("I <3 you"), "I <3 you");
+        assert_eq!(strip_markup("a <- b > c"), "a <- b > c");
+        assert_eq!(strip_markup("1<2 <b>bold</b>"), "1<2 bold");
+        assert_eq!(strip_markup("line<br/>next"), "linenext");
+        assert_eq!(strip_markup("<img src=\"x.png\" alt=\"pic\"/>ok"), "ok");
+    }
+
+    #[test]
+    fn decodes_numeric_entities() {
+        assert_eq!(strip_markup("it&#39;s &#x2014; &#X41;"), "it's \u{2014} A");
+        assert_eq!(strip_markup("&#xZZ; &bogus; a & b"), "&#xZZ; &bogus; a & b");
+        assert_eq!(strip_markup("&amp;#39;"), "&#39;");
     }
 
     /// Spawns a private session bus, starts the server and sends a notification with
