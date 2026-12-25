@@ -146,9 +146,20 @@ fn ae_click(app: &mut App, platform: &mut Platform<AppEvent>, h: AeHit) {
         AeHit::Control(i) => {
             if let Some(action) = AE_CONTROLS.get(i as usize) {
                 let thread = app.state.ae.thread.clone();
-                crate::aetheris::control(app, &thread, action);
+                if *action == "stop" {
+                    // A hard kill of the worker's process tree: asks first.
+                    crate::aetheris_control::ask_stop_agent(app, &thread);
+                } else {
+                    crate::aetheris::control(app, &thread, action);
+                }
             }
         }
+        AeHit::StopAetheris => crate::aetheris_control::run(app, "hold:stop"),
+        AeHit::ResumeAetheris => crate::aetheris_control::run(app, "hold:resume"),
+        AeHit::StopAllAgents => crate::aetheris_control::ask_stop_all(app),
+        AeHit::ReadNow => crate::aetheris_control::run(app, "read-now"),
+        AeHit::ConfirmYes => crate::aetheris_control::confirm(app),
+        AeHit::ConfirmNo => app.state.ae.confirm = None,
         AeHit::Usage => app.state.ae.usage_open = !app.state.ae.usage_open,
         AeHit::Worker(i) => crate::aetheris::select_thread(app, i),
         AeHit::InspectorOption(q, j) => {
@@ -336,6 +347,9 @@ pub fn paste(app: &mut App, text: &str) -> bool {
 /// used.
 pub fn escape(app: &mut App) -> bool {
     let ae = &mut app.state.ae;
+    if ae.confirm.take().is_some() {
+        return true;
+    }
     if ae.jump.is_some() {
         ae.jump = None;
         crate::aetheris::rebuild(app);

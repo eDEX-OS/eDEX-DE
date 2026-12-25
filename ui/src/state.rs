@@ -271,6 +271,53 @@ pub struct AetherisView {
     /// "Jump to…" (the website's Ctrl+K picker): the query while it is open; the list shows the
     /// matching threads.
     pub jump: Option<String>,
+    /// The owner's controls over Aetheris (`GET control`); `None` while the backend has none.
+    pub control: Option<AeControl>,
+    /// The confirmation shown before a destructive control.
+    pub confirm: Option<AeConfirm>,
+}
+
+/// The owner's controls over Aetheris itself, as the web app's inspector shows them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AeControl {
+    /// On hold: "Aetheris is on hold — <reason>", and who put it on hold.
+    pub held: bool,
+    pub hold_text: String,
+    pub hold_reason: String,
+    pub hold_by: String,
+    /// Aetheris is in a turn, and what it is doing.
+    pub busy: bool,
+    pub activity: String,
+    /// "3 messages waiting" while messages wait for Aetheris ("Read now" answers them at once).
+    pub waiting: Option<String>,
+    /// Running agents (titles, from the thread list) and the live count (the larger of that list
+    /// and the server's count), and the cap.
+    pub agents: Vec<String>,
+    pub live: u32,
+    pub cap: u32,
+    /// A control request in flight (`hold:stop`, `hold:resume`, `stop-agents`, `read-now`): its
+    /// buttons are disabled meanwhile.
+    pub working: Option<String>,
+}
+
+/// The confirmation before a destructive control: what it does and its wording.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AeConfirm {
+    pub kind: AeConfirmKind,
+    pub title: String,
+    pub body: String,
+    /// Names listed under the body (the agents "Stop all agents" ends).
+    pub list: Vec<String>,
+    /// The confirm button's label.
+    pub yes: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AeConfirmKind {
+    /// "Stop all agents".
+    StopAll,
+    /// A project thread's "Stop" (hard-kills its worker): the thread id.
+    StopAgent(String),
 }
 
 /// Which screen a narrow Aetheris layout shows (the web app's phone layout).
