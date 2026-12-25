@@ -310,14 +310,59 @@ fn jump_key(app: &mut App, key: &KeyInput) -> bool {
 /// on its list). `false` when nothing can take it (the settings screen), so the caller puts it on
 /// the clipboard instead of claiming it was typed.
 pub fn paste(app: &mut App, text: &str) -> bool {
-    let ae = &mut app.state.ae;
+    let pasted = paste_into(&mut app.state.ae, text);
+    finish_paste(app, pasted)
+}
+
+/// Text pasted or dictated while the Aetheris app or the SUPER+A sidebar overlay is open (see
+/// [`overlay_paste_into`]).
+pub fn paste_overlay(app: &mut App, text: &str) -> bool {
+    let pasted = overlay_paste_into(&mut app.state, text);
+    finish_paste(app, pasted)
+}
+
+fn finish_paste(app: &mut App, pasted: Pasted) -> bool {
+    match pasted {
+        Pasted::Jump => {
+            crate::aetheris::rebuild(app);
+            true
+        }
+        Pasted::Composer => true,
+        Pasted::Refused => false,
+    }
+}
+
+/// The state part of [`paste_overlay`]: the full Aetheris app always takes text; the sidebar
+/// only on its Aetheris tab (its other tabs have no text field).
+pub fn overlay_paste_into(state: &mut ui::state::ShellState, text: &str) -> Pasted {
+    match state.overlay {
+        Some(ui::state::OverlayKind::AetherisApp) => paste_into(&mut state.ae, text),
+        Some(ui::state::OverlayKind::LeftSidebar) if sidebar_chat_tab(state) => {
+            paste_into(&mut state.ae, text)
+        }
+        _ => Pasted::Refused,
+    }
+}
+
+/// Where [`paste_into`] put the text.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Pasted {
+    /// The "Jump to…" query (the thread list needs a rebuild).
+    Jump,
+    /// The message box, at the caret.
+    Composer,
+    /// Nothing takes text (Settings screen, or not paired).
+    Refused,
+}
+
+/// The state part of [`paste`].
+pub fn paste_into(ae: &mut ui::state::AetherisView, text: &str) -> Pasted {
     if let Some(q) = ae.jump.as_mut() {
         q.push_str(text);
-        crate::aetheris::rebuild(app);
-        return true;
+        return Pasted::Jump;
     }
     if ae.screen == AeScreen::Settings || !ae.paired {
-        return false;
+        return Pasted::Refused;
     }
     ae.screen = AeScreen::Thread;
     let mut cur = crate::textedit::Cursor {
@@ -329,7 +374,7 @@ pub fn paste(app: &mut App, text: &str) -> bool {
     ae.anchor = cur.anchor;
     ae.editing = true;
     ae.scroll = 0.0;
-    true
+    Pasted::Composer
 }
 
 /// Escape inside the Aetheris app: closes "Jump to…", the usage panel or Settings first. True when
@@ -397,13 +442,105 @@ pub fn wheel(app: &mut App, platform: &mut Platform<AppEvent>, over: HitTarget, 
 
 /// Whether the left sidebar overlay is open on its Aetheris tab.
 pub fn sidebar_on_chat(app: &App) -> bool {
-    app.state.overlay == Some(ui::state::OverlayKind::LeftSidebar)
-        && app
-            .state
-            .look
-            .left_sidebar
-            .get(app.state.left_tab)
-            .is_some_and(|w| w == "aetheris")
+    app.state.overlay == Some(ui::state::OverlayKind::LeftSidebar) && sidebar_chat_tab(&app.state)
+}
+
+/// Whether the left sidebar's selected tab is the Aetheris chat.
+fn sidebar_chat_tab(state: &ui::state::ShellState) -> bool {
+    state
+        .look
+        .left_sidebar
+        .get(state.left_tab)
+        .is_some_and(|w| w == "aetheris")
+}
+
+#[cfg(test)]
+pub(crate) mod paste_tests {
+    use super::*;
+    use ui::state::{AetherisView, OverlayKind, ShellState};
+
+    fn paired() -> AetherisView {
+        AetherisView {
+            paired: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dictation_lands_in_the_message_box() {
+        // The full app or the sidebar's chat on its thread: at the caret, the box in focus.
+        let mut ae = paired();
+        ae.input = "Hi ".into();
+        ae.caret = 3;
+        assert_eq!(paste_into(&mut ae, "there."), Pasted::Composer);
+        assert_eq!((ae.input.as_str(), ae.caret), ("Hi there.", 9));
+        assert!(ae.editing);
+
+        // A narrow layout on its thread list: the conversation comes back on screen.
+        let mut ae = paired();
+        ae.screen = AeScreen::List;
+        assert_eq!(paste_into(&mut ae, "hello"), Pasted::Composer);
+        assert_eq!((ae.screen, ae.input.as_str()), (AeScreen::Thread, "hello"));
+
+        // "Jump to…" open: the query takes it.
+        let mut ae = paired();
+        ae.jump = Some("ma".into());
+        assert_eq!(paste_into(&mut ae, "in"), Pasted::Jump);
+        assert_eq!((ae.jump.as_deref(), ae.input.as_str()), (Some("main"), ""));
+
+        // Nothing to type into: refused, so the caller copies it to the clipboard.
+        let mut ae = paired();
+        ae.screen = AeScreen::Settings;
+        assert_eq!(paste_into(&mut ae, "x"), Pasted::Refused);
+        let mut ae = AetherisView::default();
+        assert_eq!(paste_into(&mut ae, "x"), Pasted::Refused);
+        assert!(ae.input.is_empty());
+    }
+
+    pub(crate) fn shell(overlay: OverlayKind) -> ShellState {
+        let mut s = ShellState::new(ui::theme::builtin_edex(), ui::layout::Metrics::default());
+        s.overlay = Some(overlay);
+        s.ae.paired = true;
+        s.look.left_sidebar = vec!["sysmon".into(), "aetheris".into(), "files".into()];
+        s
+    }
+
+    #[test]
+    fn dictation_into_the_full_app_lands_in_its_message_box() {
+        for wide in [true, false] {
+            let mut s = shell(OverlayKind::AetherisApp);
+            // A narrow window shows the thread list or the conversation, a wide one both.
+            if !wide {
+                s.ae.screen = AeScreen::List;
+            }
+            assert_eq!(
+                overlay_paste_into(&mut s, "Dictated words."),
+                Pasted::Composer
+            );
+            assert_eq!(s.ae.input, "Dictated words.");
+            assert_eq!(s.ae.screen, AeScreen::Thread);
+            assert!(s.ae.editing);
+        }
+    }
+
+    #[test]
+    fn dictation_into_the_sidebar_lands_in_its_message_box_on_the_chat_tab_only() {
+        let mut s = shell(OverlayKind::LeftSidebar);
+        s.left_tab = 1;
+        assert_eq!(overlay_paste_into(&mut s, "Hello."), Pasted::Composer);
+        assert_eq!((s.ae.input.as_str(), s.ae.caret), ("Hello.", 6));
+
+        // Another tab: no text field, so nothing is claimed as typed.
+        let mut s = shell(OverlayKind::LeftSidebar);
+        s.left_tab = 0;
+        assert_eq!(overlay_paste_into(&mut s, "Hello."), Pasted::Refused);
+        assert!(s.ae.input.is_empty());
+
+        // Any other overlay never writes into the Aetheris message box.
+        let mut s = shell(OverlayKind::Launcher);
+        assert_eq!(overlay_paste_into(&mut s, "Hello."), Pasted::Refused);
+        assert!(s.ae.input.is_empty());
+    }
 }
 
 #[cfg(test)]

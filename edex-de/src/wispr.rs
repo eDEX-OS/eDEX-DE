@@ -384,10 +384,15 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: WisprEvent
             Outcome::Text { text, app: front } => {
                 // eDEX has the keyboard: type this dictation's transcript (Wispr's own paste
                 // chord is swallowed meanwhile). Anywhere else Wispr pasted it itself.
-                if platform.keyboard_focus().is_some() && !app.wispr.delivered {
+                let focused = platform.keyboard_focus().is_some();
+                let overlay = app.state.overlay;
+                if edex_has_keyboard(focused, overlay.is_some()) && !app.wispr.delivered {
                     info!(
                         session = id,
                         chars = text.chars().count(),
+                        focused,
+                        ?overlay,
+                        panel = ?app.state.focus,
                         "wispr: typing the transcript into eDEX"
                     );
                     app.wispr.delivered = true;
@@ -407,7 +412,14 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: WisprEvent
                         );
                     }
                 } else {
-                    info!(session = id, front, "wispr: Wispr pastes into another app");
+                    info!(
+                        session = id,
+                        front,
+                        focused,
+                        ?overlay,
+                        delivered = app.wispr.delivered,
+                        "wispr: Wispr pastes into another app"
+                    );
                     app.wispr.swallow_until = None;
                     view(app, platform, WisprPhase::Sent, clip(&text), front);
                 }
@@ -446,6 +458,15 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: WisprEvent
         }
         other => info!(?other, "wispr: event for an older dictation, ignored"),
     }
+}
+
+/// Whether a finished transcript is eDEX's to type: eDEX holds the keyboard, or one of its
+/// overlays is open (the Aetheris app, the SUPER+A sidebar, the launcher, …). Overlays take the
+/// keyboard exclusively, so nothing else can receive Wispr's paste then: Wispr runs under
+/// XWayland and its Ctrl+V reaches X11 windows only, never a Wayland layer surface. Without
+/// this, a missed or stale keyboard-enter for the overlay left the text nowhere.
+fn edex_has_keyboard(focused: bool, overlay_open: bool) -> bool {
+    focused || overlay_open
 }
 
 fn clip(text: &str) -> String {
@@ -494,6 +515,37 @@ pub fn swallow_paste_chord(app: &App) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_open_means_edex_types_the_transcript() {
+        // The Aetheris app / SUPER+A sidebar open: eDEX types even if its focus record missed
+        // the overlay's keyboard enter.
+        assert!(edex_has_keyboard(false, true));
+        assert!(edex_has_keyboard(true, true));
+        // The terminal or a classic panel focused.
+        assert!(edex_has_keyboard(true, false));
+        // Another app in front: Wispr pastes there itself.
+        assert!(!edex_has_keyboard(false, false));
+    }
+
+    #[test]
+    fn transcript_lands_in_the_visible_aetheris_message_box() {
+        // What 4.14.1 got wrong on the laptop: the full app (or the sidebar on its chat tab)
+        // open, eDEX's keyboard-focus record empty, so eDEX left the transcript to Wispr, whose
+        // paste can't reach the overlay. Now: eDEX types it, into the box on screen.
+        use crate::aetheris_ui::{overlay_paste_into, paste_tests::shell, Pasted};
+        use ui::state::OverlayKind;
+        for (kind, tab) in [(OverlayKind::AetherisApp, 0), (OverlayKind::LeftSidebar, 1)] {
+            let mut s = shell(kind);
+            s.left_tab = tab;
+            assert!(edex_has_keyboard(false, s.overlay.is_some()));
+            assert_eq!(
+                overlay_paste_into(&mut s, "Send this to Aetheris."),
+                Pasted::Composer
+            );
+            assert_eq!(s.ae.input, "Send this to Aetheris.");
+        }
+    }
 
     #[test]
     fn rows_and_outcomes() {
