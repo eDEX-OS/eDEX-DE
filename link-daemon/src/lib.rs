@@ -490,6 +490,11 @@ impl Manager {
                         self.active.remove(&l.fp);
                         self.select_active(&l.fp).await;
                     }
+                    if l.kind == LinkKind::P2p
+                        && !self.links.values().any(|x| x.kind == LinkKind::P2p)
+                    {
+                        self.p2p_input(p2p::Input::LinkLost).await;
+                    }
                     self.replan_chunks(&l.fp).await;
                 }
             }
@@ -585,7 +590,12 @@ impl Manager {
         match msg {
             Message::Hello(peer) => {
                 if !proto_ok(&peer) {
-                    warn!(id, proto = peer.proto, min_proto = peer.min_proto, "incompatible protocol");
+                    warn!(
+                        id,
+                        proto = peer.proto,
+                        min_proto = peer.min_proto,
+                        "incompatible protocol"
+                    );
                     let err = Message::Error(link_proto::ErrorBody {
                         code: "proto".into(),
                         message: format!(
@@ -631,6 +641,8 @@ impl Manager {
                     p.last_seen = now_ms();
                 }
                 self.select_active(&fp).await;
+                // A faster bulk link may have come up without changing the active one.
+                self.replan_chunks(&fp).await;
             }
             Message::Ping(p) => {
                 self.send_link(
@@ -641,7 +653,12 @@ impl Manager {
             }
             Message::Pong(_) | Message::Ack(_) => {}
             Message::LinkPolicy(p) => {
-                info!(id, keepalive_s = p.keepalive_s, bulk_max_bt = p.bulk_max_bt_bytes, "link.policy");
+                info!(
+                    id,
+                    keepalive_s = p.keepalive_s,
+                    bulk_max_bt = p.bulk_max_bt_bytes,
+                    "link.policy"
+                );
                 if let Some(l) = self.links.get_mut(&id) {
                     l.keepalive = Some(p.keepalive_s);
                 }
@@ -1321,4 +1338,54 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     tokio::spawn(sysbus::watch(shared.tx.clone()));
     mgr.run(rx).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keepalive_timer_follows_the_link_policy() {
+        let d = Duration::from_secs(25);
+        // No policy yet: the default, dead after 2 × 25 + 5 s.
+        assert_eq!(link_timing(None, d), (d, Duration::from_secs(55)));
+        // The phone's link.policy for this link (§5.4 v1.2), e.g. 60 s on Bluetooth.
+        assert_eq!(
+            link_timing(Some(60), d),
+            (Duration::from_secs(60), Duration::from_secs(125))
+        );
+        assert_eq!(
+            link_timing(Some(10), d),
+            (Duration::from_secs(10), Duration::from_secs(25))
+        );
+        // 0 is nonsense: keep the default.
+        assert_eq!(link_timing(Some(0), d).1, Duration::from_secs(55));
+    }
+
+    fn hello(proto: u32, min_proto: u32) -> Hello {
+        Hello {
+            proto,
+            min_proto,
+            device_id: String::new(),
+            name: String::new(),
+            kind: "phone".into(),
+            app: String::new(),
+            link: "lan".into(),
+            session: String::new(),
+            last_rx: 0,
+            features: vec![],
+        }
+    }
+
+    #[test]
+    fn protocol_compatibility() {
+        let p = link_proto::PROTO;
+        assert!(proto_ok(&hello(p, link_proto::MIN_PROTO)));
+        // A newer phone that still speaks ours.
+        assert!(proto_ok(&hello(p + 3, p)));
+        // A phone that needs more than we speak.
+        assert!(!proto_ok(&hello(p + 3, p + 1)));
+        // One older than our minimum.
+        assert!(!proto_ok(&hello(link_proto::MIN_PROTO - 1, 0)));
+    }
 }

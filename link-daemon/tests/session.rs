@@ -449,3 +449,268 @@ async fn files_both_ways_with_a_link_switch() {
     );
     assert_eq!(active(&shared).await.as_deref(), Some("tailnet"));
 }
+
+/// A Wi-Fi Direct backend that "raises" a group and "joins" hotspots instantly.
+struct FakeRadio {
+    go: bool,
+    calls: std::sync::Mutex<Vec<&'static str>>,
+}
+
+impl link_daemon::p2p::Backend for FakeRadio {
+    fn caps(&self) -> link_daemon::p2p::BoxFut<'_, link_daemon::p2p::Caps> {
+        self.calls.lock().unwrap().push("caps");
+        let go = self.go;
+        Box::pin(async move { link_daemon::p2p::Caps { go, join: true } })
+    }
+    fn start_group(
+        &self,
+    ) -> link_daemon::p2p::BoxFut<'_, anyhow::Result<link_daemon::p2p::GroupInfo>> {
+        self.calls.lock().unwrap().push("start_group");
+        Box::pin(async {
+            Ok(link_daemon::p2p::GroupInfo {
+                ssid: "DIRECT-zz-eDEX".into(),
+                passphrase: "fakepassphrase".into(),
+                freq: Some(5180),
+                host: "192.168.49.1".parse().unwrap(),
+            })
+        })
+    }
+    fn join(
+        &self,
+        _ssid: String,
+        _passphrase: String,
+    ) -> link_daemon::p2p::BoxFut<'_, anyhow::Result<std::net::IpAddr>> {
+        self.calls.lock().unwrap().push("join");
+        Box::pin(async { Ok("10.0.0.7".parse().unwrap()) })
+    }
+    fn teardown(&self) -> link_daemon::p2p::BoxFut<'_, ()> {
+        self.calls.lock().unwrap().push("teardown");
+        Box::pin(async {})
+    }
+}
+
+/// A paired daemon (with the fake radio) and phone, without links yet.
+async fn paired_with_radio(
+    dir: &std::path::Path,
+    radio: std::sync::Arc<FakeRadio>,
+) -> (Shared, Phone, tokio::sync::mpsc::UnboundedReceiver<Message>) {
+    let cfg = Config {
+        state_dir: dir.join("state"),
+        control_socket: dir.join("sock"),
+        listen: "127.0.0.1:47820".parse().unwrap(),
+        relay: None,
+        keepalive: Duration::from_secs(25),
+        candidates: Some(Default::default()),
+        auto_confirm: true,
+        download_dir: Some(dir.join("dl")),
+        desktop_actions: false,
+        disable: Default::default(),
+    };
+    let (mut mgr, shared, rx) = Manager::new(cfg).unwrap();
+    mgr.set_p2p_backend(radio);
+    tokio::spawn(mgr.run(rx));
+    let uri = control(&shared, json!({"cmd":"pair.start"})).await["uri"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let s2 = shared.clone();
+    tokio::spawn(async move {
+        let _ = link_daemon::net::accept_link(a, LinkKind::Bt, s2).await;
+    });
+    let (phone, got) = Phone::new(pair(b, &uri, "radio", |_| {}).await.unwrap());
+    (shared, phone, got)
+}
+
+async fn next_matching(
+    got: &mut tokio::sync::mpsc::UnboundedReceiver<Message>,
+    secs: u64,
+    mut f: impl FnMut(&Message) -> bool,
+) -> Message {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out");
+        if let Ok(Some(m)) = tokio::time::timeout(left, got.recv()).await {
+            if f(&m) {
+                return m;
+            }
+        }
+    }
+}
+
+fn write_file(dir: &std::path::Path, name: &str, size: u32) -> std::path::PathBuf {
+    let p = dir.join(name);
+    let data: Vec<u8> = (0..size)
+        .map(|i| (i.wrapping_mul(2654435761) >> 11) as u8)
+        .collect();
+    std::fs::write(&p, data).unwrap();
+    p
+}
+
+/// The bulk rule (§6.4): a file over the phone's `bulk_max_bt_bytes` with only `bt` is held, the
+/// laptop offers a Wi-Fi Direct group; the phone refuses, so the laptop asks for its hotspot,
+/// joins, announces `p2p` candidates; once a `p2p` link is up the file goes over it, not `bt`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn big_file_on_bt_raises_p2p() {
+    let dir = tempfile::tempdir().unwrap();
+    let radio = std::sync::Arc::new(FakeRadio {
+        go: true,
+        calls: Default::default(),
+    });
+    let (shared, phone, mut got) = paired_with_radio(dir.path(), radio.clone()).await;
+    let _bt = link(&phone, &shared, LinkKind::Bt).await;
+    wait_for(async || active(&shared).await.as_deref() == Some("bt"), 5).await;
+    // The phone's policy: 1 MiB is the most it wants over Bluetooth.
+    phone
+        .send(Message::LinkPolicy(link_proto::LinkPolicy {
+            keepalive_s: 25,
+            bulk_max_bt_bytes: 1 << 20,
+        }))
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let src = write_file(dir.path(), "video.mp4", 3_000_000);
+    let r = control(&shared, json!({"cmd":"file.send","path": src})).await;
+    assert_eq!(r["ok"], true, "{r}");
+
+    let offer = next_matching(&mut got, 10, |m| matches!(m, Message::LinkP2pOffer(_))).await;
+    let Message::LinkP2pOffer(o) = offer else {
+        unreachable!()
+    };
+    assert_eq!(o.mode, "p2p");
+    assert_eq!(o.ssid, "DIRECT-zz-eDEX");
+    assert_eq!(o.host.as_deref(), Some("192.168.49.1"));
+    assert_eq!(o.port, Some(47820));
+    // Held off Bluetooth meanwhile.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        phone.chunk_bytes("bt").await,
+        0,
+        "a big file must not start on bt alone"
+    );
+
+    // The phone can't join the group: the laptop asks for the hotspot instead.
+    phone
+        .send(Message::LinkP2pResult(link_proto::OkResult {
+            ok: false,
+            error: Some("p2p busy".into()),
+        }))
+        .await;
+    next_matching(
+        &mut got,
+        10,
+        |m| matches!(m, Message::LinkP2pRequest(r) if r.mode == "hotspot"),
+    )
+    .await;
+    phone
+        .send(Message::LinkP2pOffer(link_proto::P2pOffer {
+            mode: "hotspot".into(),
+            ssid: "AndroidShare_42".into(),
+            passphrase: "hotspotpw".into(),
+            freq: None,
+            host: None,
+            port: None,
+        }))
+        .await;
+    let c = next_matching(
+        &mut got,
+        10,
+        |m| matches!(m, Message::LinkCandidates(c) if !c.p2p.is_empty()),
+    )
+    .await;
+    let Message::LinkCandidates(c) = c else {
+        unreachable!()
+    };
+    assert_eq!(c.p2p[0].host, "10.0.0.7");
+    assert_eq!(c.p2p[0].port, 47820);
+    {
+        let calls = radio.calls.lock().unwrap().clone();
+        assert_eq!(
+            &calls[..4],
+            &["caps", "start_group", "teardown", "join"],
+            "{calls:?}"
+        );
+    }
+
+    // The phone dials the candidate: the file goes over p2p.
+    let _p2p = link(&phone, &shared, LinkKind::P2p).await;
+    let done = next_matching(
+        &mut got,
+        30,
+        |m| matches!(m, Message::Unknown { t, .. } if t == "fake.file_received"),
+    )
+    .await;
+    let Message::Unknown { b, .. } = done else {
+        unreachable!()
+    };
+    assert_eq!(b["ok"], true);
+    assert_eq!(phone.chunk_bytes("p2p").await, 3_000_000);
+    assert_eq!(phone.chunk_bytes("bt").await, 0);
+    // Control stays on bt; p2p is for bulk.
+    assert_eq!(active(&shared).await.as_deref(), Some("bt"));
+}
+
+/// Chunks go on the fastest authenticated link, not the active (control) one, and switch when a
+/// faster link appears mid-transfer, resuming from the acknowledged offset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fastest_link_carries_the_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let radio = std::sync::Arc::new(FakeRadio {
+        go: false,
+        calls: Default::default(),
+    });
+    let (shared, phone, mut got) = paired_with_radio(dir.path(), radio).await;
+    let _bt = link(&phone, &shared, LinkKind::Bt).await;
+    let _tail = link(&phone, &shared, LinkKind::Tailnet).await;
+    wait_for(async || active(&shared).await.as_deref() == Some("bt"), 5).await;
+    // Small (under the default 25 MB) but tailnet is faster than bt: chunks go there.
+    let src = write_file(dir.path(), "a.bin", 4_000_000);
+    assert_eq!(
+        control(&shared, json!({"cmd":"file.send","path": src})).await["ok"],
+        true
+    );
+    next_matching(
+        &mut got,
+        30,
+        |m| matches!(m, Message::Unknown { t, b } if t == "fake.file_received" && b["ok"] == true),
+    )
+    .await;
+    assert_eq!(phone.chunk_bytes("tailnet").await, 4_000_000);
+    assert_eq!(phone.chunk_bytes("bt").await, 0);
+    assert_eq!(
+        active(&shared).await.as_deref(),
+        Some("bt"),
+        "control stays on bt"
+    );
+
+    // A p2p link appears during the next file: the rest of it moves there. (The phone holds its
+    // progress reports so the send window stalls on tailnet until p2p is up.)
+    phone.hold_progress(true).await;
+    let src = write_file(dir.path(), "b.bin", 20_000_000);
+    assert_eq!(
+        control(&shared, json!({"cmd":"file.send","path": src})).await["ok"],
+        true
+    );
+    wait_for(
+        async || phone.chunk_bytes("tailnet").await >= 4_000_000 + (1 << 20),
+        20,
+    )
+    .await;
+    let _p2p = link(&phone, &shared, LinkKind::P2p).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    phone.hold_progress(false).await;
+    next_matching(&mut got, 30, |m| {
+        matches!(m, Message::Unknown { t, b } if t == "fake.file_received" && b["size"] == 20_000_000)
+    })
+    .await;
+    let (t, p) = (
+        phone.chunk_bytes("tailnet").await,
+        phone.chunk_bytes("p2p").await,
+    );
+    assert!(
+        p >= 10_000_000,
+        "p2p carried the rest (tailnet {t}, p2p {p})"
+    );
+    assert!(t + p >= 24_000_000);
+    assert_eq!(phone.chunk_bytes("bt").await, 0);
+}

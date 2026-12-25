@@ -78,6 +78,10 @@ struct Inner {
     incoming: HashMap<String, (link_proto::FileOffer, Vec<u8>)>,
     /// Files being sent: name → bytes.
     outgoing: HashMap<String, Vec<u8>>,
+    /// File chunk bytes received per link type.
+    chunk_bytes: HashMap<String, u64>,
+    /// Withhold `file.progress` (tests: stalls the laptop's send window).
+    hold_progress: bool,
 }
 
 /// A running fake phone.
@@ -104,6 +108,8 @@ impl Phone {
                     next_id: 1,
                     incoming: HashMap::new(),
                     outgoing: HashMap::new(),
+                    chunk_bytes: HashMap::new(),
+                    hold_progress: false,
                 })),
                 received: tx,
             },
@@ -177,7 +183,7 @@ impl Phone {
                                 me.on_envelope(id, env).await;
                             }
                         }
-                        Frame::Binary { header, data } => me.on_chunk(header, data).await,
+                        Frame::Binary { header, data } => me.on_chunk(id, header, data).await,
                     }
                 }
                 match rd.read(&mut buf).await {
@@ -303,11 +309,15 @@ impl Phone {
         let _ = self.received.send(msg);
     }
 
-    async fn on_chunk(&self, header: serde_json::Value, data: Vec<u8>) {
+    async fn on_chunk(&self, link: u64, header: serde_json::Value, data: Vec<u8>) {
         let Ok(h) = serde_json::from_value::<link_proto::ChunkHeader>(header) else {
             return;
         };
         let mut g = self.inner.lock().await;
+        let hold = g.hold_progress;
+        if let Some(kind) = g.links.get(&link).map(|l| l.kind.clone()) {
+            *g.chunk_bytes.entry(kind).or_default() += data.len() as u64;
+        }
         let Some((offer, buf)) = g.incoming.get_mut(&h.xfer_id) else {
             return;
         };
@@ -317,7 +327,7 @@ impl Phone {
         buf.extend_from_slice(&data);
         let (got, size) = (buf.len() as u64, offer.size);
         let mut out = Vec::new();
-        if got % (1 << 20) < data.len() as u64 || got == size {
+        if !hold && (got % (1 << 20) < data.len() as u64 || got == size) {
             out.push(Message::FileProgress(link_proto::FileProgress {
                 xfer_id: h.xfer_id.clone(),
                 received: got,
@@ -395,6 +405,43 @@ impl Phone {
         g.active
             .and_then(|a| g.links.get(&a))
             .map(|l| l.kind.clone())
+    }
+
+    /// Withhold `file.progress` while `hold` (the laptop's send window stalls); on release, report
+    /// what arrived so far.
+    pub async fn hold_progress(&self, hold: bool) {
+        let mut g = self.inner.lock().await;
+        g.hold_progress = hold;
+        if hold {
+            return;
+        }
+        let progress: Vec<Message> = g
+            .incoming
+            .iter()
+            .map(|(x, (_, buf))| {
+                Message::FileProgress(link_proto::FileProgress {
+                    xfer_id: x.clone(),
+                    received: buf.len() as u64,
+                })
+            })
+            .collect();
+        for m in progress {
+            let env = g.session.send(m);
+            if let Some(l) = g.active.and_then(|a| g.links.get(&a)) {
+                let _ = l.tx.send(Some(Frame::Json(env.to_json()))).await;
+            }
+        }
+    }
+
+    /// File chunk bytes that arrived on links of type `kind`.
+    pub async fn chunk_bytes(&self, kind: &str) -> u64 {
+        self.inner
+            .lock()
+            .await
+            .chunk_bytes
+            .get(kind)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub async fn pending(&self) -> usize {

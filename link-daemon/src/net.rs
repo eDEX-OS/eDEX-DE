@@ -379,9 +379,16 @@ mod tests {
         let phone: IpAddr = "192.168.49.23".parse().unwrap();
         assert_eq!(classify(phone, Some(p2p[0]), &p2p), LinkKind::P2p);
         let lan: IpAddr = "192.168.25.77".parse().unwrap();
-        assert_eq!(classify("192.168.25.9".parse().unwrap(), Some(lan), &p2p), LinkKind::Lan);
         assert_eq!(
-            classify("100.101.96.54".parse().unwrap(), Some("100.90.62.61".parse().unwrap()), &p2p),
+            classify("192.168.25.9".parse().unwrap(), Some(lan), &p2p),
+            LinkKind::Lan
+        );
+        assert_eq!(
+            classify(
+                "100.101.96.54".parse().unwrap(),
+                Some("100.90.62.61".parse().unwrap()),
+                &p2p
+            ),
             LinkKind::Tailnet
         );
     }

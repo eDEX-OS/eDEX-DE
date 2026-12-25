@@ -115,7 +115,9 @@ mod tests {
         d.parse_list("bt, p2p,relay");
         assert!(d.bt && d.p2p && d.relay && !d.lan && d.ble_off());
         let mut d = Disable::default();
-        d.apply_toml("[bar]\nx=1\n[link]\ndisable_tailnet = true\ndisable_lan = false\ndisable_p2p = true\n");
+        d.apply_toml(
+            "[bar]\nx=1\n[link]\ndisable_tailnet = true\ndisable_lan = false\ndisable_p2p = true\n",
+        );
         assert_eq!(
             d,
             Disable {

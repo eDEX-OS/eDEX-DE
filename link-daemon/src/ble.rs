@@ -52,7 +52,13 @@ fn unix_ms() -> u64 {
 }
 
 fn current_pair_id(shared: &Shared) -> Option<String> {
-    let fp = shared.policy.read().expect("policy").paired.first().cloned()?;
+    let fp = shared
+        .policy
+        .read()
+        .expect("policy")
+        .paired
+        .first()
+        .cloned()?;
     link_proto::pairing::pair_id(&shared.identity.fp, &fp).ok()
 }
 
@@ -205,7 +211,9 @@ mod tests {
         assert_ne!(service_data(&pid, 1800).unwrap(), a, "next epoch, new id");
         assert_eq!(
             a,
-            link_proto::pairing::ble_rotating_id(&pid, 1000).unwrap().to_vec()
+            link_proto::pairing::ble_rotating_id(&pid, 1000)
+                .unwrap()
+                .to_vec()
         );
         assert!(service_data("zz", 0).is_none());
     }

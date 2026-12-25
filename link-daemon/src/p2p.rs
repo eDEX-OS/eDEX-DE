@@ -146,6 +146,8 @@ pub enum Input {
     Joined(Result<IpAddr, String>),
     /// A `p2p` link authenticated.
     LinkUp,
+    /// The last `p2p` link went down.
+    LinkLost,
     /// Bulk bytes moved.
     Traffic,
     /// `link.p2p.close` from the phone.
@@ -160,7 +162,10 @@ pub enum Action {
     /// Ask the backend for [`Caps`].
     Probe,
     StartGroup,
-    Join { ssid: String, passphrase: String },
+    Join {
+        ssid: String,
+        passphrase: String,
+    },
     Teardown,
     /// An unsequenced control message to the phone.
     Send(Message),
@@ -363,6 +368,15 @@ impl P2p {
                     self.go(Phase::Up, now);
                 }
             }
+            Input::LinkLost => {
+                // The group / hotspot broke under us: don't loop on a flaky radio; bulk falls back
+                // to the relay or bt and p2p is tried again later.
+                if self.phase == Phase::Up {
+                    tracing::info!("p2p: link lost");
+                    out.push(Action::Send(Message::LinkP2pClose(Default::default())));
+                    self.fail(now, &mut out);
+                }
+            }
             Input::Traffic => self.last_traffic = now,
             Input::PeerClose => {
                 if self.phase != Phase::Failed {
@@ -418,10 +432,20 @@ mod tests {
         // Small files go on the fastest link, whatever it is.
         assert_eq!(
             bulk_plan(&[(1, Bt)], MB, max, false, false),
-            Plan { link: Some(1), raise_p2p: false }
+            Plan {
+                link: Some(1),
+                raise_p2p: false
+            }
         );
         assert_eq!(
-            bulk_plan(&[(1, Bt), (2, Relay), (3, Tailnet), (4, Lan)], MB, max, false, false).link,
+            bulk_plan(
+                &[(1, Bt), (2, Relay), (3, Tailnet), (4, Lan)],
+                MB,
+                max,
+                false,
+                false
+            )
+            .link,
             Some(4)
         );
         assert_eq!(
@@ -431,37 +455,58 @@ mod tests {
         // Big file, a fast link exists: just use it.
         assert_eq!(
             bulk_plan(&[(1, Bt), (3, Tailnet)], 100 * MB, max, false, false),
-            Plan { link: Some(3), raise_p2p: false }
+            Plan {
+                link: Some(3),
+                raise_p2p: false
+            }
         );
         // Big file on bt alone: hold it and raise p2p.
         assert_eq!(
             bulk_plan(&[(1, Bt)], 100 * MB, max, false, false),
-            Plan { link: None, raise_p2p: true }
+            Plan {
+                link: None,
+                raise_p2p: true
+            }
         );
         // …a running transfer keeps trickling meanwhile.
         assert_eq!(
             bulk_plan(&[(1, Bt)], 100 * MB, max, false, true),
-            Plan { link: Some(1), raise_p2p: true }
+            Plan {
+                link: Some(1),
+                raise_p2p: true
+            }
         );
         // Big file with the relay: use the relay while p2p is raised.
         assert_eq!(
             bulk_plan(&[(1, Bt), (2, Relay)], 100 * MB, max, false, false),
-            Plan { link: Some(2), raise_p2p: true }
+            Plan {
+                link: Some(2),
+                raise_p2p: true
+            }
         );
         // p2p failed: relay, then bt.
         assert_eq!(
             bulk_plan(&[(1, Bt), (2, Relay)], 100 * MB, max, true, false),
-            Plan { link: Some(2), raise_p2p: false }
+            Plan {
+                link: Some(2),
+                raise_p2p: false
+            }
         );
         assert_eq!(
             bulk_plan(&[(1, Bt)], 100 * MB, max, true, false),
-            Plan { link: Some(1), raise_p2p: false }
+            Plan {
+                link: Some(1),
+                raise_p2p: false
+            }
         );
         // The phone's policy decides what "big" is.
         assert_eq!(bulk_plan(&[(1, Bt)], 2 * MB, MB, false, false).link, None);
         assert_eq!(
             bulk_plan(&[], MB, max, false, false),
-            Plan { link: None, raise_p2p: false }
+            Plan {
+                link: None,
+                raise_p2p: false
+            }
         );
         assert_eq!(chunk_size(Bt), 16 * 1024);
         assert_eq!(chunk_size(Lan), link_proto::CHUNK);
@@ -492,11 +537,20 @@ mod tests {
         assert_eq!(p.step(Input::Need, t0), vec![Action::Probe]);
         assert!(p.step(Input::Need, t0).is_empty(), "one attempt at a time");
         assert_eq!(
-            p.step(Input::Caps(Caps { go: true, join: true }), t0),
+            p.step(
+                Input::Caps(Caps {
+                    go: true,
+                    join: true
+                }),
+                t0
+            ),
             vec![Action::StartGroup]
         );
         let a = p.step(Input::Started(Ok(group())), t0);
-        assert_eq!(a[0], Action::Addresses(vec!["192.168.49.1".parse().unwrap()]));
+        assert_eq!(
+            a[0],
+            Action::Addresses(vec!["192.168.49.1".parse().unwrap()])
+        );
         match &a[1] {
             Action::Send(Message::LinkP2pOffer(o)) => {
                 assert_eq!(o.mode, "p2p");
@@ -511,7 +565,9 @@ mod tests {
         assert_eq!(p.phase(), Phase::Up);
         // Traffic keeps it up; 60 s of silence closes it.
         p.step(Input::Traffic, t0 + Duration::from_secs(50));
-        assert!(p.step(Input::Tick, t0 + Duration::from_secs(100)).is_empty());
+        assert!(p
+            .step(Input::Tick, t0 + Duration::from_secs(100))
+            .is_empty());
         let a = p.step(Input::Tick, t0 + Duration::from_secs(111));
         assert_eq!(sends(&a), vec!["link.p2p.close"]);
         assert!(a.contains(&Action::Teardown));
@@ -525,21 +581,39 @@ mod tests {
         let t0 = Instant::now();
         let mut p = P2p::new(47820, false, t0);
         p.step(Input::Need, t0);
-        p.step(Input::Caps(Caps { go: true, join: true }), t0);
+        p.step(
+            Input::Caps(Caps {
+                go: true,
+                join: true,
+            }),
+            t0,
+        );
         p.step(Input::Started(Ok(group())), t0);
         let a = p.step(
-            Input::PeerResult(OkResult { ok: false, error: Some("busy".into()) }),
+            Input::PeerResult(OkResult {
+                ok: false,
+                error: Some("busy".into()),
+            }),
             t0,
         );
         assert!(a.contains(&Action::Teardown));
         assert_eq!(sends(&a), vec!["link.p2p.request"]);
         assert_eq!(p.phase(), Phase::AskedHotspot);
-        p.step(Input::PeerResult(OkResult { ok: false, error: None }), t0);
+        p.step(
+            Input::PeerResult(OkResult {
+                ok: false,
+                error: None,
+            }),
+            t0,
+        );
         assert_eq!(p.phase(), Phase::Failed);
         assert!(p.failed(t0));
         // Retried only after a while, or after a reset.
         assert!(p.step(Input::Need, t0 + Duration::from_secs(10)).is_empty());
-        assert_eq!(p.step(Input::Need, t0 + RETRY_AFTER + Duration::from_secs(1)), vec![Action::Probe]);
+        assert_eq!(
+            p.step(Input::Need, t0 + RETRY_AFTER + Duration::from_secs(1)),
+            vec![Action::Probe]
+        );
         p.step(Input::Reset, t0);
         assert_eq!(p.phase(), Phase::Idle);
     }
@@ -549,7 +623,13 @@ mod tests {
         let t0 = Instant::now();
         let mut p = P2p::new(47820, false, t0);
         p.step(Input::Need, t0);
-        let a = p.step(Input::Caps(Caps { go: false, join: true }), t0);
+        let a = p.step(
+            Input::Caps(Caps {
+                go: false,
+                join: true,
+            }),
+            t0,
+        );
         assert_eq!(sends(&a), vec!["link.p2p.request"]);
         let a = p.step(
             Input::PeerOffer(P2pOffer {
@@ -564,13 +644,33 @@ mod tests {
         );
         assert_eq!(
             a,
-            vec![Action::Join { ssid: "AndroidShare_1234".into(), passphrase: "pw123456".into() }]
+            vec![Action::Join {
+                ssid: "AndroidShare_1234".into(),
+                passphrase: "pw123456".into()
+            }]
         );
         let ip: IpAddr = "10.0.0.7".parse().unwrap();
-        assert_eq!(p.step(Input::Joined(Ok(ip)), t0), vec![Action::Addresses(vec![ip])]);
+        assert_eq!(
+            p.step(Input::Joined(Ok(ip)), t0),
+            vec![Action::Addresses(vec![ip])]
+        );
         assert_eq!(p.addrs(), &[ip]);
         assert_eq!(p.phase(), Phase::Up);
         // The phone closes it.
+        let mut q = P2p::new(47820, false, t0);
+        q.step(Input::Need, t0);
+        q.step(
+            Input::Caps(Caps {
+                go: true,
+                join: false,
+            }),
+            t0,
+        );
+        q.step(Input::Started(Ok(group())), t0);
+        q.step(Input::LinkUp, t0);
+        let lost = q.step(Input::LinkLost, t0);
+        assert_eq!(sends(&lost), vec!["link.p2p.close"]);
+        assert!(lost.contains(&Action::Teardown) && q.failed(t0));
         let a = p.step(Input::PeerClose, t0);
         assert_eq!(a, vec![Action::Teardown, Action::Addresses(vec![])]);
         assert_eq!(p.phase(), Phase::Idle);
@@ -591,7 +691,13 @@ mod tests {
         // Joining fails: tell the phone, clean up.
         let mut p = P2p::new(47820, false, t0);
         p.step(Input::Need, t0);
-        p.step(Input::Caps(Caps { go: false, join: true }), t0);
+        p.step(
+            Input::Caps(Caps {
+                go: false,
+                join: true,
+            }),
+            t0,
+        );
         p.step(
             Input::PeerOffer(P2pOffer {
                 mode: "hotspot".into(),
@@ -610,7 +716,13 @@ mod tests {
         // The phone never dials the offered group: close it after the setup timeout.
         let mut p = P2p::new(47820, false, t0);
         p.step(Input::Need, t0);
-        p.step(Input::Caps(Caps { go: true, join: false }), t0);
+        p.step(
+            Input::Caps(Caps {
+                go: true,
+                join: false,
+            }),
+            t0,
+        );
         p.step(Input::Started(Ok(group())), t0);
         assert!(p.step(Input::Tick, t0 + Duration::from_secs(10)).is_empty());
         let a = p.step(Input::Tick, t0 + SETUP_TIMEOUT + Duration::from_secs(1));
@@ -620,8 +732,17 @@ mod tests {
         // A group that comes up after the timeout is removed again.
         let mut p = P2p::new(47820, false, t0);
         p.step(Input::Need, t0);
-        p.step(Input::Caps(Caps { go: true, join: false }), t0);
+        p.step(
+            Input::Caps(Caps {
+                go: true,
+                join: false,
+            }),
+            t0,
+        );
         p.step(Input::Tick, t0 + SETUP_TIMEOUT + Duration::from_secs(1));
-        assert_eq!(p.step(Input::Started(Ok(group())), t0), vec![Action::Teardown]);
+        assert_eq!(
+            p.step(Input::Started(Ok(group())), t0),
+            vec![Action::Teardown]
+        );
     }
 }

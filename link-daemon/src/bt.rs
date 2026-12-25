@@ -89,7 +89,8 @@ async fn serve_l2cap(shared: Shared) {
                 tokio::spawn(async move {
                     let s2 = s.clone();
                     let known = move |fp: &str| report_peer(&s2, fp, peer.addr);
-                    if let Err(e) = crate::net::accept_link_then(stream, LinkKind::Bt, s, known).await
+                    if let Err(e) =
+                        crate::net::accept_link_then(stream, LinkKind::Bt, s, known).await
                     {
                         info!("bluetooth L2CAP link ended: {e:#}");
                     }

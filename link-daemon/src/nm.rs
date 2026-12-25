@@ -70,7 +70,12 @@ async fn prop(
     Ok(v)
 }
 
-async fn prop_u32(conn: &zbus::Connection, path: &str, iface: &str, name: &str) -> zbus::Result<u32> {
+async fn prop_u32(
+    conn: &zbus::Connection,
+    path: &str,
+    iface: &str,
+    name: &str,
+) -> zbus::Result<u32> {
     Ok(u32::try_from(prop(conn, path, iface, name).await?)?)
 }
 
@@ -115,10 +120,13 @@ fn free_wifi(devs: &[DevInfo]) -> Option<&DevInfo> {
 }
 
 async fn wpa_cli(args: &[&str]) -> Option<String> {
-    let out = tokio::time::timeout(Duration::from_secs(5), Command::new("wpa_cli").args(args).output())
-        .await
-        .ok()?
-        .ok()?;
+    let out = tokio::time::timeout(
+        Duration::from_secs(5),
+        Command::new("wpa_cli").args(args).output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -174,7 +182,9 @@ impl NmBackend {
         let devs = match devices(&conn).await {
             Ok(d) => d,
             Err(e) => {
-                self.warn_once(&format!("NetworkManager unavailable ({e}); Wi-Fi Direct not offered"));
+                self.warn_once(&format!(
+                    "NetworkManager unavailable ({e}); Wi-Fi Direct not offered"
+                ));
                 return Caps::default();
             }
         };
@@ -231,7 +241,10 @@ impl NmBackend {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         let host = host.ok_or_else(|| anyhow::anyhow!("no IPv4 address on {group}"))?;
-        anyhow::ensure!(!ssid.is_empty() && passphrase.len() >= 8, "group credentials unreadable");
+        anyhow::ensure!(
+            !ssid.is_empty() && passphrase.len() >= 8,
+            "group credentials unreadable"
+        );
         info!(%ssid, %host, "p2p: group up");
         Ok(GroupInfo {
             ssid,
@@ -289,8 +302,11 @@ impl NmBackend {
                 &(settings, &dev.path, &root, opts),
             )
             .await?;
-        let (_conn_path, active, _): (OwnedObjectPath, OwnedObjectPath, HashMap<String, OwnedValue>) =
-            reply.body().deserialize()?;
+        let (_conn_path, active, _): (
+            OwnedObjectPath,
+            OwnedObjectPath,
+            HashMap<String, OwnedValue>,
+        ) = reply.body().deserialize()?;
         self.held.lock().expect("lock").active = Some(active.clone());
         const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
         for _ in 0..60 {
@@ -332,7 +348,13 @@ impl NmBackend {
         if let Some(active) = active {
             if let Ok(conn) = zbus::Connection::system().await {
                 if let Err(e) = conn
-                    .call_method(Some(NM), NM_PATH, Some(NM), "DeactivateConnection", &(&active,))
+                    .call_method(
+                        Some(NM),
+                        NM_PATH,
+                        Some(NM),
+                        "DeactivateConnection",
+                        &(&active,),
+                    )
                     .await
                 {
                     warn!("p2p: leaving the hotspot: {e}");
