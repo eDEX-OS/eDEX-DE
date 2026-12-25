@@ -16,14 +16,18 @@ pub mod phone;
 pub mod relay;
 pub mod store;
 pub mod texts;
+pub mod texts_cache;
+pub mod texts_hub;
+pub mod texts_source;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tracing::{info, warn};
 
 use link_proto::frame::Frame;
@@ -191,7 +195,17 @@ pub struct Manager {
     /// learns a new LAN address (another Wi-Fi, DHCP renew) without a new pairing offer.
     announced: Option<LinkCandidates>,
     next_addr_check: Instant,
+    /// Texts run through Google Messages: the phone's Messages notifications are not mirrored.
+    texts_google: Arc<AtomicBool>,
+    /// Whether each phone's hello listed the `texts` feature (SMS database, §9.3).
+    peer_texts: HashMap<String, bool>,
+    /// The phone can answer `text.*` now (a ready link and the feature).
+    phone_texts: watch::Sender<bool>,
 }
+
+/// Google Messages' package: its notifications duplicate the texts when those come through
+/// Google Messages pairing.
+pub const GOOGLE_MESSAGES_PKG: &str = "com.google.android.apps.messaging";
 
 /// Handles the rest of the daemon uses.
 #[derive(Clone)]
@@ -200,8 +214,12 @@ pub struct Shared {
     pub policy: Arc<RwLock<Policy>>,
     pub events: broadcast::Sender<String>,
     pub identity: link_net::Identity,
-    /// Texts through Google Messages (the sidecar), when it is installed.
-    pub texts: Option<texts::Texts>,
+    /// Texts (Google Messages sidecar and/or the phone's SMS database) behind one cache.
+    pub texts: Option<texts_hub::Hub>,
+    /// Set by the texts hub while Google Messages is the text source.
+    pub texts_google: Arc<AtomicBool>,
+    /// True while the phone can answer `text.*` requests (§9.3).
+    pub phone_texts: watch::Receiver<bool>,
 }
 
 impl Manager {
@@ -213,6 +231,8 @@ impl Manager {
         }));
         let (tx, rx) = mpsc::channel(1024);
         let (events, _) = broadcast::channel(1024);
+        let texts_google = Arc::new(AtomicBool::new(false));
+        let (phone_texts, phone_texts_rx) = watch::channel(false);
         let sessions = store
             .state
             .pairs
@@ -225,6 +245,8 @@ impl Manager {
             events: events.clone(),
             identity: store.identity.clone(),
             texts: None,
+            texts_google: texts_google.clone(),
+            phone_texts: phone_texts_rx,
         };
         let files = cfg
             .download_dir
@@ -247,6 +269,9 @@ impl Manager {
                 ringer: None,
                 announced: None,
                 next_addr_check: Instant::now(),
+                texts_google,
+                peer_texts: HashMap::new(),
+                phone_texts,
             },
             shared,
             rx,
@@ -443,6 +468,8 @@ impl Manager {
                 }
                 let new_id = random_hex(16);
                 let outcome = session.on_peer_hello(&peer, true, &new_id);
+                self.peer_texts
+                    .insert(fp.clone(), peer.features.iter().any(|f| f == "texts"));
                 if let Some(l) = self.links.get_mut(&id) {
                     l.ready = true;
                 }
@@ -530,6 +557,11 @@ impl Manager {
                 info!("phone unpaired");
                 self.remove_pair(&fp).await;
             }
+            Message::NotifPosted(n)
+                if n.pkg == GOOGLE_MESSAGES_PKG && self.texts_google.load(Ordering::Relaxed) =>
+            {
+                // Already shown as a text (Google Messages pairing); mirroring it would toast twice.
+            }
             other => {
                 let (t, b) = other.to_parts();
                 if t.starts_with("status.") {
@@ -576,6 +608,8 @@ impl Manager {
             self.send_link(id, LinkOut::Close).await;
             self.links.remove(&id);
         }
+        self.peer_texts.remove(fp);
+        self.update_phone_texts();
         self.sync_policy();
         self.persist();
         self.emit("unpaired", json!({}));
@@ -626,6 +660,18 @@ impl Manager {
             }
             _ => {}
         }
+        self.update_phone_texts();
+    }
+
+    fn update_phone_texts(&self) {
+        let ready = self
+            .first_fp()
+            .is_some_and(|fp| self.active.contains_key(&fp) && self.peer_texts.get(&fp) == Some(&true));
+        self.phone_texts.send_if_modified(|v| {
+            let changed = *v != ready;
+            *v = ready;
+            changed
+        });
     }
 
     /// Re-announce our addresses on every ready link when they changed (PROTOCOL.md §6.1).
@@ -881,6 +927,31 @@ impl Manager {
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }
+            // Ask the phone for a file by reference (text attachments, §9.6 `file.get`); it lands at
+            // `dest` and ends with a `file.fetched` event carrying the xfer_id.
+            "file.get" => {
+                let Some(fp) = self.first_fp() else {
+                    return json!({"ok": false, "error": "not paired"});
+                };
+                let (Some(reference), Some(dest)) = (req["ref"].as_str(), req["dest"].as_str())
+                else {
+                    return json!({"ok": false, "error": "file.get needs ref and dest"});
+                };
+                let xfer = req["xfer_id"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| random_hex(16));
+                self.files.expect(&xfer, PathBuf::from(dest));
+                self.send_msg(
+                    &fp,
+                    Message::FileGet(link_proto::FileGet {
+                        xfer_id: xfer.clone(),
+                        reference: reference.to_string(),
+                    }),
+                )
+                .await;
+                json!({"ok": true, "xfer_id": xfer})
+            }
             // Any feature message to the phone: {"cmd":"send","t":"find.ring","b":{"on":true}}.
             "send" => {
                 let Some(fp) = self.first_fp() else {
@@ -918,7 +989,7 @@ pub fn now_ms() -> i64 {
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let (mgr, mut shared, rx) = Manager::new(cfg.clone())?;
     info!(fp = %shared.identity.fp, "edex-linkd starting");
-    match texts::sidecar_path() {
+    let sidecar = match texts::sidecar_path() {
         Some(bin) => {
             info!(bin = %bin.display(), "texts: Google Messages sidecar");
             // EDEX_LINK_TEXTS_MEMORY=1 (tests): keep the session in memory, not in the keyring.
@@ -928,9 +999,16 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
                 } else {
                     std::sync::Arc::new(texts::Keyring)
                 };
-            shared.texts = Some(texts::Texts::start(bin, store, shared.events.clone()));
+            Some((bin, store))
         }
-        None => info!("texts: edex-link-gm not installed; texts through Google Messages are off"),
+        None => {
+            info!("texts: edex-link-gm not installed; texts through Google Messages are off");
+            None
+        }
+    };
+    match texts_hub::Hub::start(&cfg.state_dir, &shared, sidecar) {
+        Ok(hub) => shared.texts = Some(hub),
+        Err(e) => warn!("texts: cannot open the cache: {e:#}"),
     }
     let lan = net::serve_tcp(cfg.listen, shared.clone()).await?;
     let ctl = control::serve(cfg.control_socket.clone(), shared.clone()).await?;
