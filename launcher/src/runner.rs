@@ -102,47 +102,110 @@ pub fn set_failure_hook(hook: impl Fn(LaunchFailure) + Send + Sync + 'static) {
 /// How long a launch is watched for an early failure.
 pub const WATCH: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// The environment of the running Hyprland, which is what apps should inherit (the shell runs
-/// as a systemd user service whose environment can be stale or minimal).
-fn hyprland_env() -> Option<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+type EnvVars = Vec<(std::ffi::OsString, std::ffi::OsString)>;
+
+/// Variables Hyprland sets in its own process after it starts (itself, or from the eDEX
+/// `env.lua`, published by `autostart.lua`). `/proc/<pid>/environ` only holds the environment
+/// Hyprland was started with, so these never appear there; the shell got them from the same
+/// Hyprland through `systemctl --user import-environment`.
+const HYPRLAND_RUNTIME_VARS: &[&str] = &[
+    "HYPRLAND_INSTANCE_SIGNATURE",
+    "HYPRLAND_CMD",
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "XDG_BACKEND",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "XDG_SESSION_DESKTOP",
+    "_JAVA_AWT_WM_NONREPARENTING",
+    "QT_QPA_PLATFORM",
+    "QT_QPA_PLATFORMTHEME",
+    "QT_WAYLAND_DISABLE_WINDOWDECORATION",
+    "GTK_THEME",
+    "XCURSOR_SIZE",
+    "XCURSOR_THEME",
+    "HYPRCURSOR_SIZE",
+    "EDEX_GPU",
+    "AQ_DRM_DEVICES",
+    "GDK_BACKEND",
+    "CLUTTER_BACKEND",
+    "MOZ_ENABLE_WAYLAND",
+    "ELECTRON_OZONE_PLATFORM_HINT",
+    "TERMINAL",
+];
+
+/// Parse a NUL-separated `KEY=value` block (`/proc/<pid>/environ`).
+fn parse_environ(raw: &[u8]) -> EnvVars {
     use std::os::unix::ffi::OsStrExt;
-    let uid = rustix::process::getuid().as_raw();
-    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok();
-    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-        let path = entry.path();
-        let comm = std::fs::read_to_string(path.join("comm")).unwrap_or_default();
-        if !matches!(comm.trim(), "Hyprland" | "hyprland") {
-            continue;
-        }
-        let owned = std::fs::metadata(&path)
-            .map(|m| std::os::unix::fs::MetadataExt::uid(&m) == uid)
-            .unwrap_or(false);
-        let Ok(raw) = std::fs::read(path.join("environ")) else {
-            continue;
-        };
-        if !owned {
-            continue;
-        }
-        let vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = raw
-            .split(|b| *b == 0)
-            .filter_map(|kv| {
-                let eq = kv.iter().position(|b| *b == b'=')?;
-                Some((
-                    std::ffi::OsStr::from_bytes(&kv[..eq]).to_owned(),
-                    std::ffi::OsStr::from_bytes(&kv[eq + 1..]).to_owned(),
-                ))
-            })
-            .collect();
-        // With several Hyprland instances, prefer ours.
-        let ours = sig.as_deref().is_none_or(|s| {
-            vars.iter()
-                .any(|(k, v)| k == "HYPRLAND_INSTANCE_SIGNATURE" && v.to_str() == Some(s))
-        });
-        if ours && !vars.is_empty() {
-            return Some(vars);
+    raw.split(|b| *b == 0)
+        .filter_map(|kv| {
+            let eq = kv.iter().position(|b| *b == b'=')?;
+            Some((
+                std::ffi::OsStr::from_bytes(&kv[..eq]).to_owned(),
+                std::ffi::OsStr::from_bytes(&kv[eq + 1..]).to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// Hyprland's start-up environment plus the variables it sets at run time (taken from `ours`).
+fn merge_runtime_vars(
+    mut vars: EnvVars,
+    ours: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> EnvVars {
+    for key in HYPRLAND_RUNTIME_VARS {
+        if let Some(v) = ours(key) {
+            match vars.iter_mut().find(|(k, _)| k == key) {
+                Some(slot) => slot.1 = v,
+                None => vars.push((key.into(), v)),
+            }
         }
     }
-    None
+    vars
+}
+
+/// The PID in an instance's `hyprland.lock` (first line).
+fn lock_pid(lock: &str) -> Option<u32> {
+    lock.lines().next()?.trim().parse().ok()
+}
+
+/// Our Hyprland's PID: the one named by `HYPRLAND_INSTANCE_SIGNATURE` (its `hyprland.lock`),
+/// else the first Hyprland process this user owns.
+fn hyprland_pid(uid: u32) -> Option<u32> {
+    let is_ours = |pid: u32| {
+        let path = PathBuf::from(format!("/proc/{pid}"));
+        let comm = std::fs::read_to_string(path.join("comm")).unwrap_or_default();
+        matches!(comm.trim(), "Hyprland" | "hyprland")
+            && std::fs::metadata(&path)
+                .map(|m| std::os::unix::fs::MetadataExt::uid(&m) == uid)
+                .unwrap_or(false)
+    };
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+        // With several Hyprland instances, only ours will do.
+        let lock = std::fs::read_to_string(hypr::instance_dir()?.join("hyprland.lock")).ok()?;
+        return lock_pid(&lock).filter(|p| is_ours(*p));
+    }
+    std::fs::read_dir("/proc")
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .find(|p| is_ours(*p))
+}
+
+/// The environment of the running Hyprland, which is what apps should inherit (the shell runs
+/// as a systemd user service whose environment can be stale or minimal).
+fn hyprland_env() -> Option<EnvVars> {
+    let pid = hyprland_pid(rustix::process::getuid().as_raw())?;
+    let raw = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let vars = parse_environ(&raw);
+    if vars.is_empty() {
+        return None;
+    }
+    let vars = merge_runtime_vars(vars, |k| std::env::var_os(k));
+    // Never hand an app an environment without a display to connect to.
+    vars.iter()
+        .any(|(k, _)| k == "WAYLAND_DISPLAY")
+        .then_some(vars)
 }
 
 fn hyprland_sdl_wayland_only(c: &Command) -> bool {
@@ -150,13 +213,60 @@ fn hyprland_sdl_wayland_only(c: &Command) -> bool {
         .any(|(k, v)| k == "SDL_VIDEODRIVER" && v.is_some_and(|v| v == "wayland"))
 }
 
+/// Split a command line into shell words, honouring quotes and backslashes (enough to find the
+/// program; no expansion).
+fn shell_words(cmd: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur: Option<String> = None;
+    let mut chars = cmd.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {
+                if let Some(w) = cur.take() {
+                    words.push(w);
+                }
+            }
+            '\'' => {
+                let w = cur.get_or_insert_with(String::new);
+                w.extend(chars.by_ref().take_while(|c| *c != '\''));
+            }
+            '"' => {
+                let w = cur.get_or_insert_with(String::new);
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => w.extend(chars.next()),
+                        c => w.push(c),
+                    }
+                }
+            }
+            '\\' => cur.get_or_insert_with(String::new).extend(chars.next()),
+            c => cur.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(cur);
+    words
+}
+
 /// A journal tag for a command: `edex-app-<program>`.
 pub fn log_tag(cmd: &str) -> String {
-    let prog = cmd
-        .split_whitespace()
-        .filter(|w| !w.contains('=') && *w != "env" && *w != "cd" && *w != "&&")
-        .find(|w| !w.starts_with('\''))
-        .unwrap_or("app");
+    let words = shell_words(cmd);
+    let mut it = words.iter().map(String::as_str);
+    let mut prog = "app";
+    while let Some(w) = it.next() {
+        match w {
+            // `cd <dir> && …` from a desktop entry's `Path=`: the directory is not the program.
+            "cd" => {
+                it.next();
+            }
+            "env" | "&&" => {}
+            w if w.contains('=') => {}
+            w => {
+                prog = w;
+                break;
+            }
+        }
+    }
     let base = prog.rsplit('/').next().unwrap_or(prog);
     let clean: String = base
         .chars()
@@ -385,6 +495,64 @@ mod tests {
         assert_eq!(log_tag("/usr/bin/steam -silent"), "edex-app-steam");
         assert_eq!(log_tag("env A=1 B=2 /usr/bin/steam"), "edex-app-steam");
         assert_eq!(log_tag("cd '/tmp' && kitty -e htop"), "edex-app-kitty");
+        // A working directory with spaces (or a quote) is one word, not the program.
+        assert_eq!(
+            log_tag("cd '/home/me/My Games' && /opt/game/run --x"),
+            "edex-app-run"
+        );
+        assert_eq!(
+            log_tag("cd '/a b/it'\\''s' && env A=1 steam"),
+            "edex-app-steam"
+        );
+        assert_eq!(log_tag("'/opt/My App/app' %U"), "edex-app-app");
+        assert_eq!(log_tag(""), "edex-app-app");
+    }
+
+    #[test]
+    fn hyprland_env_gets_runtime_vars() {
+        let raw = b"PATH=/home/me/bin:/usr/bin\0XDG_CURRENT_DESKTOP=old\0LANG=C.UTF-8\0";
+        let vars = parse_environ(raw);
+        assert_eq!(vars.len(), 3);
+        let ours = |k: &str| match k {
+            "WAYLAND_DISPLAY" => Some("wayland-1".into()),
+            "HYPRLAND_INSTANCE_SIGNATURE" => Some("abc_123".into()),
+            "XDG_CURRENT_DESKTOP" => Some("eDEX-DE:Hyprland".into()),
+            // Not a Hyprland variable: the service's own environment must not leak in.
+            "JOURNAL_STREAM" => Some("8:1234".into()),
+            _ => None,
+        };
+        let merged = merge_runtime_vars(vars, ours);
+        let get = |k: &str| {
+            merged
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.to_str().unwrap().to_string())
+        };
+        assert_eq!(get("PATH").as_deref(), Some("/home/me/bin:/usr/bin"));
+        assert_eq!(get("WAYLAND_DISPLAY").as_deref(), Some("wayland-1"));
+        assert_eq!(
+            get("HYPRLAND_INSTANCE_SIGNATURE").as_deref(),
+            Some("abc_123")
+        );
+        assert_eq!(
+            get("XDG_CURRENT_DESKTOP").as_deref(),
+            Some("eDEX-DE:Hyprland")
+        );
+        assert_eq!(get("JOURNAL_STREAM"), None);
+        assert_eq!(
+            merged
+                .iter()
+                .filter(|(k, _)| k == "XDG_CURRENT_DESKTOP")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn hyprland_lock_pid() {
+        assert_eq!(lock_pid("1234\nwayland-1\n"), Some(1234));
+        assert_eq!(lock_pid(""), None);
+        assert_eq!(lock_pid("garbage"), None);
     }
 
     #[test]
