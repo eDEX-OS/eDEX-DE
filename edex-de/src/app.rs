@@ -2527,8 +2527,13 @@ pub fn run(opts: RunOptions) -> Result<i32> {
         }
     }
     let mut last_flush = Instant::now();
-    while !app.quit && !platform.should_exit() {
-        platform.dispatch(&mut event_loop, Some(Duration::from_millis(50)))?;
+    let mut result = Ok(());
+    while !app.quit && !platform.should_exit() && !crate::term_requested() {
+        // The compositor going away (logout) breaks the connection: still save below.
+        if let Err(e) = platform.dispatch(&mut event_loop, Some(Duration::from_millis(50))) {
+            result = Err(e);
+            break;
+        }
         let events = platform.drain_events();
         for ev in events {
             app.handle_event(&mut platform, ev);
@@ -2541,6 +2546,7 @@ pub fn run(opts: RunOptions) -> Result<i32> {
     }
     crate::notes::autosave(&mut app, true);
     app.shutdown();
+    result?;
     if smoke.is_some() {
         let report = crate::ipc_handler::state_json(&app, &platform);
         let ok = app.frames >= 3 && app.outputs.iter().any(|o| platform.is_configured(o.canvas));
