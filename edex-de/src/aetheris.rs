@@ -988,6 +988,7 @@ fn deliver(app: &mut App, platform: &mut Platform<AppEvent>, t: PendingToast, ho
         timeout_ms: if question.is_some() { Some(0) } else { None },
         progress: None,
         transient: false,
+        resident: false,
         desktop_entry: None,
         created: Instant::now(),
         wall_time: 0,

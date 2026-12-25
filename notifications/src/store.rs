@@ -41,6 +41,8 @@ pub struct Notification {
     /// Progress from the `value` hint.
     pub progress: Option<f32>,
     pub transient: bool,
+    /// `resident` hint: stays on screen after one of its actions is invoked.
+    pub resident: bool,
     pub desktop_entry: Option<String>,
     pub created: Instant,
     pub wall_time: u64,
@@ -221,6 +223,11 @@ impl NotificationStore {
             .map(|(k, _)| k.clone())
     }
 
+    /// Whether live toast `id` asked (`resident` hint) to stay after an action is invoked.
+    pub fn is_resident(&self, id: u32) -> bool {
+        self.active.iter().any(|n| n.id == id && n.resident)
+    }
+
     /// Persist the history to disk (JSON).
     pub fn save_history(&self, path: &Path) {
         if let Some(dir) = path.parent() {
@@ -256,6 +263,7 @@ mod tests {
             timeout_ms: timeout,
             progress: None,
             transient: false,
+            resident: false,
             desktop_entry: None,
             created: Instant::now(),
             wall_time: 0,
@@ -283,6 +291,19 @@ mod tests {
         assert_eq!(s.active.len(), 1);
         assert!(s.dismiss(3));
         assert!(s.active.is_empty());
+    }
+
+    #[test]
+    fn resident_flag_is_per_live_toast() {
+        let mut s = NotificationStore::default();
+        let mut player = n(1, "player", Urgency::Normal, None);
+        player.resident = true;
+        s.push(player);
+        s.push(n(2, "mail", Urgency::Normal, None));
+        assert!(s.is_resident(1));
+        assert!(!s.is_resident(2));
+        s.dismiss(1);
+        assert!(!s.is_resident(1));
     }
 
     #[test]
