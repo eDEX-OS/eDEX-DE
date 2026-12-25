@@ -24,22 +24,45 @@ pub struct TreeNode {
 }
 
 /// A group sits inside its parent when the parent is in the list too, else at the top; siblings by name.
+/// Groups whose parents form a cycle (A in B, B in A, or A in A) sit at the top, so none vanish.
 pub fn build_tree(groups: &[TreeGroup]) -> Vec<TreeNode> {
     let ids: HashSet<&str> = groups.iter().map(|g| g.id.as_str()).collect();
+    let parent: HashMap<&str, &str> = groups
+        .iter()
+        .filter_map(|g| {
+            g.parent_id
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .map(|p| (g.id.as_str(), p))
+        })
+        .collect();
+    let in_cycle = |id: &str| {
+        let mut cur = id;
+        for _ in 0..groups.len() {
+            match parent.get(cur) {
+                Some(p) if *p == id => return true,
+                Some(p) => cur = p,
+                None => return false,
+            }
+        }
+        false
+    };
+    let top: HashSet<&str> = groups
+        .iter()
+        .map(|g| g.id.as_str())
+        .filter(|id| parent.get(id).is_none_or(|p| !ids.contains(p)) || in_cycle(id))
+        .collect();
     fn kids(
         groups: &[TreeGroup],
-        ids: &HashSet<&str>,
+        top: &HashSet<&str>,
         pid: Option<&str>,
         seen: &HashSet<String>,
     ) -> Vec<TreeNode> {
         let mut v: Vec<&TreeGroup> = groups
             .iter()
             .filter(|g| match pid {
-                None => g
-                    .parent_id
-                    .as_deref()
-                    .is_none_or(|p| p.is_empty() || !ids.contains(p)),
-                Some(p) => g.parent_id.as_deref() == Some(p),
+                None => top.contains(g.id.as_str()),
+                Some(p) => g.parent_id.as_deref() == Some(p) && !top.contains(g.id.as_str()),
             })
             .filter(|g| !seen.contains(&g.id))
             .collect();
@@ -50,12 +73,12 @@ pub fn build_tree(groups: &[TreeGroup]) -> Vec<TreeNode> {
                 s.insert(g.id.clone());
                 TreeNode {
                     group: g.clone(),
-                    children: kids(groups, ids, Some(&g.id), &s),
+                    children: kids(groups, top, Some(&g.id), &s),
                 }
             })
             .collect()
     }
-    kids(groups, &ids, None, &HashSet::new())
+    kids(groups, &top, None, &HashSet::new())
 }
 
 /// Every project that is an agent of some group.
@@ -435,6 +458,30 @@ mod tests {
         let home = home_groups(&groups);
         assert_eq!(home["lackner-boot"], "lgi");
         assert_eq!(home["cei"], "andrew");
+    }
+
+    #[test]
+    fn groups_in_a_parent_cycle_stay_visible_at_the_top() {
+        let groups = vec![
+            g("a", "A", Some("b"), &["x"]),
+            g("b", "B", Some("a"), &["y"]),
+            g("c", "C", Some("a"), &[]),
+            g("s", "Self", Some("s"), &[]),
+        ];
+        let tree = build_tree(&groups);
+        let tops: Vec<&str> = tree.iter().map(|n| n.group.id.as_str()).collect();
+        assert_eq!(tops, ["a", "b", "s"]);
+        // c still nests under a, and b is not repeated under a
+        let under_a: Vec<&str> = tree[0]
+            .children
+            .iter()
+            .map(|n| n.group.id.as_str())
+            .collect();
+        assert_eq!(under_a, ["c"]);
+        assert!(tree[1].children.is_empty());
+        let home = home_groups(&groups);
+        assert_eq!(home["x"], "a");
+        assert_eq!(home["y"], "b");
     }
 
     #[test]

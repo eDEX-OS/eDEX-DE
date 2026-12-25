@@ -82,13 +82,36 @@ pub fn unhex(s: &str) -> Result<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return Err(Error::Value("odd hex length".into()));
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| {
-            u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| Error::Value(format!("hex: {e}")))
-        })
+    // By bytes, not str slices: slicing at a non-char boundary (non-ASCII input) panicked.
+    let digit = |b: u8| {
+        (b as char)
+            .to_digit(16)
+            .map(|d| d as u8)
+            .ok_or_else(|| Error::Value("hex: invalid digit".into()))
+    };
+    s.as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[hi, lo]| Ok(digit(*hi)? << 4 | digit(*lo)?))
         .collect()
 }
 
 #[cfg(test)]
 mod vectors;
+
+#[cfg(test)]
+mod hex_tests {
+    use super::*;
+
+    #[test]
+    fn unhex_rejects_non_ascii_instead_of_panicking() {
+        assert_eq!(unhex("00ff7A").unwrap(), [0x00, 0xff, 0x7a]);
+        assert_eq!(unhex(&hex(&[1, 2, 254])).unwrap(), [1, 2, 254]);
+        assert!(unhex("aé").is_err()); // 3 bytes: odd
+        assert!(unhex("aé0").is_err()); // 4 bytes, the first pair splits "é" (used to panic)
+        assert!(unhex("ÿÿ").is_err());
+        assert!(unhex("+1").is_err()); // from_str_radix accepted a sign
+        assert!(unhex("zz").is_err());
+    }
+}
