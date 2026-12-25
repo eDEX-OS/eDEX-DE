@@ -118,9 +118,31 @@ pub fn load_icon(path: &Path, size: u32) -> Result<ImageData> {
         .with_context(|| format!("decoding {}", path.display()))
 }
 
+/// Largest canvas side an SVG is rendered at. SVGs declare arbitrary intrinsic sizes (and a
+/// tall, thin one scaled to cover a screen gets enormous), so without a cap a single file could
+/// ask for a multi-gigabyte pixmap and abort the shell on allocation failure. Larger requests
+/// are scaled down, keeping the aspect ratio; the GPU texture limit is usually this size anyway.
+pub const MAX_SVG_SIDE: u32 = 8192;
+
+/// Canvas size for an SVG of `sw`×`sh` drawn at `scale`, capped to [`MAX_SVG_SIDE`] per side.
+fn svg_canvas(sw: f32, sh: f32, scale: f32) -> (u32, u32) {
+    let (mut w, mut h) = (sw as f64 * scale as f64, sh as f64 * scale as f64);
+    if !w.is_finite() || !h.is_finite() {
+        (w, h) = (sw as f64, sh as f64);
+    }
+    let longest = w.max(h);
+    if longest > MAX_SVG_SIDE as f64 {
+        let k = MAX_SVG_SIDE as f64 / longest;
+        w *= k;
+        h *= k;
+    }
+    let side = |v: f64| (v.round() as u32).clamp(1, MAX_SVG_SIDE);
+    (side(w), side(h))
+}
+
 /// Rasterise an SVG onto a transparent `size`×`size` canvas, scaled to fit and centered.
 pub fn rasterize_svg(data: &[u8], size: u32) -> Result<ImageData> {
-    let size = size.max(1);
+    let size = size.clamp(1, MAX_SVG_SIDE);
     render_svg(data, size, size)
 }
 
@@ -144,8 +166,7 @@ fn render_svg_limited(data: &[u8], limit: Limit) -> Result<ImageData> {
         Limit::Within(w, h) => (w as f32 / sw).min(h as f32 / sh),
         Limit::Cover(w, h) => (w as f32 / sw).max(h as f32 / sh),
     };
-    let w = ((sw * scale).round() as u32).max(1);
-    let h = ((sh * scale).round() as u32).max(1);
+    let (w, h) = svg_canvas(sw, sh, scale);
     render_tree(&tree, (sw, sh), w, h)
 }
 
@@ -275,6 +296,29 @@ mod tests {
         assert_eq!((within.width(), within.height()), (50, 100));
         let cover = load(&path, Limit::Cover(100, 100)).unwrap();
         assert_eq!((cover.width(), cover.height()), (100, 200));
+    }
+
+    #[test]
+    fn svg_canvas_is_capped() {
+        assert_eq!(svg_canvas(10.0, 20.0, 2.0), (20, 40));
+        assert_eq!(svg_canvas(100_000.0, 50_000.0, 1.0), (8192, 4096));
+        assert_eq!(svg_canvas(1.0, 20_000.0, 1920.0), (1, 8192));
+        assert_eq!(svg_canvas(1e30, 1e30, 1e30), (8192, 8192));
+
+        // A thin SVG wallpaper scaled to cover a screen would need a 1920x38_400_000 canvas
+        // (~295 GB); it must render capped instead of aborting on allocation failure.
+        let thin = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="20000">
+            <rect width="1" height="20000" fill="#00ff00"/></svg>"##;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("thin.svg");
+        std::fs::write(&path, thin).unwrap();
+        let img = load_wallpaper(&path, 1920, 1080).unwrap();
+        assert_eq!((img.width(), img.height()), (1, 8192));
+        let wide = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100000" height="2">
+            <rect width="100000" height="2" fill="#00ff00"/></svg>"##;
+        std::fs::write(&path, wide).unwrap();
+        let img = load(&path, Limit::None).unwrap();
+        assert_eq!((img.width(), img.height()), (8192, 1));
     }
 
     #[test]
