@@ -173,6 +173,8 @@ struct Tab {
     /// Pending OSC 52 / bracketed clipboard read formatter.
     pending_clipboard: Option<ClipboardFormatter>,
     dragging: bool,
+    /// Cell where the current selection drag started.
+    sel_anchor: Option<Point>,
     child_pid: u32,
 }
 
@@ -358,6 +360,7 @@ impl TerminalTabs {
             bell_at: None,
             pending_clipboard: None,
             dragging: false,
+            sel_anchor: None,
             child_pid,
             close_on_exit,
         });
@@ -561,15 +564,25 @@ impl TerminalTabs {
 
     /// Paste text into the active tab (bracketed when the app requested it).
     pub fn paste(&mut self, text: &str) {
+        // An OSC 52 clipboard read (which asked for this paste) is answered first: the active
+        // tab's, else a background tab's. Before, a background tab's request pasted the
+        // clipboard into the active tab as typed input and left the requester waiting.
+        let pending = std::iter::once(self.active)
+            .chain(0..self.tabs.len())
+            .find(|&i| {
+                self.tabs
+                    .get(i)
+                    .is_some_and(|t| t.pending_clipboard.is_some())
+            });
+        if let Some(idx) = pending {
+            if let Some(formatter) = self.tabs[idx].pending_clipboard.take() {
+                self.tabs[idx].write(formatter(text).into_bytes());
+            }
+            return;
+        }
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        if let Some(formatter) = tab.pending_clipboard.clone() {
-            let idx = self.active;
-            self.tabs[idx].pending_clipboard = None;
-            self.tabs[idx].write(formatter(text).into_bytes());
-            return;
-        }
         let bracketed = tab.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         let bytes = input::encode_paste(text, bracketed);
         self.write_input(&bytes);
@@ -580,32 +593,15 @@ impl TerminalTabs {
         self.tabs.iter().any(|t| t.pending_clipboard.is_some())
     }
 
-    /// Scroll the active tab by `lines` (negative = towards history).
+    /// Scroll the active tab by `lines` (positive = up, towards history; negative = down).
     pub fn scroll(&mut self, lines: i32) {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        let mut term = tab.term.lock();
-        let mode = *term.mode();
-        if mode.contains(TermMode::ALT_SCREEN)
-            && mode.contains(TermMode::ALTERNATE_SCROLL)
-            && !mode.intersects(TermMode::MOUSE_MODE)
-        {
-            drop(term);
-            let modes = self.key_modes();
-            let key = if lines < 0 {
-                xkbcommon::xkb::keysyms::KEY_Up
-            } else {
-                xkbcommon::xkb::keysyms::KEY_Down
-            };
-            for _ in 0..lines.unsigned_abs() {
-                if let Some(b) = input::key_to_bytes(key, None, Modifiers::default(), modes) {
-                    tab.write(b);
-                }
-            }
-            return;
+        let bytes = scroll_term(&mut tab.term.lock(), lines);
+        if !bytes.is_empty() {
+            tab.write(bytes);
         }
-        term.scroll_display(Scroll::Delta(-lines));
     }
 
     fn active_mouse_mode(&self) -> Option<TermMode> {
@@ -660,12 +656,12 @@ impl TerminalTabs {
         mods: Modifiers,
         click_count: u8,
     ) -> bool {
-        if let Some(mode) = self.active_mouse_mode() {
-            if !mods.shift {
-                let _ = mode;
-                self.mouse_report(button, col, row, mods, true, false);
-                return true;
+        if self.active_mouse_mode().is_some() && !mods.shift {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                tab.dragging = false;
             }
+            self.mouse_report(button, col, row, mods, true, false);
+            return true;
         }
         if button != 0x110 {
             return false;
@@ -691,11 +687,15 @@ impl TerminalTabs {
         term.selection = Some(Selection::new(ty, point, Side::Left));
         drop(term);
         tab.dragging = true;
+        tab.sel_anchor = Some(point);
         true
     }
 
     pub fn mouse_motion(&mut self, col: usize, row: usize, mods: Modifiers, buttons_held: bool) {
-        if let Some(mode) = self.active_mouse_mode() {
+        // A Shift+drag selection in a mouse-reporting app (vim, tmux, htop) extends the
+        // selection instead of reporting the motion.
+        let selecting = buttons_held && self.tabs.get(self.active).is_some_and(|t| t.dragging);
+        if let Some(mode) = self.active_mouse_mode().filter(|_| !selecting) {
             if mode.contains(TermMode::MOUSE_MOTION)
                 || (mode.contains(TermMode::MOUSE_DRAG) && buttons_held)
             {
@@ -725,13 +725,14 @@ impl TerminalTabs {
                 Column(col.min(self.cols.saturating_sub(1))),
             ),
         );
-        if let Some(sel) = term.selection.as_mut() {
-            sel.update(point, Side::Right);
+        if let (Some(sel), Some(anchor)) = (term.selection.as_ref(), tab.sel_anchor) {
+            term.selection = Some(drag_selection(sel.ty, anchor, point));
         }
     }
 
     pub fn mouse_release(&mut self, col: usize, row: usize, button: u32, mods: Modifiers) {
-        if self.active_mouse_mode().is_some() && !mods.shift {
+        let selecting = self.tabs.get(self.active).is_some_and(|t| t.dragging);
+        if !selecting && self.active_mouse_mode().is_some() && !mods.shift {
             self.mouse_report(button, col, row, mods, false, false);
             return;
         }
@@ -744,10 +745,11 @@ impl TerminalTabs {
         }
     }
 
-    /// Mouse wheel over the grid.
+    /// Mouse wheel over the grid; `delta_lines` is positive for up (towards history).
     pub fn mouse_scroll(&mut self, col: usize, row: usize, delta_lines: i32, mods: Modifiers) {
         if self.active_mouse_mode().is_some() && !mods.shift {
-            let button = if delta_lines < 0 { 64 } else { 65 };
+            // Positive = up (wheel button 4), negative = down (button 5), as `scroll`.
+            let button = if delta_lines > 0 { 64 } else { 65 };
             for _ in 0..delta_lines.unsigned_abs().max(1) {
                 self.mouse_report(button, col, row, mods, true, false);
             }
@@ -900,6 +902,49 @@ fn encode_mouse(b: u8, col: usize, row: usize, pressed: bool, sgr: bool) -> Vec<
             (32 + row.min(222) + 1) as u8,
         ]
     }
+}
+
+/// Scroll a terminal by `lines` (positive = up, towards history). In an alternate-screen
+/// app that asked for alternate scroll (less, man), the scroll becomes arrow keys instead;
+/// those bytes are returned for the PTY.
+fn scroll_term<T: EventListener>(term: &mut Term<T>, lines: i32) -> Vec<u8> {
+    let mode = *term.mode();
+    if mode.contains(TermMode::ALT_SCREEN)
+        && mode.contains(TermMode::ALTERNATE_SCROLL)
+        && !mode.intersects(TermMode::MOUSE_MODE)
+    {
+        let modes = KeyModes {
+            app_cursor: mode.contains(TermMode::APP_CURSOR),
+            app_keypad: mode.contains(TermMode::APP_KEYPAD),
+        };
+        let key = if lines > 0 {
+            xkbcommon::xkb::keysyms::KEY_Up
+        } else {
+            xkbcommon::xkb::keysyms::KEY_Down
+        };
+        let one = input::key_to_bytes(key, None, Modifiers::default(), modes).unwrap_or_default();
+        return one.repeat(lines.unsigned_abs() as usize);
+    }
+    // `Scroll::Delta` counts lines into history, so positive scrolls up.
+    term.scroll_display(Scroll::Delta(lines));
+    Vec::new()
+}
+
+/// Selection from a drag anchored at `anchor` to `point`, covering both end cells whichever
+/// way the pointer moved (a fixed Left/Right side dropped both of them on a backwards drag).
+fn drag_selection(ty: SelectionType, anchor: Point, point: Point) -> Selection {
+    let backwards = match ty {
+        SelectionType::Block => point.column < anchor.column,
+        _ => point < anchor,
+    };
+    let (anchor_side, point_side) = if backwards {
+        (Side::Right, Side::Left)
+    } else {
+        (Side::Left, Side::Right)
+    };
+    let mut sel = Selection::new(ty, anchor, anchor_side);
+    sel.update(point, point_side);
+    sel
 }
 
 /// Current working directory of the shell running in a tab (from procfs).
@@ -1215,6 +1260,72 @@ mod tests {
         assert_eq!(cells[1].style.fg, [1.0, 0.0, 0.0, 1.0]);
         // Not bold: the colour 1 override applies.
         assert_eq!(cells[2].style.fg, [0.0, 1.0, 0.0, 1.0]);
+    }
+
+    /// Positive scroll amounts go up into history (Shift+PageUp and the wheel pass positive
+    /// for up); negative come back down.
+    #[test]
+    fn positive_scroll_goes_into_history() {
+        let mut out = Vec::new();
+        for i in 0..20 {
+            out.extend_from_slice(format!("{i}\r\n").as_bytes());
+        }
+        let mut term = term_with(&out, 10, 5);
+        assert!(scroll_term(&mut term, 3).is_empty());
+        assert_eq!(term.grid().display_offset(), 3);
+        scroll_term(&mut term, -1);
+        assert_eq!(term.grid().display_offset(), 2);
+        // In less/man (alternate screen + alternate scroll) up becomes Up arrows.
+        let mut term = term_with(b"\x1b[?1049h\x1b[?1007h", 10, 5);
+        assert_eq!(scroll_term(&mut term, 2), b"\x1b[A\x1b[A".to_vec());
+        assert_eq!(scroll_term(&mut term, -1), b"\x1b[B".to_vec());
+    }
+
+    /// Dragging backwards selects both the anchor cell and the cell under the pointer.
+    #[test]
+    fn backwards_drag_keeps_both_end_cells() {
+        use alacritty_terminal::index::Line;
+        let mut term = term_with(b"abcdefgh", 10, 2);
+        let at = |c| Point::new(Line(0), Column(c));
+        let mut text = |ty, a, p| {
+            term.selection = Some(drag_selection(ty, at(a), at(p)));
+            term.selection_to_string().unwrap_or_default()
+        };
+        assert_eq!(text(SelectionType::Simple, 2, 5), "cdef");
+        assert_eq!(text(SelectionType::Simple, 5, 2), "cdef");
+        assert_eq!(text(SelectionType::Simple, 5, 4), "ef");
+        assert_eq!(text(SelectionType::Block, 5, 2), "cdef");
+        assert_eq!(text(SelectionType::Simple, 3, 3), "d");
+    }
+
+    /// A background tab's OSC 52 clipboard read is answered by the paste it triggered, not
+    /// typed into the active tab.
+    #[test]
+    fn clipboard_read_reply_goes_to_requesting_tab() {
+        let sink: Arc<dyn EventSink> = Arc::new(|_| {});
+        let config = TerminalConfig {
+            shell: Some("/bin/sh".into()),
+            shell_args: vec!["-c".into(), "sleep 5".into()],
+            osc52_read: true,
+            ..Default::default()
+        };
+        let mut tabs = TerminalTabs::new(config, sink, 40, 5, 8.0, 16.0).unwrap();
+        tabs.new_tab().unwrap();
+        assert_eq!(tabs.active_index(), 1);
+        let replied = Arc::new(std::sync::Mutex::new(None));
+        let formatter: ClipboardFormatter = {
+            let replied = replied.clone();
+            Arc::new(move |text: &str| {
+                *replied.lock().unwrap() = Some(text.to_string());
+                String::new()
+            })
+        };
+        let background = tabs.tabs[0].id;
+        tabs.handle_event(TermEvent::ClipboardLoad(background, formatter));
+        assert!(tabs.wants_clipboard());
+        tabs.paste("secret");
+        assert_eq!(replied.lock().unwrap().as_deref(), Some("secret"));
+        assert!(!tabs.wants_clipboard());
     }
 
     #[test]
