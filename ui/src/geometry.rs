@@ -116,6 +116,10 @@ pub const TRANSPARENT: Color = [0.0, 0.0, 0.0, 0.0];
 /// Parse `#rrggbb` or `#rrggbbaa`.
 pub fn parse_color(hex: &str) -> Option<Color> {
     let hex = hex.trim().strip_prefix('#')?;
+    // Byte slicing below needs ASCII ("#aéééb" has hex length but would panic).
+    if !hex.is_ascii() {
+        return None;
+    }
     let (r, g, b, a) = match hex.len() {
         6 => (
             u8::from_str_radix(&hex[0..2], 16).ok()?,
@@ -151,6 +155,12 @@ pub fn format_color(c: Color) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_ascii_colour_is_rejected_not_a_panic() {
+        assert_eq!(parse_color("#a\u{e9}\u{e9}\u{e9}b"), None);
+        assert!(parse_color("#00d4ff").is_some());
+    }
 
     #[test]
     fn parses_hex_colors() {
