@@ -2024,6 +2024,7 @@ mod tests {
             timeout_ms: Some(0),
             progress: None,
             transient: false,
+            resident: false,
             desktop_entry: None,
             created: Instant::now(),
             wall_time: 0,
