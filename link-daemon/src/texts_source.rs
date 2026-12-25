@@ -655,10 +655,9 @@ mod tests {
 
     #[test]
     fn records_parse_from_both_engines() {
-        let c: Conversation = serde_json::from_value(
-            json!({"id": "1", "name": "Sam", "unread": true, "rcs": true}),
-        )
-        .unwrap();
+        let c: Conversation =
+            serde_json::from_value(json!({"id": "1", "name": "Sam", "unread": true, "rcs": true}))
+                .unwrap();
         assert_eq!(c.unread, 1);
         let t = link_proto::Thread {
             id: "7".into(),

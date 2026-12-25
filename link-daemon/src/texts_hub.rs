@@ -316,8 +316,9 @@ impl Hub {
                     .and_then(|i| conv.names.get(i))
                     .filter(|n| !n.is_empty())
                     .cloned()
+                    // One-to-one: the other person is the conversation.
                     .unwrap_or_else(|| {
-                        if conv.group || m.sender.is_empty() {
+                        if !conv.group || m.sender.is_empty() {
                             conv.name.clone()
                         } else {
                             m.sender.clone()
@@ -406,18 +407,17 @@ impl Hub {
     // -- attachments ----------------------------------------------------------------------------
 
     fn attachment_path(&self, k: SourceKind, a: &Attachment) -> PathBuf {
-        let safe: String = a
-            .id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .take(80)
-            .collect();
+        let safe: String =
+            a.id.chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .take(80)
+                .collect();
         let ext = Path::new(&a.name)
             .extension()
             .map(|e| e.to_string_lossy().to_string())
@@ -439,7 +439,13 @@ impl Hub {
             return Ok(p);
         }
         let key = format!("{}:{id}", k.as_str());
-        if !self.0.fetching.lock().expect("fetching").insert(key.clone()) {
+        if !self
+            .0
+            .fetching
+            .lock()
+            .expect("fetching")
+            .insert(key.clone())
+        {
             anyhow::bail!("already downloading");
         }
         let res = self.fetch(k, &message, a).await;
@@ -504,6 +510,14 @@ impl Hub {
         }
     }
 
+    /// A raw command to the sidecar, fire and forget (tests, debugging).
+    pub async fn google_send_raw(&self, cmd: Value) -> bool {
+        match &self.0.google {
+            Some(g) => g.texts.send(cmd).await,
+            None => false,
+        }
+    }
+
     fn google(&self) -> anyhow::Result<&Texts> {
         self.0
             .google
@@ -563,7 +577,12 @@ impl Hub {
                 let before = self.before(k, &conv, &req["before"])?;
                 if self
                     .cache()
-                    .page(k, &conv, before.as_ref().map(|b| (b.time, b.id.as_str())), limit)
+                    .page(
+                        k,
+                        &conv,
+                        before.as_ref().map(|b| (b.time, b.id.as_str())),
+                        limit,
+                    )
                     .is_some()
                 {
                     if before.is_none() {
@@ -578,7 +597,10 @@ impl Hub {
                     return Ok(self.page_reply(k, &conv, before.as_ref(), limit, true));
                 }
                 let page = src.messages(conv.clone(), limit, before.clone()).await?;
-                let anchor = before.as_ref().map(|b| b.id.as_str()).filter(|s| !s.is_empty());
+                let anchor = before
+                    .as_ref()
+                    .map(|b| b.id.as_str())
+                    .filter(|s| !s.is_empty());
                 self.cache()
                     .put_page(k, &conv, &page.messages, page.more, anchor);
                 self.auto_download(k, &page.messages);
@@ -668,13 +690,8 @@ impl Hub {
                 ) else {
                     anyhow::bail!("texts.react needs conversation, message and emoji");
                 };
-                src.react(
-                    conv.into(),
-                    msg.into(),
-                    emoji.into(),
-                    req["remove"] == true,
-                )
-                .await?;
+                src.react(conv.into(), msg.into(), emoji.into(), req["remove"] == true)
+                    .await?;
                 json!({"ok": true, "source": k.as_str()})
             }
             "download" => {
@@ -694,7 +711,9 @@ impl Hub {
                 let ok = self.google()?.send(json!({"cmd": "pair_google", "id": "pair", "cookies": req["cookies"], "botguard": req["botguard"], "auth_user": req["auth_user"]})).await;
                 json!({"ok": ok})
             }
-            "pair_qr" => json!({"ok": self.google()?.send(json!({"cmd": "pair", "id": "pair"})).await}),
+            "pair_qr" => {
+                json!({"ok": self.google()?.send(json!({"cmd": "pair", "id": "pair"})).await})
+            }
             other => anyhow::bail!("unknown texts command {other}"),
         })
     }

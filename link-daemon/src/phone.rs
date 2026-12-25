@@ -347,8 +347,14 @@ impl Phone {
 
     /// Offer a file to the laptop (`file.offer`; chunks follow its `file.accept`).
     pub async fn send_file(&self, name: &str, data: Vec<u8>) -> String {
+        self.send_file_as(&crate::store::random_hex(16), name, data)
+            .await
+    }
+
+    /// Offer a file under a given `xfer_id` (the answer to the laptop's `file.get`).
+    pub async fn send_file_as(&self, xfer: &str, name: &str, data: Vec<u8>) -> String {
         use sha2::Digest;
-        let xfer = crate::store::random_hex(16);
+        let xfer = xfer.to_string();
         let offer = link_proto::FileOffer {
             xfer_id: xfer.clone(),
             name: name.into(),

@@ -239,7 +239,17 @@ impl Cache {
                  ON CONFLICT(source,id) DO UPDATE SET message=excluded.message, idx=excluded.idx,
                    mime=excluded.mime, size=excluded.size, name=excluded.name,
                    path=COALESCE(path, excluded.path), key=COALESCE(excluded.key, key)",
-                params![s, a.id, m.id, i as i64, a.mime, a.size as i64, a.name, a.path, a.key],
+                params![
+                    s,
+                    a.id,
+                    m.id,
+                    i as i64,
+                    a.mime,
+                    a.size as i64,
+                    a.name,
+                    a.path,
+                    a.key
+                ],
             );
         }
         match old {
@@ -605,7 +615,13 @@ mod tests {
         assert_eq!(ids, ["m4", "m5", "m6"]);
         assert!(back.more);
         // Paging by time only (ms) works the same.
-        assert_eq!(c.page(Google, "c", Some((70, "")), 3).unwrap().messages.len(), 3);
+        assert_eq!(
+            c.page(Google, "c", Some((70, "")), 3)
+                .unwrap()
+                .messages
+                .len(),
+            3
+        );
         // A page that would cross the unchained m4 is not served from the cache.
         assert!(c.page(Google, "c", Some((60, "m6")), 3).is_none());
         // The start of history: m1..m3, no more.
@@ -621,9 +637,18 @@ mod tests {
         c.put_message(Google, &msg("m11", 110));
         assert!(c.page(Google, "c", Some((120, "")), 2).is_none());
         // Until a refresh of the newest page chains it.
-        let p4: Vec<Msg> = [9, 11].iter().map(|i| msg(&format!("m{i}"), i * 10)).collect();
+        let p4: Vec<Msg> = [9, 11]
+            .iter()
+            .map(|i| msg(&format!("m{i}"), i * 10))
+            .collect();
         c.put_page(Google, "c", &p4, true, None);
-        assert_eq!(c.page(Google, "c", Some((120, "")), 2).unwrap().messages.len(), 2);
+        assert_eq!(
+            c.page(Google, "c", Some((120, "")), 2)
+                .unwrap()
+                .messages
+                .len(),
+            2
+        );
     }
 
     #[test]

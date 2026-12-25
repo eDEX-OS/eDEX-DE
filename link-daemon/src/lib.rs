@@ -664,9 +664,9 @@ impl Manager {
     }
 
     fn update_phone_texts(&self) {
-        let ready = self
-            .first_fp()
-            .is_some_and(|fp| self.active.contains_key(&fp) && self.peer_texts.get(&fp) == Some(&true));
+        let ready = self.first_fp().is_some_and(|fp| {
+            self.active.contains_key(&fp) && self.peer_texts.get(&fp) == Some(&true)
+        });
         self.phone_texts.send_if_modified(|v| {
             let changed = *v != ready;
             *v = ready;

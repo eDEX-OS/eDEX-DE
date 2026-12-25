@@ -122,7 +122,9 @@ impl Files {
     fn target(&self, o: &FileOffer) -> (PathBuf, String) {
         match self.expected.get(&o.xfer_id) {
             Some(dest) => (
-                dest.parent().map(Path::to_path_buf).unwrap_or_else(|| self.dir()),
+                dest.parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| self.dir()),
                 dest.file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| safe_name(&o.name)),
