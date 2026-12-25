@@ -58,8 +58,24 @@ pub fn hypr_color(c: &str) -> String {
     }
 }
 
-fn lua_str(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+/// A Lua string literal. Control characters (a newline from a hand-edited config, say) are
+/// escaped too: a raw one would end the literal and break the whole generated file.
+pub(crate) fn lua_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_ascii_control() => out.push_str(&format!("\\{:03}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Render `generated.lua`.
@@ -477,6 +493,22 @@ mod tests {
             .contains("pcall(require, \"edex\")"));
         std::fs::write(&p, "-- mine\n").unwrap();
         assert!(!refresh_entry_point(dir.path(), ENTRY_POINT).unwrap());
+    }
+
+    #[test]
+    fn hand_edited_strings_cannot_break_the_lua() {
+        let mut c = Config::default();
+        c.input.kb_options = "caps:escape\ngrp:alt_shift_toggle".into();
+        c.input.kb_variant = "a\\\"b\u{1}".into();
+        let lua = render_lua(&c, &LookExport::default());
+        assert!(
+            lua.contains(r#"kb_options = "caps:escape\ngrp:alt_shift_toggle""#),
+            "{lua}"
+        );
+        assert!(lua.contains(r#"kb_variant = "a\\\"b\001""#), "{lua}");
+        assert!(lua
+            .lines()
+            .any(|l| l.trim_start().starts_with("input = {") && l.ends_with("} },")));
     }
 
     #[test]
