@@ -38,7 +38,7 @@ impl RawWorkspaceRef {
 
 /// A workspace id, from Hyprland's or derived from the name when it is missing: normal
 /// workspaces are named by their number; special ones get a stable negative id.
-fn ws_id(id: Option<i32>, name: &str) -> i32 {
+pub(crate) fn ws_id(id: Option<i32>, name: &str) -> i32 {
     if let Some(id) = id {
         return id;
     }
