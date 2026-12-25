@@ -105,6 +105,8 @@ impl CommandRunner for RealRunner {
 pub struct FakeRunner {
     responses: Mutex<HashMap<String, Output>>,
     pub calls: Mutex<Vec<String>>,
+    /// What each `run_with_stdin` call wrote to stdin, in order.
+    pub stdins: Mutex<Vec<String>>,
 }
 
 impl FakeRunner {
@@ -135,6 +137,10 @@ impl FakeRunner {
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
+
+    pub fn stdins(&self) -> Vec<String> {
+        self.stdins.lock().unwrap().clone()
+    }
 }
 
 impl CommandRunner for FakeRunner {
@@ -156,7 +162,8 @@ impl CommandRunner for FakeRunner {
             }))
     }
 
-    fn run_with_stdin(&self, program: &str, args: &[&str], _stdin: &str) -> Result<Output> {
+    fn run_with_stdin(&self, program: &str, args: &[&str], stdin: &str) -> Result<Output> {
+        self.stdins.lock().unwrap().push(stdin.to_string());
         self.run(program, args)
     }
 }
