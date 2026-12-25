@@ -479,7 +479,9 @@ mod tests {
         assert_eq!(at(8.0 + 35.0), 2);
         // The "a" sits at columns 6..7.
         assert_eq!(at(8.0 + 61.0), 3);
-        assert_eq!(at(8.0 + 64.0), 4);
+        assert_eq!(at(8.0 + 64.0), 3);
+        // Right half of the "a": after it.
+        assert_eq!(at(8.0 + 66.0), 4);
         assert_eq!(at(1000.0), 6);
     }
 

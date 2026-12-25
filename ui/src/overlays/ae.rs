@@ -2813,11 +2813,12 @@ mod tests {
     fn scroll_to_block_centres_it_and_clamps() {
         let ae = AetherisView::default();
         // Three blocks, the last at the bottom; a 100 px view over 400 px of content.
-        *ae.block_spans.borrow_mut() = vec![(250.0, 150.0), (60.0, 180.0), (0.0, 50.0)];
+        *ae.block_spans.borrow_mut() = vec![(320.0, 80.0), (60.0, 180.0), (0.0, 50.0)];
         ae.transcript_h.set(100.0);
         ae.scroll_max.set(300.0);
         assert_eq!(scroll_to_block(&ae, 1), Some(60.0 + 90.0 - 50.0));
         assert_eq!(scroll_to_block(&ae, 2), Some(0.0));
+        // Centring the top block would need 310: clamped to the end.
         assert_eq!(scroll_to_block(&ae, 0), Some(300.0));
         assert_eq!(scroll_to_block(&ae, 3), None);
     }
