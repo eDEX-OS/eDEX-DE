@@ -376,15 +376,16 @@ pub fn wireguard_create(r: &dyn CommandRunner, spec: &WireguardSpec) -> Result<S
     Ok(out.stdout.trim().to_string())
 }
 
-/// Turn NetworkManager's automatic activation of a connection on or off.
-pub fn connection_autoconnect(r: &dyn CommandRunner, name: &str, on: bool) -> Result<()> {
+/// Turn NetworkManager's automatic activation of a connection on or off. `key` is a UUID
+/// (preferred: names can repeat) or a name.
+pub fn connection_autoconnect(r: &dyn CommandRunner, key: &str, on: bool) -> Result<()> {
     r.run_ok(
         "nmcli",
         &[
             "connection",
             "modify",
-            "id",
-            name,
+            selector(key),
+            key,
             "connection.autoconnect",
             if on { "yes" } else { "no" },
         ],
@@ -687,5 +688,19 @@ mod tests {
             &"nmcli connection modify id ProtonVPN-Seattle connection.autoconnect no".to_string()
         ));
         assert!(calls.contains(&"nmcli connection down id ProtonVPN-Seattle".to_string()));
+    }
+
+    #[test]
+    fn autoconnect_targets_the_uuid_when_given_one() {
+        let r = FakeRunner::default().with("nmcli", "");
+        connection_autoconnect(&r, "11111111-2222-3333-4444-555555555555", true).unwrap();
+        connection_autoconnect(&r, "Home VPN", false).unwrap();
+        assert_eq!(
+            r.calls(),
+            vec![
+                "nmcli connection modify uuid 11111111-2222-3333-4444-555555555555 connection.autoconnect yes".to_string(),
+                "nmcli connection modify id Home VPN connection.autoconnect no".to_string(),
+            ]
+        );
     }
 }
