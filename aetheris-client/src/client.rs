@@ -175,9 +175,28 @@ struct ThreadsBody {
 
 #[derive(Deserialize)]
 struct EventsBody {
+    #[serde(deserialize_with = "lenient_events")]
     events: Vec<Event>,
     #[serde(default)]
     more: bool,
+}
+
+/// A list of events where one this client can't read is skipped (as the stream does), instead of
+/// failing the whole page.
+fn lenient_events<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<Event>, D::Error> {
+    let raw = Option::<Vec<Value>>::deserialize(d)?.unwrap_or_default();
+    Ok(raw
+        .into_iter()
+        .filter_map(|v| match serde_json::from_value::<Event>(v) {
+            Ok(e) => Some(e),
+            Err(e) => {
+                tracing::debug!("aetheris: skipping an unreadable event: {e}");
+                None
+            }
+        })
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -364,6 +383,7 @@ impl Client {
         }
         #[derive(Deserialize)]
         struct B {
+            #[serde(deserialize_with = "lenient_events")]
             events: Vec<Event>,
         }
         Ok(self.get_json::<B>(&path)?.events)
@@ -639,6 +659,19 @@ mod tests {
             status_error(500, " oops \n"),
             Error::Http(500, "oops".into())
         );
+    }
+
+    #[test]
+    fn one_odd_event_does_not_fail_the_page() {
+        let body: EventsBody = serde_json::from_str(
+            r#"{"events":[{"id":1,"ts":1.0,"thread":"main","kind":"message","data":{}},
+                {"id":2,"ts":null,"thread":"main","kind":"message"},
+                {"id":3,"ts":3.0,"thread":"main","kind":"notice","data":{}}],"more":true}"#,
+        )
+        .unwrap();
+        let ids: Vec<_> = body.events.iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![Some(1), Some(3)]);
+        assert!(body.more);
     }
 
     #[test]
