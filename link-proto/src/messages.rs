@@ -131,6 +131,8 @@ messages! {
     LinkPolicy(LinkPolicy) = "link.policy", reliable = false;
     LinkP2pOffer(P2pOffer) = "link.p2p.offer", reliable = false;
     LinkP2pResult(OkResult) = "link.p2p.result", reliable = false;
+    LinkP2pRequest(P2pRequest) = "link.p2p.request", reliable = false;
+    LinkP2pClose(Empty) = "link.p2p.close", reliable = false;
     PairRequest(PairRequest) = "pair.request", reliable = false;
     PairResult(PairResult) = "pair.result", reliable = false;
     PairRevoke(Empty) = "pair.revoke", reliable = true;
@@ -228,6 +230,9 @@ pub struct LinkCandidates {
     pub bt: Option<BtCandidate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<RelayCandidate>,
+    /// v1.2: the laptop's address on a Wi-Fi Direct group or the phone's hotspot (§6.4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub p2p: Vec<HostPort>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -255,6 +260,13 @@ pub struct P2pOffer {
     pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+}
+
+/// §6.4 (v1.2): laptop asks the phone to raise a LocalOnlyHotspot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct P2pRequest {
+    /// `hotspot`
+    pub mode: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

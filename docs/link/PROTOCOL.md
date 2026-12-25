@@ -1,4 +1,4 @@
-# eDEX Link protocol — version 1 (FROZEN; current text v1.1)
+# eDEX Link protocol — version 1 (FROZEN; current text v1.2)
 
 The wire contract between the laptop (`edex-linkd`, eDEX-DE) and the phone (eDEX Launcher module
 `:edex:link`). It is the only cross-repo contract. **v1 is frozen**: changes are made by proposing
@@ -111,6 +111,9 @@ frames. A receiver MUST close the link on a larger length, an unknown kind or in
 
 - `ping` `{"n": <u32>}` → `pong` `{"n": same}`, unsequenced. Interval: **25 s** while active, **240 s**
   idle (the phone decides, see `link.policy`); a link with no frames for **2 intervals + 5 s** is dead.
+  *v1.2:* the phone sends `link.policy` again whenever its interval changes (25 s while the screen is
+  on, a transfer runs or a feature message moved in the last 2 minutes; 240 s otherwise), and the
+  laptop's dead-link timer follows the latest `keepalive_s` of that link.
 - `ack` `{}`: unsequenced, carries only the envelope's `ack`.
 
 ## 6. Links and the active link
@@ -165,6 +168,18 @@ WebSocket the bytes are the normal TLS stream, so the relay only sees ciphertext
   always dials, the laptop always listens).
 - `link.p2p.result` `{"ok":true}` or `{"ok":false,"error":"…"}`. The group is torn down after 60 s
   without bulk traffic.
+- *v1.2:*
+  - For `mode: "p2p"` the phone joins the group and dials the offer's `host`:`port`.
+  - `link.p2p.request` (laptop → phone) `{"mode":"hotspot"}`: the laptop can't raise a group (or the
+    phone answered the p2p offer with `ok:false`); the phone raises a LocalOnlyHotspot and answers
+    with `link.p2p.offer` `mode: "hotspot"`, or `link.p2p.result` `ok:false`.
+  - After joining a hotspot the laptop sends `link.candidates` with a `p2p` list
+    (`[{"host":"…","port":47820}]`): its address on that network. Older phones ignore the key.
+  - `link.p2p.close` (either side) `{}`: tear the group/hotspot down now (bulk finished or 60 s idle).
+  - The bulk rule (§6.5): a file larger than `bulk_max_bt_bytes` doesn't start while `bt` is the only
+    fast-enough link; the sender first raises p2p (or the hotspot), then tries the relay, and only
+    then trickles over `bt`. Chunks go on the fastest authenticated link (p2p > lan > tailnet > relay >
+    bt).
 
 ### 6.5 Policy
 
@@ -220,6 +235,8 @@ shown as 6 digits with leading zeros (`fp_*_raw` = the 32-byte digests).
 | `link.use` | L→P | – | `{"link":"lan"}` |
 | `link.policy` | P→L | – | §6.5 |
 | `link.p2p.offer` / `link.p2p.result` | both | – | §6.4 |
+| `link.p2p.request` | L→P | – | §6.4 (v1.2) `{"mode":"hotspot"}` |
+| `link.p2p.close` | both | – | §6.4 (v1.2) `{}` |
 | `pair.request` / `pair.result` | – | – | §7.2 |
 | `pair.revoke` | both | ✓ | `{}` |
 | `error` | both | – | `{"code":"proto|bad_frame|unsupported|internal","message":"…","ref":<seq>}` |
@@ -336,4 +353,7 @@ Both implementations run all vectors in their unit tests.
 - **v1.1** (2026-12-20): §10.4 states that the relay sends `peer` messages on a rendezvous as on
   `join`, and that the phone waits for `present: true` before TLS. Clarification only; no wire or
   vector change.
+- **v1.2** (2026-12-24): additive. `link.p2p.request`, `link.p2p.close`, the `p2p` candidates key,
+  dialing the offer's host for `mode:"p2p"`, the bulk rule wording (§6.4), and `link.policy` resent on
+  keepalive changes (§5.4). `proto` stays 1; older peers ignore the new types and key.
 
