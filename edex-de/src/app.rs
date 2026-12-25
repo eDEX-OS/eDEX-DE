@@ -1862,6 +1862,7 @@ impl App {
                     }
                 }
                 crate::aetheris::presence_tick(self);
+                crate::link::tick(self);
                 crate::updater::tick(self);
                 crate::aetheris::retry_tick(self);
                 crate::notes::autosave(self, false);
@@ -1978,6 +1979,7 @@ impl App {
                     if let Some(s) = &self.notif_server {
                         s.emit_closed(id, notifications::server::CLOSE_EXPIRED);
                     }
+                    crate::link::toast_closed(self, platform, id, false);
                 }
                 if self.state.osd.is_some() && osd_expired(&self.state, now) {
                     self.state.osd = None;
@@ -2192,6 +2194,10 @@ impl App {
     /// terminal as a bracketed paste): clipboard pastes and Wispr Flow dictation.
     /// `false` when nothing focused takes text (an overlay without a text input).
     pub fn insert_text(&mut self, text: &str) -> bool {
+        if crate::link::replying(self) {
+            crate::link::reply_paste(self, text);
+            return true;
+        }
         if self.state.overlay.is_some() {
             let taken = crate::overlays::paste(self, text);
             self.mark_overlay_dirty();

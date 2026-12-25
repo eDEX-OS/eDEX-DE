@@ -68,8 +68,13 @@ fn toast_height(
     } else {
         line * 1.4 + 10.0
     };
-    // app name + summary, body, actions, padding
-    6.0 + line * 2.0 + 4.0 + n as f32 * lh + actions + 10.0
+    let reply = if toast.reply.is_some() {
+        line * 1.5 + 8.0
+    } else {
+        0.0
+    };
+    // app name + summary, body, reply box, actions, padding
+    6.0 + line * 2.0 + 4.0 + n as f32 * lh + reply + actions + 10.0
 }
 
 pub fn draw(ctx: &mut Ctx, area: Rect, state: &ShellState) {
@@ -138,7 +143,8 @@ pub fn draw(ctx: &mut Ctx, area: Rect, state: &ShellState) {
     for (toast, p, leaving) in list {
         let mark = ctx.scene.mark();
         let hits_before = ctx.hits.len();
-        let h = draw_toast(ctx, toast, x, y);
+        let icon = toast.icon.as_ref().and_then(|k| state.icons.get(k));
+        let h = draw_toast(ctx, toast, icon, x, y);
         if leaving {
             ctx.hits.truncate(hits_before);
         }
@@ -148,7 +154,13 @@ pub fn draw(ctx: &mut Ctx, area: Rect, state: &ShellState) {
 }
 
 /// Draw one toast with its top-left at (`x`, `y`); returns its height.
-fn draw_toast(ctx: &mut Ctx, toast: &crate::state::ToastView, x: f32, y: f32) -> f32 {
+fn draw_toast(
+    ctx: &mut Ctx,
+    toast: &crate::state::ToastView,
+    icon: Option<&std::sync::Arc<crate::scene::ImageData>>,
+    x: f32,
+    y: f32,
+) -> f32 {
     let t = ctx.theme;
     let line = ctx.line();
     let h = toast_height(toast, ctx.metrics, line);
@@ -162,8 +174,21 @@ fn draw_toast(ctx: &mut Ctx, toast: &crate::state::ToastView, x: f32, y: f32) ->
     ctx.scene.fill(Rect::new(r.x, r.y, 3.0, r.h), accent);
     ctx.hits.push(r, HitTarget::Toast(toast.id));
     let s = ctx.small();
+    // The app icon (phone notifications carry theirs) before the app name.
+    let name_x = match icon {
+        Some(img) => {
+            let side = (line - 2.0).max(8.0);
+            ctx.scene.image(
+                Rect::new(r.x + 12.0, r.y + 6.0 + (line - side) / 2.0, side, side),
+                img,
+                crate::scene::ImageOptions::icon(),
+            );
+            r.x + 12.0 + side + 6.0
+        }
+        None => r.x + 12.0,
+    };
     ctx.scene.text_bold(
-        Rect::new(r.x + 12.0, r.y + 6.0, r.w - 40.0, line),
+        Rect::new(name_x, r.y + 6.0, r.right() - 28.0 - name_x, line),
         s,
         accent,
         Align::Left,
@@ -191,6 +216,33 @@ fn draw_toast(ctx: &mut Ctx, toast: &crate::state::ToastView, x: f32, y: f32) ->
             toast.body.clone(),
         );
         by += body_h;
+    }
+    if let Some((text, caret)) = &toast.reply {
+        // The inline reply box (keys go to the toast while it is open).
+        let br = Rect::new(r.x + 12.0, by + 6.0, r.w - 24.0, line * 1.5);
+        ctx.scene
+            .panel(br, with_alpha(t.border, 0.08), t.border, 1.0, 0.3);
+        let shown = if text.is_empty() {
+            "type a reply, Enter sends".to_string()
+        } else {
+            let mut v = text.clone();
+            let at = (*caret).min(v.len());
+            let at = if v.is_char_boundary(at) { at } else { v.len() };
+            v.insert(at, '\u{258f}');
+            v
+        };
+        ctx.scene.text_aligned(
+            Rect::new(br.x + 8.0, br.y + line * 0.25, br.w - 16.0, line),
+            s,
+            if text.is_empty() {
+                t.text_dim
+            } else {
+                t.text_primary
+            },
+            Align::Left,
+            shown,
+        );
+        by += line * 1.5 + 8.0;
     }
     if !toast.actions.is_empty() {
         let mut ax = r.x + 12.0;

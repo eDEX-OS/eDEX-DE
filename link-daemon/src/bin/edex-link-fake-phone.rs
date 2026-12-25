@@ -2,7 +2,9 @@
 //!
 //!   edex-link-fake-phone pair '<edexlink://pair?… URI>'   pair (state in ~/.cache/edex-link-fake-phone.json)
 //!   edex-link-fake-phone run <host> [port]                connect, send battery + a notification,
-//!                                                          print everything the laptop sends
+//!                                                          print everything the laptop sends;
+//!                                                          stdin lines `<type> <json>` are sent too
+//!   EDEX_LINK_FAKE_PHONE_STATE=<file> keeps the pairing elsewhere (isolated tests)
 
 use std::time::Duration;
 
@@ -10,6 +12,9 @@ use link_daemon::phone::{pair, Phone, PhonePairing};
 use link_proto::{Battery, Message, Notification};
 
 fn state_path() -> std::path::PathBuf {
+    if let Ok(p) = std::env::var("EDEX_LINK_FAKE_PHONE_STATE") {
+        return p.into();
+    }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     std::path::PathBuf::from(home).join(".cache/edex-link-fake-phone.json")
 }
@@ -179,6 +184,30 @@ async fn session(
                 actions: vec![],
             }))
             .await;
+        // Lines on stdin are sent as feature messages: `<type> <json body>`, e.g.
+        // `call.state {"state":"ringing","name":"Sam"}` (scripted interop tests).
+        let p2 = phone.clone();
+        tokio::spawn(async move {
+            use tokio::io::AsyncBufReadExt;
+            let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let (t, body) = line.split_once(' ').unwrap_or((line, "{}"));
+                match serde_json::from_str(body)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|b| Message::from_parts(t, b).map_err(anyhow::Error::from))
+                {
+                    Ok(m) => {
+                        p2.send(m).await;
+                        println!("-> {t}");
+                    }
+                    Err(e) => eprintln!("bad line {line:?}: {e}"),
+                }
+            }
+        });
         println!("sent battery + notification; waiting for messages (Ctrl+C to stop)");
         while let Some(m) = rx.recv().await {
             let (t, b) = m.to_parts();

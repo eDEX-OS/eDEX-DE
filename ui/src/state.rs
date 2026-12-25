@@ -116,6 +116,8 @@ pub struct MediaView {
     pub length: Option<f64>,
     /// Key into `ShellState::icons` of the album art, when there is one.
     pub art: Option<String>,
+    /// A phone media session (its id) rather than a laptop player: the controls go to the phone.
+    pub phone: Option<String>,
 }
 
 /// A status notifier (tray) item.
@@ -391,6 +393,93 @@ pub struct LinkMessage {
     pub time: i64,
 }
 
+/// A phone notification mirrored on the laptop (newest first in [`LinkView::notifs`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkNotif {
+    /// The phone's notification key (updates and removals use it).
+    pub key: String,
+    pub pkg: String,
+    pub app: String,
+    pub title: String,
+    pub text: String,
+    /// Posted on the phone (ms since the epoch).
+    pub time: i64,
+    /// Key into `ShellState::icons` of the app icon, when the phone sent one.
+    pub icon: Option<String>,
+    pub actions: Vec<LinkNotifAction>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkNotifAction {
+    pub id: String,
+    pub title: String,
+    /// Takes text (an inline reply).
+    pub input: bool,
+}
+
+/// A file transfer with the phone (from the daemon's `file.*` events).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkTransfer {
+    pub xfer_id: String,
+    pub name: String,
+    /// Phone → laptop.
+    pub incoming: bool,
+    pub size: u64,
+    /// Bytes the receiver holds.
+    pub done: u64,
+    /// `active`, `done`, `failed`, `rejected` or `cancelled`.
+    pub state: String,
+    /// Where a received file was saved.
+    pub path: Option<String>,
+}
+
+impl LinkTransfer {
+    /// 0..1
+    pub fn progress(&self) -> f32 {
+        if self.size == 0 {
+            return if self.state == "done" { 1.0 } else { 0.0 };
+        }
+        (self.done as f64 / self.size as f64).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// A media session playing on the phone (`media.state`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkMediaSession {
+    pub id: String,
+    pub app: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub playing: bool,
+    pub position_ms: i64,
+    pub duration_ms: i64,
+    /// What the session supports: `play`, `pause`, `next`, `prev`, `seek`.
+    pub can: Vec<String>,
+}
+
+/// The phone's `status.device`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkDevice {
+    /// `wifi`, `cell` or `none`.
+    pub network: String,
+    /// 0-4.
+    pub signal: u8,
+    pub carrier: String,
+    pub dnd: bool,
+    /// `normal`, `vibrate` or `silent`.
+    pub ringer: String,
+}
+
+/// The phone's call state (`call.state`), while not idle.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkCall {
+    /// `ringing` or `offhook`.
+    pub state: String,
+    pub name: Option<String>,
+    pub number: Option<String>,
+}
+
 /// What the PHONE panel and the Link app show (filled from `edex-linkd`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LinkView {
@@ -419,7 +508,22 @@ pub struct LinkView {
     pub caret: usize,
     /// One line of feedback ("sent", "file received …", errors).
     pub status: String,
+    /// The phone rings because we asked it to (find my phone).
     pub ringing: bool,
+    /// Mirrored phone notifications, newest first (at most 50).
+    pub notifs: Vec<LinkNotif>,
+    /// File transfers, newest first (finished ones stay until 20 are listed).
+    pub transfers: Vec<LinkTransfer>,
+    /// Media sessions on the phone.
+    pub media: Vec<LinkMediaSession>,
+    /// Network, signal, do-not-disturb and ringer of the phone.
+    pub device: Option<LinkDevice>,
+    /// The phone reports it is ringing (`find.state`).
+    pub phone_ringing: bool,
+    /// The phone made this laptop ring (find my laptop).
+    pub laptop_ringing: bool,
+    /// A call on the phone (ringing or in progress).
+    pub call: Option<LinkCall>,
 }
 
 /// The "+" menu of a classic side panel: the panels that can be added (ids).
@@ -653,6 +757,10 @@ pub struct ToastView {
     pub urgency: u8,
     pub progress: f32,
     pub actions: Vec<(String, String)>,
+    /// Key into `ShellState::icons` of the notification's icon (phone app icons).
+    pub icon: Option<String>,
+    /// An inline reply being typed in this toast: the text so far and the caret (byte offset).
+    pub reply: Option<(String, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

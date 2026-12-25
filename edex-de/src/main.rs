@@ -15,6 +15,7 @@ mod icons;
 mod input;
 mod ipc_handler;
 mod link;
+mod link_logic;
 mod notes;
 mod overlays;
 mod panels;

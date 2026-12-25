@@ -127,6 +127,9 @@ pub fn sync_toasts(app: &mut App) {
             },
             progress: n.progress.unwrap_or(-1.0),
             actions: n.actions.clone(),
+            icon: (!n.icon.is_empty() && app.state.icons.contains_key(&n.icon))
+                .then(|| n.icon.clone()),
+            reply: crate::link::reply_for(&app.link, n.id),
         })
         .collect();
     if app.state.animations {

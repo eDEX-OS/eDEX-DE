@@ -1,7 +1,8 @@
 //! The control socket (`$XDG_RUNTIME_DIR/edex-link.sock`, mode 0600): JSON lines.
 //!
 //! Requests: `{"cmd":"status"}`, `{"cmd":"pair.start"}`, `{"cmd":"pair.confirm"}`,
-//! `{"cmd":"pair.reject"}`, `{"cmd":"unpair"}`, `{"cmd":"send","t":"find.ring","b":{"on":true}}`.
+//! `{"cmd":"pair.reject"}`, `{"cmd":"unpair"}`, `{"cmd":"send","t":"find.ring","b":{"on":true}}`,
+//! `{"cmd":"find.stop"}` (stop "find my laptop" ringing here).
 //! Each gets one JSON answer line. `{"cmd":"subscribe"}` turns the connection into an event
 //! stream (`{"event":"phone","t":…,"b":…}`, `link`, `pair.sas`, `paired`, `unpaired`, …).
 

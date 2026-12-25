@@ -74,6 +74,7 @@ use wayland_protocols::wp::{
 
 pub use events::{button, KeyInput, Modifiers, OutputInfo, PlatformEvent};
 pub use smithay_client_toolkit::seat::pointer::CursorIcon as Cursor;
+pub use smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity;
 pub use surface::{Edge, SurfaceRole};
 use surface::{SurfaceEntry, SurfaceKind};
 
