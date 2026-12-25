@@ -190,7 +190,11 @@ impl Greeter {
             }
             return;
         };
-        self.phase = Phase::Busy;
+        // `Starting` must survive: `on_greetd` uses it to tell the reply to StartSession
+        // apart from an authentication step.
+        if self.phase != Phase::Starting {
+            self.phase = Phase::Busy;
+        }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = f(&mut g);
@@ -697,4 +701,110 @@ fn settings_share_dir() -> PathBuf {
     std::env::var_os("EDEX_SHARE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/usr/share/edex-de"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use greetd_ipc::{codec::SyncCodec, Request, Response};
+    use std::{
+        os::unix::net::UnixListener,
+        sync::{Arc, Mutex},
+    };
+
+    /// A greetd stand-in that answers every request with Success and records them.
+    fn fake_greetd(sock: &std::path::Path) -> Arc<Mutex<Vec<String>>> {
+        let listener = UnixListener::bind(sock).unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let l = log.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let l = l.clone();
+                std::thread::spawn(move || {
+                    while let Ok(req) = Request::read_from(&mut s) {
+                        let kind = format!("{req:?}");
+                        l.lock()
+                            .unwrap()
+                            .push(kind.split([' ', '{']).next().unwrap().to_string());
+                        if Response::Success.write_to(&mut s).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        log
+    }
+
+    fn greeter(greetd: Option<Greetd>, state_file: PathBuf) -> (Greeter, channel::Channel<Event>) {
+        let (tx, rx) = channel::channel::<Event>();
+        let cfg = GreeterConfig {
+            state_file,
+            ..GreeterConfig::default()
+        };
+        let g = Greeter {
+            cfg,
+            theme: ::ui::theme::builtin_tron(),
+            themes: Default::default(),
+            themed_for: None,
+            stats: stats::Stats::default(),
+            log: Default::default(),
+            stats_at: Instant::now(),
+            metrics: ::ui::Metrics::default(),
+            users: vec![User {
+                name: "ari".into(),
+                real_name: "Ari".into(),
+                uid: 1000,
+            }],
+            sessions: Vec::new(),
+            user_idx: 0,
+            session_idx: 0,
+            username_input: String::new(),
+            input: String::new(),
+            secret: true,
+            prompt: String::new(),
+            message: None,
+            phase: Phase::Prompt,
+            caps_lock: false,
+            hostname: "test".into(),
+            clock: String::new(),
+            date: String::new(),
+            started: Instant::now(),
+            greetd,
+            demo: false,
+            tx,
+            quit: false,
+            exit_code: 0,
+        };
+        (g, rx)
+    }
+
+    #[test]
+    fn successful_login_starts_the_session_once_and_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("greetd.sock");
+        let log = fake_greetd(&sock);
+        let (mut g, _rx) = greeter(
+            Some(Greetd::connect(&sock).unwrap()),
+            dir.path().join("state.toml"),
+        );
+        g.handle_step(Ok(Step::Success));
+        assert_eq!(g.phase, Phase::Starting);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !log.lock().unwrap().iter().any(|r| r == "StartSession") {
+            assert!(Instant::now() < deadline, "StartSession never sent");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The worker hands the connection back with the StartSession result.
+        g.on_greetd(Greetd::connect(&sock).unwrap(), Ok(Step::Success));
+        assert!(g.quit, "greeter must exit once the session is started");
+        std::thread::sleep(Duration::from_millis(100));
+        let starts = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| *r == "StartSession")
+            .count();
+        assert_eq!(starts, 1);
+    }
 }
