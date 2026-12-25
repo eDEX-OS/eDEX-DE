@@ -297,6 +297,17 @@ struct TsNode {
     exit_node: bool,
 }
 
+impl TsNode {
+    /// The name the panel shows (and hands back when the user picks an exit node).
+    fn display_name(&self) -> String {
+        if self.host_name.is_empty() {
+            self.dns_name.trim_end_matches('.').to_string()
+        } else {
+            self.host_name.clone()
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct TsExitStatus {
     #[serde(rename = "ID", default)]
@@ -329,11 +340,7 @@ pub fn tailscale_query(r: &dyn CommandRunner) -> TailscaleState {
     }
     let _ = parsed.exit_node_status.map(|e| e.id);
     for (_id, p) in parsed.peers {
-        let name = if p.host_name.is_empty() {
-            p.dns_name.trim_end_matches('.').to_string()
-        } else {
-            p.host_name
-        };
+        let name = p.display_name();
         if p.exit_node {
             st.exit_node = Some(name.clone());
         }
@@ -467,13 +474,31 @@ pub fn tailscale_login(r: &dyn CommandRunner) -> Result<String> {
         .ok_or_else(|| anyhow!("no login URL returned: {}", text.trim()))
 }
 
+/// The address to give `--exit-node` for a peer the panel lists as `name`. Tailscale matches a
+/// name against the MagicDNS name only, and the panel shows the host name ("Ari's MacBook",
+/// "localhost" for phones), so a picked node was refused; its Tailscale IP always works.
+fn exit_node_arg(r: &dyn CommandRunner, name: &str) -> String {
+    r.run("tailscale", &["status", "--json"])
+        .ok()
+        .filter(|o| o.ok())
+        .and_then(|o| serde_json::from_str::<TsStatus>(&o.stdout).ok())
+        .and_then(|st| {
+            let mut peers: Vec<TsNode> = st.peers.into_values().collect();
+            // Prefer a peer that offers to be an exit node when two share a name.
+            peers.sort_by_key(|p| !p.exit_node_option);
+            peers
+                .into_iter()
+                .find(|p| p.display_name() == name)
+                .and_then(|p| p.ips.into_iter().next())
+        })
+        .unwrap_or_else(|| name.to_string())
+}
+
 pub fn tailscale_exit_node(r: &dyn CommandRunner, node: Option<&str>) -> Result<()> {
-    r.run_ok(
-        "tailscale",
-        &["set", &format!("--exit-node={}", node.unwrap_or(""))],
-    )
-    .map(|_| ())
-    .map_err(tailscale_hint)
+    let arg = node.map(|n| exit_node_arg(r, n)).unwrap_or_default();
+    r.run_ok("tailscale", &["set", &format!("--exit-node={arg}")])
+        .map(|_| ())
+        .map_err(tailscale_hint)
 }
 
 pub fn tailscale_allow_lan(r: &dyn CommandRunner, allow: bool) -> Result<()> {
@@ -506,7 +531,10 @@ pub fn dns_query(r: &dyn CommandRunner) -> DnsState {
                 .map(|s| s.trim().to_string())
         })
         .unwrap_or_else(|| "none".into());
-    let dnscrypt_active = sysmon::privacy::tcp_listening(53) && resolver.starts_with("127.");
+    let dnscrypt_active = resolver_is_dnscrypt(&resolver, || {
+        crate::services::is_active(r, "dnscrypt-proxy.service")
+            || crate::services::is_active(r, "dnscrypt-proxy.socket")
+    });
     let test_result = match r.run("getent", &["hosts", "check.torproject.org"]) {
         Ok(o) if o.ok() => "resolves".into(),
         Ok(_) => "no resolution".into(),
@@ -517,6 +545,13 @@ pub fn dns_query(r: &dyn CommandRunner) -> DnsState {
         dnscrypt_active,
         test_result,
     }
+}
+
+/// Encrypted DNS is on when the system resolver is a loopback address and dnscrypt-proxy runs.
+/// A listener on port 53 alone is not proof: systemd-resolved's stub (127.0.0.53) and dnsmasq
+/// also listen there and may forward in plain text.
+fn resolver_is_dnscrypt(resolver: &str, dnscrypt_running: impl FnOnce() -> bool) -> bool {
+    resolver.starts_with("127.") && dnscrypt_running()
 }
 
 pub fn firewall_active(r: &dyn CommandRunner) -> bool {
@@ -585,6 +620,31 @@ mod tests {
         assert_eq!(st.backend_state, "NeedsLogin");
         assert_eq!(st.self_name, "edex-os");
         assert!(st.peers.is_empty());
+    }
+
+    #[test]
+    fn exit_node_is_set_by_ip_not_by_the_listed_host_name() {
+        let json = r#"{"BackendState":"Running","Peer":{"a":{"HostName":"Ari's MacBook","DNSName":"aris-macbook.tail.ts.net.","TailscaleIPs":["100.64.0.7","fd7a::7"],"ExitNodeOption":true}}}"#;
+        let r = FakeRunner::default()
+            .with("tailscale status --json", json)
+            .with("tailscale set --exit-node=100.64.0.7", "");
+        tailscale_exit_node(&r, Some("Ari's MacBook")).unwrap();
+        assert!(r
+            .calls()
+            .contains(&"tailscale set --exit-node=100.64.0.7".to_string()));
+        // Clearing does not need a lookup.
+        let r = FakeRunner::default().with("tailscale set --exit-node=", "");
+        tailscale_exit_node(&r, None).unwrap();
+        assert_eq!(r.calls(), ["tailscale set --exit-node="]);
+    }
+
+    #[test]
+    fn resolved_stub_is_not_reported_as_encrypted_dns() {
+        assert!(!resolver_is_dnscrypt("127.0.0.53", || false));
+        assert!(!resolver_is_dnscrypt("192.168.1.1", || true));
+        assert!(!resolver_is_dnscrypt("127.0.0.1", || false));
+        assert!(resolver_is_dnscrypt("127.0.0.1", || true));
+        assert!(resolver_is_dnscrypt("127.0.2.1", || true));
     }
 
     #[test]
