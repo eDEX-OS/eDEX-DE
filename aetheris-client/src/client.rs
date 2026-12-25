@@ -126,7 +126,11 @@ pub(crate) fn status_error(status: u16, body: &str) -> Error {
         401 => Error::Unauthorized,
         // "Confirm with your passkey" (a grant a device can't make): keep the server's words.
         403 if field("scope").is_none()
-            && parsed.as_ref().and_then(|v| v.get("reauth")).and_then(Value::as_bool) == Some(true) =>
+            && parsed
+                .as_ref()
+                .and_then(|v| v.get("reauth"))
+                .and_then(Value::as_bool)
+                == Some(true) =>
         {
             Error::Http(403, message)
         }
@@ -323,7 +327,9 @@ impl Client {
 
     /// `GET /api/a/threads`: `main` first, then projects by last activity, archived ones last.
     pub fn threads(&self) -> Result<Vec<Thread>> {
-        Ok(self.get_json::<ThreadsBody>("/api/a/threads?rooms=1")?.threads)
+        Ok(self
+            .get_json::<ThreadsBody>("/api/a/threads?rooms=1")?
+            .threads)
     }
 
     /// `GET /api/a/threads/{id}/events`: up to `limit` (1–500) events older than `before` (or the

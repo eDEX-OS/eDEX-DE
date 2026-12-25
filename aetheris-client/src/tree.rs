@@ -43,7 +43,7 @@ pub fn build_tree(groups: &[TreeGroup]) -> Vec<TreeNode> {
             })
             .filter(|g| !seen.contains(&g.id))
             .collect();
-        v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        v.sort_by_key(|g| g.name.to_lowercase());
         v.into_iter()
             .map(|g| {
                 let mut s = seen.clone();
@@ -60,7 +60,10 @@ pub fn build_tree(groups: &[TreeGroup]) -> Vec<TreeNode> {
 
 /// Every project that is an agent of some group.
 pub fn grouped_projects(groups: &[TreeGroup]) -> HashSet<String> {
-    groups.iter().flat_map(|g| g.agents.iter().cloned()).collect()
+    groups
+        .iter()
+        .flat_map(|g| g.agents.iter().cloned())
+        .collect()
 }
 
 /// For each agent, the one group it shows under: the deepest that has it (ties: the first in tree order).
@@ -94,7 +97,11 @@ pub fn groups_of(threads: &[Thread]) -> Vec<TreeGroup> {
             id: t.id.strip_prefix("group:").unwrap_or(&t.id).to_string(),
             name: t.title.clone(),
             parent_id: t.group.as_ref().and_then(|g| g.parent_id.clone()),
-            agents: t.group.as_ref().map(|g| g.agents.clone()).unwrap_or_default(),
+            agents: t
+                .group
+                .as_ref()
+                .map(|g| g.agents.clone())
+                .unwrap_or_default(),
         })
         .collect()
 }
@@ -121,16 +128,11 @@ pub enum Row {
 
 /// The owner's rail (Rail.tsx / ChatApp.tsx): main, "Projects · N", the projects in no group, "Groups ·
 /// N" and the tree (each agent once), then "Archived · N" (rows only when `archived_open`).
-pub fn rail_rows(
-    threads: &[Thread],
-    collapsed: &HashSet<String>,
-    archived_open: bool,
-) -> Vec<Row> {
+pub fn rail_rows(threads: &[Thread], collapsed: &HashSet<String>, archived_open: bool) -> Vec<Row> {
     let groups = groups_of(threads);
     let grouped = grouped_projects(&groups);
-    let in_group = |t: &Thread| {
-        t.kind == "project" && t.project.as_ref().is_some_and(|p| grouped.contains(p))
-    };
+    let in_group =
+        |t: &Thread| t.kind == "project" && t.project.as_ref().is_some_and(|p| grouped.contains(p));
     let by_project: HashMap<&str, usize> = threads
         .iter()
         .enumerate()
@@ -215,7 +217,11 @@ pub fn rail_rows(
             open: archived_open,
         });
         if archived_open {
-            rows.extend(archived.into_iter().map(|i| Row::Thread { index: i, depth: 0 }));
+            rows.extend(
+                archived
+                    .into_iter()
+                    .map(|i| Row::Thread { index: i, depth: 0 }),
+            );
         }
     }
     rows
@@ -358,7 +364,10 @@ pub fn row_line(w: Option<&Worker>, now: f64) -> Option<String> {
 /// Counts for the status bar: (running, background, idle, other, questions).
 pub fn worker_counts(threads: &[Thread]) -> (usize, usize, usize, usize, u32) {
     let (mut r, mut b, mut i, mut o, mut q) = (0, 0, 0, 0, 0);
-    for t in threads.iter().filter(|t| t.kind == "project" && !t.archived) {
+    for t in threads
+        .iter()
+        .filter(|t| t.kind == "project" && !t.archived)
+    {
         q += t.pending_questions;
         match t.worker.as_ref().and_then(|w| normalize_state(&w.state)) {
             Some("running") => r += 1,
@@ -436,7 +445,12 @@ mod tests {
             thread("project:cei", "project", Some("cei"), false),
             thread("project:aa", "project", Some("andrew-aetheris"), false),
             thread("project:old", "project", Some("old"), true),
-            room("andrew", "Andrew", None, &["cei", "andrew-aetheris", "ghost"]),
+            room(
+                "andrew",
+                "Andrew",
+                None,
+                &["cei", "andrew-aetheris", "ghost"],
+            ),
         ];
         let rows = rail_rows(&threads, &HashSet::new(), false);
         assert_eq!(
@@ -446,16 +460,32 @@ mod tests {
                 Row::Label("Projects · 1".into()),
                 Row::Thread { index: 1, depth: 0 },
                 Row::Label("Groups · 1".into()),
-                Row::Group { gid: "andrew".into(), name: "Andrew".into(), depth: 0, collapsed: false },
+                Row::Group {
+                    gid: "andrew".into(),
+                    name: "Andrew".into(),
+                    depth: 0,
+                    collapsed: false
+                },
                 Row::Thread { index: 2, depth: 1 },
                 Row::Thread { index: 3, depth: 1 },
-                Row::Missing { project: "ghost".into(), depth: 1 },
-                Row::Archived { count: 1, open: false },
+                Row::Missing {
+                    project: "ghost".into(),
+                    depth: 1
+                },
+                Row::Archived {
+                    count: 1,
+                    open: false
+                },
             ]
         );
         let shut: HashSet<String> = ["andrew".to_string()].into();
         let rows = rail_rows(&threads, &shut, true);
-        assert!(rows.contains(&Row::Group { gid: "andrew".into(), name: "Andrew".into(), depth: 0, collapsed: true }));
+        assert!(rows.contains(&Row::Group {
+            gid: "andrew".into(),
+            name: "Andrew".into(),
+            depth: 0,
+            collapsed: true
+        }));
         assert!(!rows.contains(&Row::Thread { index: 2, depth: 1 }));
         assert_eq!(rows.last(), Some(&Row::Thread { index: 4, depth: 0 }));
     }
@@ -467,8 +497,15 @@ mod tests {
             background: Some(serde_json::json!({"waiting_on": ["sleep", " ", "gh run"]})),
             ..Default::default()
         };
-        assert_eq!(row_line(Some(&w), 0.0).as_deref(), Some("In background · waiting on sleep, gh run"));
-        let r = Worker { state: "running".into(), activity: "`Bash` ls".into(), ..Default::default() };
+        assert_eq!(
+            row_line(Some(&w), 0.0).as_deref(),
+            Some("In background · waiting on sleep, gh run")
+        );
+        let r = Worker {
+            state: "running".into(),
+            activity: "`Bash` ls".into(),
+            ..Default::default()
+        };
         assert_eq!(row_line(Some(&r), 0.0).as_deref(), Some("Bash ls"));
         assert_eq!(normalize_state("weird"), Some("idle"));
         assert_eq!(state_word("background"), "waiting");

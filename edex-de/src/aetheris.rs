@@ -16,11 +16,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use aetheris_client::timeline::ThreadState;
 use aetheris_client::{ChannelEvent, Client, DeviceResult, Event, Thread};
 use calloop::channel;
 use platform::Platform;
 use tracing::{info, warn};
-use aetheris_client::timeline::ThreadState;
 use ui::state::{AeBlock, AeScreen, AetherisStatus, ApprovalView, OverlayKind};
 
 use crate::{app::App, events::AppEvent};
@@ -422,7 +422,9 @@ fn load_history(app: &App) {
 /// The transcript was scrolled to its top: load the page before the oldest event.
 pub fn load_older(app: &mut App) {
     let thread = app.state.ae.thread.clone();
-    let Some(ts) = app.ae.states.get_mut(&thread) else { return };
+    let Some(ts) = app.ae.states.get_mut(&thread) else {
+        return;
+    };
     if !ts.more {
         return;
     }
@@ -490,11 +492,19 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
                 .ae
                 .raw_threads
                 .iter()
-                .filter(|t| t.worker.as_ref().is_some_and(|w| aetheris_client::tree::is_working(&w.state)))
+                .filter(|t| {
+                    t.worker
+                        .as_ref()
+                        .is_some_and(|w| aetheris_client::tree::is_working(&w.state))
+                })
                 .count();
             app.state.ae.status_line = format!(
                 "{} · {running} working",
-                if app.state.ae.connected { "connected" } else { "offline" }
+                if app.state.ae.connected {
+                    "connected"
+                } else {
+                    "offline"
+                }
             );
             if app.state.ae.instance_name.is_empty() {
                 app.state.ae.instance_name = "Aetheris".into();
@@ -665,14 +675,24 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
             let options: Vec<String> = d
                 .get("options")
                 .and_then(|o| o.as_array())
-                .map(|o| o.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .map(|o| {
+                    o.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default();
             let text = str_of(d, "question");
             app.ae.open_questions.insert(qid.clone(), e.thread.clone());
             // Questions arrive in the project thread and in main: notify once (from main).
             if live && e.thread == "main" && !chat_in_view(app) {
                 let project = str_of(d, "project");
-                notify(app, platform, "main", &format!("{project}: {text}"), Some((qid, options)));
+                notify(
+                    app,
+                    platform,
+                    "main",
+                    &format!("{project}: {text}"),
+                    Some((qid, options)),
+                );
             }
         }
         "question_answered" => {
@@ -694,7 +714,11 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
             let state = str_of(d, "state");
             let project = str_of(d, "project");
             for t in &mut app.ae.raw_threads {
-                if t.id == e.thread || t.project.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&project)) {
+                if t.id == e.thread
+                    || t.project
+                        .as_deref()
+                        .is_some_and(|p| p.eq_ignore_ascii_case(&project))
+                {
                     let w = t.worker.get_or_insert_with(Default::default);
                     w.state = state.clone();
                     let act = str_of(d, "activity");
@@ -766,12 +790,12 @@ pub fn rebuild(app: &mut App) {
         .unwrap_or_default();
     ae.inspector.questions = qs;
     ae.inspector.images = imgs;
-    ae.inspector.tool = app
-        .ae
-        .toggles
-        .selected
-        .as_ref()
-        .and_then(|c| app.ae.states.get(&current).and_then(|ts| v::tool_detail(ts, c)));
+    ae.inspector.tool = app.ae.toggles.selected.as_ref().and_then(|c| {
+        app.ae
+            .states
+            .get(&current)
+            .and_then(|ts| v::tool_detail(ts, c))
+    });
     if ae.inspector.tool.is_none() {
         ae.inspector.tool_tab = false;
     }
@@ -1009,12 +1033,17 @@ fn send_text_from(app: &mut App, thread: &str, text: &str, surface: &'static str
             crate::aetheris_view::now(),
             names
                 .into_iter()
-                .map(|n| aetheris_client::Attachment { name: n, ..Default::default() })
+                .map(|n| aetheris_client::Attachment {
+                    name: n,
+                    ..Default::default()
+                })
                 .collect(),
         );
     }
     // Project threads: the composer's target (the worker, or Aetheris about it).
-    let to = (thread.starts_with("project:") && app.state.ae.to_aetheris && surface != "launcher-search")
+    let to = (thread.starts_with("project:")
+        && app.state.ae.to_aetheris
+        && surface != "launcher-search")
         .then_some("aetheris");
     let (thread, text) = (thread.to_string(), text.to_string());
     rebuild(app);
@@ -1090,7 +1119,14 @@ pub fn control(app: &mut App, thread: &str, action: &str) {
     app.state.ae.toast = Some((format!("{doing} {name}…"), false));
     let (thread, action) = (thread.to_string(), action.to_string());
     job(app, move |c| match c.control(&thread, &action) {
-        Ok(t) => Some(AeEvent::Controlled(if t.is_empty() { format!("{action}: done") } else { t }, false)),
+        Ok(t) => Some(AeEvent::Controlled(
+            if t.is_empty() {
+                format!("{action}: done")
+            } else {
+                t
+            },
+            false,
+        )),
         Err(e) => Some(AeEvent::Controlled(format!("{action}: {e}"), true)),
     });
 }
@@ -1708,7 +1744,12 @@ pub fn sync_status(app: &mut App) {
         AetherisStatus::Offline
     } else if !app.ae.open_questions.is_empty() {
         AetherisStatus::Waiting
-    } else if ae.blocks.iter().any(|b| matches!(b, AeBlock::Spinner { .. })) || ae.threads.iter().any(|t| t.state == "running") {
+    } else if ae
+        .blocks
+        .iter()
+        .any(|b| matches!(b, AeBlock::Spinner { .. }))
+        || ae.threads.iter().any(|t| t.state == "running")
+    {
         AetherisStatus::Working
     } else {
         AetherisStatus::Idle

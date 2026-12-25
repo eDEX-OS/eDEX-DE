@@ -430,7 +430,10 @@ impl ThreadState {
                     name,
                     kind,
                     summary: s(d, "summary"),
-                    input: d.get("input").cloned().unwrap_or(Value::Object(Default::default())),
+                    input: d
+                        .get("input")
+                        .cloned()
+                        .unwrap_or(Value::Object(Default::default())),
                     parent: opt(d, "parent"),
                     result: None,
                     ts: e.ts,
@@ -511,10 +514,9 @@ impl ThreadState {
                     l @ ("info" | "warn" | "error") => l.to_string(),
                     _ => "info".to_string(),
                 };
-                let key = e
-                    .id
-                    .map(|i| format!("n:{i}"))
-                    .unwrap_or_else(|| format!("n:{}", e.ts));
+                let key =
+                    e.id.map(|i| format!("n:{i}"))
+                        .unwrap_or_else(|| format!("n:{}", e.ts));
                 self.insert_by_ts(Item::Notice(Notice {
                     key,
                     ts: e.ts,
@@ -527,7 +529,13 @@ impl ThreadState {
     }
 
     /// A message the owner just sent, shown until its echo (same client id) arrives.
-    pub fn add_pending(&mut self, text: &str, client_id: &str, ts: f64, attachments: Vec<Attachment>) {
+    pub fn add_pending(
+        &mut self,
+        text: &str,
+        client_id: &str,
+        ts: f64,
+        attachments: Vec<Attachment>,
+    ) {
         self.items.push(Item::Message(Message {
             key: format!("p:{client_id}"),
             id: None,
@@ -676,7 +684,13 @@ pub fn tool_line(t: &ToolStep) -> String {
         "prompt",
     ] {
         if let Some(v) = t.input.get(k).and_then(Value::as_str) {
-            return v.lines().next().unwrap_or_default().chars().take(140).collect();
+            return v
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(140)
+                .collect();
         }
     }
     String::new()
@@ -788,21 +802,50 @@ mod tests {
     #[test]
     fn a_turn_collects_steps_results_and_its_reply() {
         let mut s = ThreadState::new();
-        s.apply(&ev(1, 1.0, "message", None, json!({"role":"user","text":"hi","client_id":"c1"})));
-        s.apply(&ev(2, 2.0, "turn_start", Some("t1"), json!({"actor":"aetheris","label":"Aetheris"})));
+        s.apply(&ev(
+            1,
+            1.0,
+            "message",
+            None,
+            json!({"role":"user","text":"hi","client_id":"c1"}),
+        ));
+        s.apply(&ev(
+            2,
+            2.0,
+            "turn_start",
+            Some("t1"),
+            json!({"actor":"aetheris","label":"Aetheris"}),
+        ));
         s.apply(&ev(3, 3.0, "tool_call", Some("t1"), json!({"call_id":"a","name":"Bash","kind":"bash","summary":"ls","input":{"command":"ls -la"}})));
-        s.apply(&ev(4, 4.0, "tool_result", Some("t1"), json!({"call_id":"a","output":"x\ny","is_error":false})));
-        s.apply(&ev(5, 5.0, "message", Some("t1"), json!({"role":"assistant","text":"done"})));
+        s.apply(&ev(
+            4,
+            4.0,
+            "tool_result",
+            Some("t1"),
+            json!({"call_id":"a","output":"x\ny","is_error":false}),
+        ));
+        s.apply(&ev(
+            5,
+            5.0,
+            "message",
+            Some("t1"),
+            json!({"role":"assistant","text":"done"}),
+        ));
         assert!(s.open_turn().is_some());
         s.apply(&ev(6, 6.0, "turn_end", Some("t1"), json!({"seconds":5,"thinking_seconds":2,"tool_calls":0,"bash_calls":1,"status":"done","cost_usd":0.01})));
         assert_eq!(s.items.len(), 2);
         let t = &s.turns["t1"];
         assert_eq!(t.messages.len(), 1);
         assert_eq!(t.label, "Aetheris");
-        let Step::Tool(tool) = &t.steps[0] else { panic!() };
+        let Step::Tool(tool) = &t.steps[0] else {
+            panic!()
+        };
         assert_eq!(tool.result.as_ref().unwrap().output, "x\ny");
         assert_eq!(bash_command(tool).as_deref(), Some("ls -la"));
-        assert_eq!(turn_summary(t.end.as_ref().unwrap()), "Thought for 2 s, ran 1 bash script");
+        assert_eq!(
+            turn_summary(t.end.as_ref().unwrap()),
+            "Thought for 2 s, ran 1 bash script"
+        );
         assert!(s.open_turn().is_none());
     }
 
@@ -810,7 +853,13 @@ mod tests {
     fn replays_are_deduplicated_and_pending_messages_replaced() {
         let mut s = ThreadState::new();
         s.add_pending("hello", "c9", 1.0, vec![]);
-        let e = ev(7, 1.5, "message", None, json!({"role":"user","text":"hello","client_id":"c9"}));
+        let e = ev(
+            7,
+            1.5,
+            "message",
+            None,
+            json!({"role":"user","text":"hello","client_id":"c9"}),
+        );
         s.apply(&e);
         s.apply(&e);
         assert_eq!(s.items.len(), 1);
@@ -821,16 +870,34 @@ mod tests {
     fn older_pages_insert_in_time_order() {
         let mut s = ThreadState::new();
         s.apply(&ev(10, 10.0, "notice", None, json!({"text":"late"})));
-        s.apply(&ev(3, 3.0, "notice", None, json!({"text":"early","level":"warn"})));
+        s.apply(&ev(
+            3,
+            3.0,
+            "notice",
+            None,
+            json!({"text":"early","level":"warn"}),
+        ));
         assert!(matches!(&s.items[0], Item::Notice(n) if n.text == "early" && n.level == "warn"));
     }
 
     #[test]
     fn questions_and_answers() {
         let mut s = ThreadState::new();
-        s.apply(&ev(1, 1.0, "question", None, json!({"qid":"q1","question":"Ship?","options":["Yes","No"],"project":"edex"})));
+        s.apply(&ev(
+            1,
+            1.0,
+            "question",
+            None,
+            json!({"qid":"q1","question":"Ship?","options":["Yes","No"],"project":"edex"}),
+        ));
         assert_eq!(s.open_questions().len(), 1);
-        s.apply(&ev(2, 2.0, "question_answered", None, json!({"qid":"q1","answer":"Yes"})));
+        s.apply(&ev(
+            2,
+            2.0,
+            "question_answered",
+            None,
+            json!({"qid":"q1","answer":"Yes"}),
+        ));
         assert!(s.open_questions().is_empty());
         assert_eq!(s.questions["q1"].by.as_deref(), Some("owner"));
     }
@@ -845,14 +912,26 @@ mod tests {
             status: st.into(),
             cost_usd: None,
         };
-        assert_eq!(turn_summary(&end(0.0, 0, 0, "done")), "Worked for 1 min 1 s");
-        assert_eq!(turn_summary(&end(0.0, 3, 0, "interrupted")), "Ran 3 tool calls · interrupted");
-        assert_eq!(turn_summary(&end(12.0, 1, 2, "error")), "Thought for 12 s, ran 1 tool call and 2 bash scripts · failed");
+        assert_eq!(
+            turn_summary(&end(0.0, 0, 0, "done")),
+            "Worked for 1 min 1 s"
+        );
+        assert_eq!(
+            turn_summary(&end(0.0, 3, 0, "interrupted")),
+            "Ran 3 tool calls · interrupted"
+        );
+        assert_eq!(
+            turn_summary(&end(12.0, 1, 2, "error")),
+            "Thought for 12 s, ran 1 tool call and 2 bash scripts · failed"
+        );
         assert_eq!(fmt_seconds(120.0), "2 min");
         assert_eq!(gerund_at(0.0), "Combobulating");
         assert_eq!(gerund_at(9.0), "Pondering");
         assert_eq!(ago(100.0, 100.0 + 3700.0), "1h");
-        assert_eq!(plain("**Hi** `x`\n- item\n```\ncode\n```\n> q"), "Hi x item q");
+        assert_eq!(
+            plain("**Hi** `x`\n- item\n```\ncode\n```\n> q"),
+            "Hi x item q"
+        );
     }
 
     #[test]
@@ -875,7 +954,10 @@ mod tests {
         let Step::Tool(t) = &tree[0].0 else { panic!() };
         assert_eq!(tool_line(t), "look");
         assert_eq!(
-            tool_name(&ToolStep { name: "mcp__pass__get".into(), ..t.clone() }),
+            tool_name(&ToolStep {
+                name: "mcp__pass__get".into(),
+                ..t.clone()
+            }),
             "pass · get"
         );
     }

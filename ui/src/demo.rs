@@ -10,9 +10,10 @@ use crate::{
     layout::Metrics,
     look::Look,
     state::{
-        AeBlock, AeRow, AeThreadView, AeUsage, AetherisStatus, AetherisView, DiskDisplay, DockItemView, GpuDisplay,
-        LauncherResult, LauncherState, MediaView, NotificationRow, NotificationsView, ProcDisplay,
-        ShellState, StatusInfo, SysInfo, TabbedForms, TerminalView, TrayView, WorkspaceInfo,
+        AeBlock, AeRow, AeThreadView, AeUsage, AetherisStatus, AetherisView, DiskDisplay,
+        DockItemView, GpuDisplay, LauncherResult, LauncherState, MediaView, NotificationRow,
+        NotificationsView, ProcDisplay, ShellState, StatusInfo, SysInfo, TabbedForms, TerminalView,
+        TrayView, WorkspaceInfo,
     },
     terminal_model::{Cell, CellStyle, Cursor, CursorShape, TabInfo, TerminalFrame, TerminalLine},
     theme::Theme,
@@ -109,12 +110,23 @@ pub fn state(look: Look, theme: Theme, metrics: Metrics) -> ShellState {
 }
 
 fn aetheris() -> AetherisView {
-    let thread = |id: &str, kind: &str, title: &str, state: &str, q: u32, line: &str, live: bool, ago: &str| AeThreadView {
+    let thread = |id: &str,
+                  kind: &str,
+                  title: &str,
+                  state: &str,
+                  q: u32,
+                  line: &str,
+                  live: bool,
+                  ago: &str| AeThreadView {
         id: id.into(),
         kind: kind.into(),
         title: title.into(),
         state: state.into(),
-        state_word: if state == "background" { "waiting".into() } else { state.into() },
+        state_word: if state == "background" {
+            "waiting".into()
+        } else {
+            state.into()
+        },
         pending_questions: q,
         line: line.into(),
         line_live: live,
@@ -123,13 +135,67 @@ fn aetheris() -> AetherisView {
         ..Default::default()
     };
     let threads = vec![
-        thread("main", "main", "Aetheris", "", 0, "Two things left for 4.0.1: the side panels and the laptop test.", false, "now"),
-        thread("project:edex-de", "project", "edex-de", "running", 0, "Bash cargo test --workspace", true, "now"),
-        thread("project:slate", "project", "Slate Rain", "background", 0, "In background · waiting on sleep", true, "1h"),
-        thread("project:lapboard", "project", "lapboard", "idle", 1, "Tests pass; pushing v0.18.0", false, "3h"),
+        thread(
+            "main",
+            "main",
+            "Aetheris",
+            "",
+            0,
+            "Two things left for 4.0.1: the side panels and the laptop test.",
+            false,
+            "now",
+        ),
+        thread(
+            "project:edex-de",
+            "project",
+            "edex-de",
+            "running",
+            0,
+            "Bash cargo test --workspace",
+            true,
+            "now",
+        ),
+        thread(
+            "project:slate",
+            "project",
+            "Slate Rain",
+            "background",
+            0,
+            "In background · waiting on sleep",
+            true,
+            "1h",
+        ),
+        thread(
+            "project:lapboard",
+            "project",
+            "lapboard",
+            "idle",
+            1,
+            "Tests pass; pushing v0.18.0",
+            false,
+            "3h",
+        ),
         thread("group:andrew", "group", "Andrew", "", 0, "", false, ""),
-        thread("project:cei", "project", "cei", "suspended", 0, "I've read through the brief.", false, "1h"),
-        thread("project:andrew-aetheris", "project", "Andrew Aetheris", "suspended", 0, "That works, and I've set it up.", false, "5m"),
+        thread(
+            "project:cei",
+            "project",
+            "cei",
+            "suspended",
+            0,
+            "I've read through the brief.",
+            false,
+            "1h",
+        ),
+        thread(
+            "project:andrew-aetheris",
+            "project",
+            "Andrew Aetheris",
+            "suspended",
+            0,
+            "That works, and I've set it up.",
+            false,
+            "5m",
+        ),
     ];
     let rows = vec![
         AeRow::Thread { index: 0, depth: 0 },
@@ -138,7 +204,12 @@ fn aetheris() -> AetherisView {
         AeRow::Thread { index: 2, depth: 0 },
         AeRow::Thread { index: 3, depth: 0 },
         AeRow::Label("Groups · 1".into()),
-        AeRow::Group { gid: "andrew".into(), name: "Andrew".into(), depth: 0, collapsed: false },
+        AeRow::Group {
+            gid: "andrew".into(),
+            name: "Andrew".into(),
+            depth: 0,
+            collapsed: false,
+        },
         AeRow::Thread { index: 5, depth: 1 },
         AeRow::Thread { index: 6, depth: 1 },
     ];
@@ -191,7 +262,7 @@ fn aetheris() -> AetherisView {
         },
         AeBlock::Spinner {
             turn: "t2".into(),
-            since: 0.0,
+            since: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) - 15.0,
             last_ts: f64::MAX,
             open_tool: true,
             steps: 1,
@@ -209,7 +280,12 @@ fn aetheris() -> AetherisView {
         thread: "main".into(),
         blocks,
         status_line: "connected · 1 working".into(),
-        usage: Some(AeUsage { used: 0.57, pace: 0.6, label: "week 57% · resets Sun 7:00 AM".into(), lines: Vec::new() }),
+        usage: Some(AeUsage {
+            used: 0.57,
+            pace: 0.6,
+            label: "week 57% · resets Sun 7:00 AM".into(),
+            lines: Vec::new(),
+        }),
         rail_open: true,
         inspector_open: true,
         counts: (1, 1, 1, 2, 1),

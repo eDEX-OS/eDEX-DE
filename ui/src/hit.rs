@@ -82,7 +82,14 @@ pub enum AeHit {
 }
 
 /// The thread controls, in `AeHit::Control` order (the website's inspector buttons).
-pub const AE_CONTROLS: [&str; 6] = ["interrupt", "pause", "resume", "archive", "unarchive", "stop"];
+pub const AE_CONTROLS: [&str; 6] = [
+    "interrupt",
+    "pause",
+    "resume",
+    "archive",
+    "unarchive",
+    "stop",
+];
 
 /// Controls inside the sidebars.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -335,10 +335,19 @@ pub enum AeRow {
         collapsed: bool,
     },
     /// A thread (index into `threads`) at `depth`.
-    Thread { index: usize, depth: usize },
+    Thread {
+        index: usize,
+        depth: usize,
+    },
     /// A group's agent without a thread yet ("not set up yet").
-    Missing { project: String, depth: usize },
-    Archived { count: usize, open: bool },
+    Missing {
+        project: String,
+        depth: usize,
+    },
+    Archived {
+        count: usize,
+        open: bool,
+    },
 }
 
 /// One block of a transcript, oldest first. Toggles are kept by the app and folded in here.
@@ -364,7 +373,10 @@ pub enum AeBlock {
         streaming: bool,
     },
     /// A background `system` input (shown with "show system messages").
-    System { text: String, time: String },
+    System {
+        text: String,
+        time: String,
+    },
     /// A finished turn's summary line: collapsed ("▸ Thought for 12 s, ran 3 tool calls · 05:50 PM")
     /// or, expanded, its foot ("✓ Ran 5 tool calls · 36 s · $0.00 · 05:50 PM · collapse").
     TurnLine {
@@ -417,7 +429,10 @@ pub enum AeBlock {
         options: Vec<String>,
         answer: Option<String>,
     },
-    Notice { text: String, level: String },
+    Notice {
+        text: String,
+        level: String,
+    },
     /// A quiet line (the background footer, "Loading older…", "No messages yet").
     Hint(String),
 }
