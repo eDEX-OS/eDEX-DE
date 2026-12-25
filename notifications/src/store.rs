@@ -60,6 +60,10 @@ pub struct HistoryEntry {
 
 pub struct NotificationStore {
     pub active: Vec<Notification>,
+    /// Notifications kept out of sight by Do Not Disturb or an app mute. They still exist (in
+    /// the history) until they would have expired, and are then closed like a shown toast, so
+    /// the sender gets its `NotificationClosed`.
+    pub hidden: Vec<Notification>,
     pub history: VecDeque<HistoryEntry>,
     pub dnd: bool,
     pub muted_apps: Vec<String>,
@@ -72,12 +76,16 @@ pub struct NotificationStore {
     session_ids: HashSet<u32>,
     /// Sequence for `local_id`.
     local_seq: u32,
+    /// Ids pushed out by a newer notification (too many toasts, or too many hidden ones),
+    /// awaiting their `NotificationClosed`; see `take_evicted`.
+    evicted: Vec<u32>,
 }
 
 impl Default for NotificationStore {
     fn default() -> Self {
         Self {
             active: Vec::new(),
+            hidden: Vec::new(),
             history: VecDeque::new(),
             dnd: false,
             muted_apps: Vec::new(),
@@ -87,6 +95,7 @@ impl Default for NotificationStore {
             unread: 0,
             session_ids: HashSet::new(),
             local_seq: 0,
+            evicted: Vec::new(),
         }
     }
 }
@@ -105,6 +114,7 @@ impl NotificationStore {
     fn push_with(&mut self, mut n: Notification, may_show: bool) -> bool {
         // Replace an existing notification with the same id.
         self.active.retain(|a| a.id != n.id);
+        self.hidden.retain(|a| a.id != n.id);
         n.wall_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -150,13 +160,25 @@ impl NotificationStore {
                     .iter()
                     .position(|a| a.urgency != Urgency::Critical)
                 {
-                    self.active.remove(pos);
+                    self.evicted.push(self.active.remove(pos).id);
                 } else {
-                    self.active.remove(0);
+                    self.evicted.push(self.active.remove(0).id);
                 }
+            }
+        } else if may_show {
+            // Suppressed by policy: kept (unseen) until it would have expired.
+            self.hidden.push(n);
+            while self.hidden.len() > self.history_limit.max(1) {
+                self.evicted.push(self.hidden.remove(0).id);
             }
         }
         show
+    }
+
+    /// Ids of notifications that a newer one pushed out since the last call. They are gone
+    /// and should be reported closed (reason 4, undefined) to their senders.
+    pub fn take_evicted(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.evicted)
     }
 
     /// A fresh id in `base`'s range (`base` + up to 0x00ff_ffff) for a notification eDEX raises
@@ -166,19 +188,20 @@ impl NotificationStore {
         loop {
             let id = base.wrapping_add(self.local_seq % 0x00ff_ffff);
             self.local_seq = self.local_seq.wrapping_add(1);
-            let taken =
-                self.active.iter().any(|n| n.id == id) || self.history.iter().any(|h| h.id == id);
+            let taken = self.active.iter().any(|n| n.id == id)
+                || self.hidden.iter().any(|n| n.id == id)
+                || self.history.iter().any(|h| h.id == id);
             if !taken {
                 return id;
             }
         }
     }
 
-    /// Remove expired toasts; returns their ids.
+    /// Remove expired toasts (and hidden notifications past their timeout); returns their ids.
     pub fn expire(&mut self, now: Instant) -> Vec<u32> {
         let default = self.default_timeout;
         let mut expired = Vec::new();
-        self.active.retain(|n| {
+        let mut keep = |n: &Notification| {
             let timeout = match (n.timeout_ms, n.urgency) {
                 (_, Urgency::Critical) => None,
                 (Some(0), _) => None,
@@ -192,18 +215,24 @@ impl NotificationStore {
                 }
                 _ => true,
             }
-        });
+        };
+        self.active.retain(&mut keep);
+        self.hidden.retain(&mut keep);
         expired
     }
 
+    /// Remove notification `id` (a live toast or a hidden one); whether it existed.
     pub fn dismiss(&mut self, id: u32) -> bool {
-        let before = self.active.len();
+        let before = self.active.len() + self.hidden.len();
         self.active.retain(|n| n.id != id);
-        before != self.active.len()
+        self.hidden.retain(|n| n.id != id);
+        before != self.active.len() + self.hidden.len()
     }
 
     pub fn dismiss_all(&mut self) -> Vec<u32> {
-        self.active.drain(..).map(|n| n.id).collect()
+        let mut ids: Vec<u32> = self.active.drain(..).map(|n| n.id).collect();
+        ids.extend(self.hidden.drain(..).map(|n| n.id));
+        ids
     }
 
     pub fn clear_history(&mut self) {
@@ -287,10 +316,57 @@ mod tests {
         assert_eq!(s.unread, 4);
         std::thread::sleep(Duration::from_millis(20));
         let expired = s.expire(Instant::now());
-        assert_eq!(expired, vec![1]);
+        // The hidden ones (DND, mute) expire too, so their senders hear they were closed.
+        assert_eq!(expired, vec![1, 2, 4]);
         assert_eq!(s.active.len(), 1);
+        assert!(s.hidden.is_empty());
         assert!(s.dismiss(3));
         assert!(s.active.is_empty());
+    }
+
+    #[test]
+    fn toasts_pushed_out_are_reported_evicted() {
+        let mut s = NotificationStore {
+            max_visible: 2,
+            ..Default::default()
+        };
+        s.push(n(1, "a", Urgency::Normal, None));
+        s.push(n(2, "a", Urgency::Critical, None));
+        assert!(s.take_evicted().is_empty());
+        s.push(n(3, "a", Urgency::Normal, None));
+        // The oldest non-critical toast made room.
+        assert_eq!(s.take_evicted(), vec![1]);
+        assert!(s.take_evicted().is_empty());
+        // A replacement is not an eviction.
+        s.push(n(3, "a", Urgency::Normal, None));
+        assert!(s.take_evicted().is_empty());
+        assert_eq!(s.active.len(), 2);
+    }
+
+    #[test]
+    fn hidden_notifications_can_be_closed_and_never_expiring_ones_stay() {
+        let mut s = NotificationStore {
+            dnd: true,
+            history_limit: 2,
+            ..Default::default()
+        };
+        assert!(!s.push(n(1, "a", Urgency::Normal, Some(0))));
+        assert!(!s.push(n(2, "a", Urgency::Normal, Some(0))));
+        assert!(s
+            .expire(Instant::now() + Duration::from_secs(3600))
+            .is_empty());
+        // CloseNotification on a hidden one finds it.
+        assert!(s.dismiss(1));
+        assert!(!s.dismiss(1));
+        // The hidden list is bounded; overflow is an eviction.
+        s.push(n(3, "a", Urgency::Normal, Some(0)));
+        s.push(n(4, "a", Urgency::Normal, Some(0)));
+        assert_eq!(s.take_evicted(), vec![2]);
+        assert_eq!(s.dismiss_all(), vec![3, 4]);
+        // Local ids never collide with a hidden notification.
+        s.push(n(0x7e00_0000, "a", Urgency::Normal, Some(0)));
+        s.clear_history();
+        assert_eq!(s.local_id(0x7e00_0000), 0x7e00_0001);
     }
 
     #[test]

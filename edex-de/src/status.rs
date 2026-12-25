@@ -110,6 +110,13 @@ pub fn refresh_privacy(app: &mut App) {
 
 /// Rebuild the toast list in the shell state from the notification store.
 pub fn sync_toasts(app: &mut App) {
+    // Toasts pushed out by newer ones (every push is followed by a sync) are closed too: tell
+    // their senders, or they wait forever for a NotificationClosed.
+    for id in app.store.take_evicted() {
+        if let Some(s) = &app.notif_server {
+            s.emit_closed(id, notifications::server::CLOSE_UNDEFINED);
+        }
+    }
     let old = std::mem::take(&mut app.state.toasts);
     app.state.toasts = app
         .store
