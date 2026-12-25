@@ -92,11 +92,12 @@ pub fn strip_markup(body: &str) -> String {
             _ => {}
         }
     }
+    // `&amp;` last, so an escaped entity ("&amp;quot;") decodes once, to "&quot;".
     out.replace("&lt;", "<")
         .replace("&gt;", ">")
-        .replace("&amp;", "&")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 #[interface(name = "org.freedesktop.Notifications")]
@@ -263,6 +264,10 @@ mod tests {
         assert_eq!(
             strip_markup("<b>bold</b> &amp; <a href='x'>link</a>"),
             "bold & link"
+        );
+        assert_eq!(
+            strip_markup("&amp;quot; &amp;apos; &amp;lt;"),
+            "&quot; &apos; &lt;"
         );
     }
 
