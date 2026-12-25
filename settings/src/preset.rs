@@ -779,9 +779,11 @@ impl PresetStore {
             Some(v) => t.insert("extends".into(), v.clone()),
             None => t.remove("extends"),
         };
-        let mut p: Preset = Value::Table(t)
-            .try_into()
-            .with_context(|| format!("preset {id}"))?;
+        // A hand-edited value of the wrong type drops just that value, not the whole preset.
+        let (mut p, dropped): (Preset, _) = crate::config::from_table_lenient(t);
+        if !dropped.is_empty() {
+            tracing::warn!("preset {id}: ignoring invalid {}", dropped.join(", "));
+        }
         p.sanitize();
         Ok(p)
     }
@@ -1042,6 +1044,24 @@ mod tests {
         assert_eq!(
             back.surfaces.radius,
             s.resolve("modern").unwrap().surfaces.radius
+        );
+    }
+
+    #[test]
+    fn one_bad_value_keeps_the_rest_of_a_user_preset() {
+        let (_d, s) = store();
+        fs::create_dir_all(&s.user_dir).unwrap();
+        fs::write(
+            s.user_dir.join("mine.toml"),
+            "extends = \"classic\"\nname = \"Mine\"\n[typography]\nui_size = \"big\"\nmono_size = 17.0\n",
+        )
+        .unwrap();
+        let p = s.resolve("mine").unwrap();
+        assert_eq!(p.name, "Mine");
+        assert_eq!(p.typography.mono_size, 17.0);
+        assert_eq!(
+            p.typography.ui_size,
+            s.resolve("classic").unwrap().typography.ui_size
         );
     }
 

@@ -1,6 +1,7 @@
 //! Configuration schema. Every field has a default so partial files load.
 
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use toml::{Table, Value};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -422,6 +423,112 @@ fn sane_width(w: Option<f32>) -> Option<f32> {
         .map(|v| v.clamp(100.0, 4000.0))
 }
 
+/// One step of a path into a TOML document: a table key or "an element of this array".
+enum Seg {
+    Key(String),
+    Elem,
+}
+
+/// `leaf` wrapped so it sits at `path` in an otherwise empty document.
+fn wrap(path: &[Seg], leaf: Value) -> Value {
+    path.iter().rev().fold(leaf, |inner, seg| match seg {
+        Seg::Key(k) => Value::Table(Table::from_iter([(k.clone(), inner)])),
+        Seg::Elem => Value::Array(vec![inner]),
+    })
+}
+
+fn describe(path: &[Seg]) -> String {
+    let mut s = String::new();
+    for seg in path {
+        match seg {
+            Seg::Key(k) => {
+                if !s.is_empty() {
+                    s.push('.');
+                }
+                s.push_str(k);
+            }
+            Seg::Elem => s.push_str("[]"),
+        }
+    }
+    s
+}
+
+/// Remove from `v` (found at `path`) every value that does not deserialise as part of `T`,
+/// recording the dropped paths. Every struct involved defaults its missing fields, so each
+/// value can be checked on its own.
+fn prune<T: DeserializeOwned>(path: &mut Vec<Seg>, v: &mut Value, dropped: &mut Vec<String>) {
+    match v {
+        Value::Table(t) => {
+            let keys: Vec<String> = t.keys().cloned().collect();
+            for k in keys {
+                path.push(Seg::Key(k.clone()));
+                let ok = t
+                    .get(&k)
+                    .is_some_and(|x| wrap(path, x.clone()).try_into::<T>().is_ok());
+                if !ok {
+                    let x = t.get_mut(&k).expect("key exists");
+                    if !prune_nested::<T>(path, x, dropped) {
+                        t.remove(&k);
+                        dropped.push(describe(path));
+                    }
+                }
+                path.pop();
+            }
+        }
+        Value::Array(items) => {
+            path.push(Seg::Elem);
+            let mut kept = Vec::with_capacity(items.len());
+            for mut x in items.drain(..) {
+                if wrap(path, x.clone()).try_into::<T>().is_ok()
+                    || prune_nested::<T>(path, &mut x, dropped)
+                {
+                    kept.push(x);
+                } else {
+                    dropped.push(describe(path));
+                }
+            }
+            *items = kept;
+            path.pop();
+        }
+        _ => {}
+    }
+}
+
+/// Prune inside a table or array that failed as a whole; true when what is left fits.
+fn prune_nested<T: DeserializeOwned>(
+    path: &mut Vec<Seg>,
+    x: &mut Value,
+    dropped: &mut Vec<String>,
+) -> bool {
+    if !matches!(x, Value::Table(_) | Value::Array(_)) {
+        return false;
+    }
+    let mut inner = Vec::new();
+    prune::<T>(path, x, &mut inner);
+    if wrap(path, x.clone()).try_into::<T>().is_ok() {
+        dropped.extend(inner);
+        true
+    } else {
+        false
+    }
+}
+
+/// Deserialise `table` as `T`, dropping only the values that do not fit (a wrong type, an
+/// out-of-range number) instead of rejecting the whole document. Returns the dotted paths of
+/// what was dropped.
+pub(crate) fn from_table_lenient<T: DeserializeOwned + Default>(table: Table) -> (T, Vec<String>) {
+    let mut v = Value::Table(table);
+    if let Ok(t) = v.clone().try_into::<T>() {
+        return (t, Vec::new());
+    }
+    let mut dropped = Vec::new();
+    prune::<T>(&mut Vec::new(), &mut v, &mut dropped);
+    match v.try_into::<T>() {
+        Ok(t) => (t, dropped),
+        Err(_) => (T::default(), vec!["(everything)".into()]),
+    }
+}
+
 /// The whole configuration file.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -445,6 +552,13 @@ pub struct Config {
 }
 
 impl Config {
+    /// Parse a configuration file. A value of the wrong type is dropped (and reported) while
+    /// the rest of the file still applies; only a TOML syntax error fails.
+    pub fn from_toml_lenient(text: &str) -> Result<(Config, Vec<String>), toml::de::Error> {
+        let table: Table = toml::from_str(text)?;
+        Ok(from_table_lenient(table))
+    }
+
     /// Mirror a resolved preset into the fields the shell and the settings panel read.
     pub fn apply_preset(&mut self, p: &crate::preset::Preset) {
         let a = &mut self.appearance;
@@ -566,6 +680,68 @@ mod tests {
         assert_eq!(c.appearance.font_size, 14.0);
         assert_eq!(c.wm.gaps_in, 9);
         assert_eq!(c.wm.gaps_out, 8);
+    }
+
+    #[test]
+    fn one_bad_value_does_not_reset_the_whole_config() {
+        let text = r#"
+[appearance]
+theme = "amber"
+font_size = "huge"
+scanlines = false
+[wm]
+gaps_in = -3
+gaps_out = 20
+[terminal]
+cursor = { shape = "beam" }
+shell = "/bin/zsh"
+[[display.monitors]]
+name = "DP-1"
+scale = "2"
+[[display.monitors]]
+name = "eDP-1"
+scale = 1.5
+[hotkeys]
+disabled = ["SUPER+V", 7]
+[[hotkeys.binds]]
+keys = "SUPER+B"
+action = "run"
+steps = "not a list"
+[hotkeys.shell]
+copy = "CTRL+SHIFT+C"
+paste = 3
+"#;
+        let (c, dropped) = Config::from_toml_lenient(text).unwrap();
+        assert_eq!(c.appearance.theme, "amber");
+        assert!(!c.appearance.scanlines);
+        assert_eq!(c.appearance.font_size, Appearance::default().font_size);
+        assert_eq!(c.wm.gaps_in, Wm::default().gaps_in);
+        assert_eq!(c.wm.gaps_out, 20);
+        assert_eq!(c.terminal.cursor, "block");
+        assert_eq!(c.terminal.shell, "/bin/zsh");
+        assert_eq!(c.display.monitors.len(), 2);
+        assert_eq!(c.display.monitors[0].name, "DP-1");
+        assert_eq!(c.display.monitors[0].scale, 1.0);
+        assert_eq!(c.display.monitors[1].scale, 1.5);
+        assert_eq!(c.hotkeys.disabled, vec!["SUPER+V".to_string()]);
+        assert_eq!(c.hotkeys.binds.len(), 1);
+        assert_eq!(c.hotkeys.binds[0].keys, "SUPER+B");
+        assert!(c.hotkeys.binds[0].steps.is_empty());
+        assert_eq!(c.hotkeys.shell.len(), 1);
+        for p in [
+            "appearance.font_size",
+            "wm.gaps_in",
+            "terminal.cursor",
+            "display.monitors[].scale",
+            "hotkeys.disabled[]",
+            "hotkeys.binds[].steps",
+            "hotkeys.shell.paste",
+        ] {
+            assert!(dropped.iter().any(|d| d == p), "{p} not in {dropped:?}");
+        }
+        assert_eq!(dropped.len(), 7, "{dropped:?}");
+        // A syntax error is still an error.
+        assert!(Config::from_toml_lenient("[[[").is_err());
     }
 
     #[test]
