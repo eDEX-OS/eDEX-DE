@@ -249,6 +249,7 @@ pub fn system_reply(app: &mut App, platform: &mut Platform<AppEvent>, reply: Sys
         }
         SysReply::Bluetooth(b) => {
             app.state.status.bluetooth_on = b.powered;
+            app.state.link.bt_adapter = b.available.then_some(b.powered);
             app.state.status.bluetooth_connected = b.devices.iter().filter(|d| d.connected).count();
             app.sys.bluetooth = b;
             app.mark_canvas_dirty();

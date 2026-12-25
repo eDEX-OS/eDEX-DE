@@ -1553,6 +1553,7 @@ impl App {
         if !self.themes.contains_key(&self.config.appearance.theme) {
             self.themes = load_all_themes();
         }
+        self.state.link.enabled = self.config.link.enabled;
         let c = &self.config;
         let theme = self
             .themes

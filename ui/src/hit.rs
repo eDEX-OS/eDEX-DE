@@ -41,6 +41,8 @@ pub enum BarItem {
     MediaNext,
     Sysmon,
     Aetheris,
+    /// The eDEX Link (phone) mark.
+    Link,
     Window,
     /// "Exclusive fullscreen" button, shown while a window is fullscreen.
     Exclusive,
@@ -142,8 +144,8 @@ pub enum LinkAction {
     Area,
     /// Sign in to Google and pair Google Messages for texts.
     PairTexts,
-    /// Action `a` of mirrored notification `i` (`LinkView::notifs`). An input action sends the
-    /// reply box's text (`LinkView::input`).
+    /// Action `a` of mirrored notification `i` (`LinkView::notifs`). An input action opens the
+    /// reply box for it (`LinkView::notif_reply`); with text typed there, it sends the text.
     NotifAction(usize, usize),
     /// Dismiss mirrored notification `i` (here and on the phone).
     NotifDismiss(usize),
@@ -155,6 +157,19 @@ pub enum LinkAction {
     StopLaptopRing,
     /// Silence the phone's ringing call.
     SilenceCall,
+    /// The thread's message area (wheel: older messages).
+    Thread,
+    /// Ask for older messages of the open thread.
+    Older,
+    /// Open attachment `.1` of message `.0` (index into `LinkView::messages`).
+    OpenAttachment(usize, usize),
+    /// Stop replying to a notification.
+    CancelReply,
+    /// Power the laptop's Bluetooth adapter on.
+    BluetoothOn,
+    /// KDE Connect prompt: turn its autostart off / keep it.
+    KdeOff,
+    KdeKeep,
 }
 
 /// Media controls for a phone session (`media.control` actions).
@@ -199,6 +214,8 @@ pub enum HitTarget {
     WindowClose,
     FilesystemArea,
     FsEntry(usize),
+    /// Row `i` of the FILESYSTEM panel's context menu.
+    FsMenu(usize),
     FsBreadcrumb(usize),
     FsParent,
     /// Open ranger in the file panel's directory.

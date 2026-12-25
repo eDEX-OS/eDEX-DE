@@ -546,7 +546,17 @@ pub fn click(
     let Some(kind) = app.state.overlay else {
         return;
     };
-    if btn != button::LEFT {
+    // The file list's context menu: a row runs, anywhere else closes it.
+    if let Some(menu) = app.state.filesystem.menu.take() {
+        if let HitTarget::FsMenu(k) = target {
+            crate::input::fs_menu_action(app, &menu, k);
+        }
+        app.mark_overlay_dirty();
+        return;
+    }
+    // Right-click only opens a file's context menu.
+    let fs_right = btn == button::RIGHT && matches!(target, HitTarget::FsEntry(_));
+    if btn != button::LEFT && !fs_right {
         return;
     }
     match target {
@@ -607,6 +617,12 @@ pub fn click(
             }
         }
         OverlayKind::LeftSidebar | OverlayKind::RightSidebar | OverlayKind::Terminal => {
+            if let (HitTarget::FsEntry(i), true) = (&target, btn == button::RIGHT) {
+                app.state.filesystem.select_visible(*i);
+                crate::input::open_fs_menu(app, *i);
+                app.mark_overlay_dirty();
+                return;
+            }
             match target {
                 HitTarget::Bar(item) => {
                     app.close_overlay(platform);
@@ -716,6 +732,7 @@ pub fn scroll(app: &mut App, lines: i32) {
             app.terminal.scroll(-lines * 3);
         }
         Some(OverlayKind::LeftSidebar) => app.state.filesystem.scroll_by(lines),
+        Some(OverlayKind::LinkApp) => crate::link::scroll(app, lines),
         Some(OverlayKind::RightSidebar) => {
             let v = &mut app.state.notifications;
             v.selected = (v.selected as i32 + lines).clamp(0, v.rows.len().saturating_sub(1) as i32)
