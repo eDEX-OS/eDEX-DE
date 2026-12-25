@@ -526,6 +526,11 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
             disconnect(app);
             app.state.ae.paired = false;
             app.ae.forget_instance();
+            // The approval cards' requests went with the instance: nothing could answer them.
+            app.state.approvals.clear();
+            if app.state.overlay == Some(OverlayKind::Approval) {
+                app.close_overlay(platform);
+            }
             rebuild(app);
             let url = app.config.aetheris.url.clone();
             std::thread::spawn(move || {
@@ -540,10 +545,20 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
         }
         AeEvent::Paired(res) => match res {
             Ok((token, name, scopes)) => {
+                // Pairing while still paired (an aetheris://pair link, or another instance):
+                // start clean, as unpairing does. Kept, the stream resumed from the old
+                // instance's event id (skipping the new one's events up to it), deduped against
+                // its ids and kept its open questions, and a project thread of the old instance
+                // stayed open.
+                disconnect(app);
+                app.ae.forget_instance();
+                app.state.ae.thread.clear();
+                app.state.approvals.clear();
                 app.ae.token = Some(token);
                 app.state.settings.status =
                     Some(format!("paired as {name} ({})", scopes.join(", ")));
                 connect(app);
+                rebuild(app);
             }
             Err(e) => app.state.settings.status = Some(format!("pairing failed: {e}")),
         },
@@ -716,6 +731,9 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
         app.state.ae.last_event = crate::aetheris_view::clock_s(e.ts);
         crate::aetheris_control::on_event(app, &e);
     }
+    if live && e.kind == "question_answered" {
+        question_answered(app, platform, &str_of(&e.data, "qid"));
+    }
     // Notifications once per event id (history and replays overlap).
     let fresh = e.id.is_none_or(|id| app.ae.seen.insert(id));
     if live && fresh {
@@ -819,6 +837,37 @@ fn notifications(app: &mut App, platform: &mut Platform<AppEvent>, e: &Event) {
         }
         _ => {}
     }
+}
+
+/// A question was answered (here, in the web app or on the phone): its toast goes. Question toasts
+/// never time out, so it used to stay on screen with answer buttons for a question already
+/// settled (pressing one sent a second answer).
+fn question_answered(app: &mut App, platform: &mut Platform<AppEvent>, qid: &str) {
+    if qid.is_empty() {
+        return;
+    }
+    app.ae
+        .held_back
+        .retain(|t| t.question.as_ref().is_none_or(|(q, _)| q != qid));
+    let ids = answer_toasts(&app.store.active, qid);
+    if ids.is_empty() {
+        return;
+    }
+    for id in ids {
+        app.store.dismiss(id);
+    }
+    crate::status::sync_toasts(app);
+    app.sync_toast_surface(platform);
+}
+
+/// The live toasts that offer answers to question `qid`.
+fn answer_toasts(active: &[notifications::Notification], qid: &str) -> Vec<u32> {
+    let prefix = format!("ae:answer:{qid}:");
+    active
+        .iter()
+        .filter(|n| n.actions.iter().any(|(k, _)| k.starts_with(&prefix)))
+        .map(|n| n.id)
+        .collect()
 }
 
 fn main_placeholder() -> Thread {
@@ -1599,6 +1648,10 @@ pub fn decide(app: &mut App, platform: &mut Platform<AppEvent>, choice: u8) {
     }
     let view = app.state.approvals.remove(0);
     let Some(pos) = app.ae.requests.iter().position(|r| r.rid == view.rid) else {
+        // Its request is gone (unpaired since): the card goes, and the card closes with the last.
+        if app.state.approvals.is_empty() {
+            app.close_overlay(platform);
+        }
         return;
     };
     let req = app.ae.requests.remove(pos);
@@ -1811,6 +1864,7 @@ pub fn unpair(app: &mut App) {
     let url = app.config.aetheris.url.clone();
     app.ae.forget_instance();
     app.state.ae = Default::default();
+    app.state.approvals.clear();
     std::thread::spawn(move || {
         let _ = aetheris_client::secret::delete(&url);
     });
@@ -1955,6 +2009,33 @@ mod tests {
         let mut ts = states.remove("main").unwrap();
         ts.apply(&ev(1, "main"));
         assert_eq!(ts.items.len(), 2);
+    }
+
+    #[test]
+    fn an_answered_question_finds_only_its_own_toasts() {
+        let toast = |id: u32, keys: &[&str]| notifications::Notification {
+            id,
+            app: "Aetheris".into(),
+            icon: String::new(),
+            summary: String::new(),
+            body: String::new(),
+            actions: keys.iter().map(|k| (k.to_string(), "x".into())).collect(),
+            urgency: notifications::Urgency::Critical,
+            timeout_ms: Some(0),
+            progress: None,
+            transient: false,
+            desktop_entry: None,
+            created: Instant::now(),
+            wall_time: 0,
+        };
+        let active = vec![
+            toast(1, &["ae:open:main", "ae:answer:q1:1", "ae:answer:q1:2"]),
+            toast(2, &["ae:open:main", "ae:answer:q10:1"]),
+            toast(3, &["ae:open:main"]),
+        ];
+        assert_eq!(answer_toasts(&active, "q1"), vec![1]);
+        assert_eq!(answer_toasts(&active, "q10"), vec![2]);
+        assert!(answer_toasts(&active, "q2").is_empty());
     }
 
     #[test]
