@@ -185,8 +185,8 @@ pub fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                         value,
                         min,
                         max,
+                        step,
                         unit,
-                        ..
                     } => {
                         draw_label(ctx, label_rect, &control.label, fg);
                         let frac = if max > min {
@@ -194,7 +194,7 @@ pub fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                         } else {
                             0.0
                         };
-                        let text = format!("{:.0}{}", value, unit);
+                        let text = slider_text(*value, *step, unit);
                         let text_w = 64.0;
                         let sr = Rect::new(value_x, r.y, value_w - text_w - 8.0, row_h);
                         if control.enabled {
@@ -443,6 +443,28 @@ pub fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
     }
 }
 
+/// A slider's value as shown next to it, with as many decimals as its step needs: a 0.25 step
+/// shows "1.25x", not "1x", and a 0.1 step shows "-0.3", not "-0" or "0".
+pub fn slider_text(value: f32, step: f32, unit: &str) -> String {
+    let decimals = if step > 0.0 && step < 1.0 {
+        let mut d = 0;
+        let mut s = step;
+        while d < 3 && (s - s.round()).abs() > 1e-3 {
+            s *= 10.0;
+            d += 1;
+        }
+        d
+    } else {
+        0
+    };
+    let mut text = format!("{value:.decimals$}");
+    // "-0" / "-0.0" for a value that is zero after rounding.
+    if text.starts_with('-') && text[1..].chars().all(|c| c == '0' || c == '.') {
+        text.remove(0);
+    }
+    text + unit
+}
+
 /// Width of one character of a choice chip's label: the UI font's (measured), never less than
 /// the terminal cell. Sizing chips by the terminal cell cut labels short ("transpare…") because
 /// the UI font is larger.
@@ -611,6 +633,18 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect()
+    }
+
+    #[test]
+    fn slider_text_shows_the_step_decimals() {
+        assert_eq!(slider_text(1.25, 0.25, "x"), "1.25x");
+        assert_eq!(slider_text(1.5, 0.25, "x"), "1.50x");
+        assert_eq!(slider_text(-0.3, 0.1, ""), "-0.3");
+        assert_eq!(slider_text(0.3 + 1e-6, 0.1, ""), "0.3");
+        assert_eq!(slider_text(-0.00000005, 0.1, ""), "0.0");
+        assert_eq!(slider_text(4500.0, 100.0, " K"), "4500 K");
+        assert_eq!(slider_text(50.4, 1.0, "%"), "50%");
+        assert_eq!(slider_text(7.0, 0.0, ""), "7");
     }
 
     /// The reserved height must fit every wrapped row, or chips overlap the next control.

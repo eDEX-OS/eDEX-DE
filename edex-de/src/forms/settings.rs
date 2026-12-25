@@ -179,6 +179,9 @@ pub struct SettingsScratch {
     pub wifi_password: String,
     pub vpn_path: String,
     pub real_name: String,
+    /// The account `real_name` was typed (or loaded) for: a draft for another account is not
+    /// shown or saved.
+    pub real_name_user: String,
     pub service_filter: String,
     pub services_user: bool,
     pub finger: usize,
@@ -1249,7 +1252,7 @@ fn users(app: &App) -> Form {
                 text(
                     id::REAL_NAME,
                     "Full name",
-                    &s.real_name,
+                    &selected.map(|u| full_name_draft(s, u)).unwrap_or_default(),
                     selected.map(|u| u.real_name.as_str()).unwrap_or(""),
                 ),
                 button(id::SET_NAME, "Save the full name", "SAVE"),
@@ -1257,6 +1260,17 @@ fn users(app: &App) -> Form {
                 lock_button(app, selected),
             ],
         )
+}
+
+/// The full name to show and save for `user`: what was typed for that account, else its current
+/// name. The draft used to be shared by all accounts, so SAVE right after opening the page (or
+/// after another account was picked earlier) wrote an empty or another person's name.
+fn full_name_draft(s: &SettingsScratch, user: &system::users::UserInfo) -> String {
+    if s.real_name_user == user.name {
+        s.real_name.clone()
+    } else {
+        user.real_name.clone()
+    }
 }
 
 fn lock_button(app: &App, selected: Option<&system::users::UserInfo>) -> ui::form::Control {
@@ -2514,17 +2528,19 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         // Users
         id::USERS => {
             if let Change::ListSelect(i) | Change::ListAction(i) = ch {
-                app.scratch.real_name = app
-                    .sys
-                    .users
-                    .get(i)
-                    .map(|u| u.real_name.clone())
-                    .unwrap_or_default();
+                if let Some(u) = app.sys.users.get(i) {
+                    app.scratch.real_name = u.real_name.clone();
+                    app.scratch.real_name_user = u.name.clone();
+                }
             }
         }
         id::REAL_NAME => {
             if let Some(t) = f_text(&ch) {
-                app.scratch.real_name = t;
+                let cur = app.state.settings.form_state.list_cursor(id::USERS);
+                if let Some(u) = app.sys.users.get(cur) {
+                    app.scratch.real_name = t;
+                    app.scratch.real_name_user = u.name.clone();
+                }
             }
         }
         id::SET_NAME => {
@@ -2532,7 +2548,7 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
             if let Some(u) = app.sys.users.get(cur) {
                 app.system.send(SysRequest::SetRealName {
                     user: u.name.clone(),
-                    name: app.scratch.real_name.clone(),
+                    name: full_name_draft(&app.scratch, u),
                 });
             }
         }
@@ -2649,7 +2665,28 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
 
 #[cfg(test)]
 mod bind_tests {
-    use super::bind_action;
+    use super::{bind_action, full_name_draft, SettingsScratch};
+
+    #[test]
+    fn full_name_draft_belongs_to_one_account() {
+        let user = |name: &str, real: &str| system::users::UserInfo {
+            name: name.into(),
+            real_name: real.into(),
+            ..Default::default()
+        };
+        let (ann, bob) = (user("ann", "Ann A"), user("bob", "Bob B"));
+        // Nothing typed yet: the account's own name, never an empty one.
+        let mut s = SettingsScratch::default();
+        assert_eq!(full_name_draft(&s, &ann), "Ann A");
+        // Typed for bob: shown and saved for bob only.
+        s.real_name = "Robert B".into();
+        s.real_name_user = "bob".into();
+        assert_eq!(full_name_draft(&s, &bob), "Robert B");
+        assert_eq!(full_name_draft(&s, &ann), "Ann A");
+        // Clearing the name on purpose still saves the empty name.
+        s.real_name.clear();
+        assert_eq!(full_name_draft(&s, &bob), "");
+    }
 
     #[test]
     fn readable_binds() {
