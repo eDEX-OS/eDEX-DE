@@ -207,24 +207,24 @@ pub struct TrayMenuRow {
     pub submenu: bool,
 }
 
-/// The Aetheris chat in the left sidebar.
+/// The Aetheris app (left sidebar, classic panel tab and the full window): the same structure as
+/// the Aetheris web app. The app (edex-de) builds every field from the protocol; the renderer only
+/// lays it out.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AetherisView {
     pub paired: bool,
     pub connected: bool,
     pub instance: String,
+    /// The instance's name for the status bar ("Aetheris").
+    pub instance_name: String,
+    /// Every thread the server lists (main, projects, group rooms, archived ones).
     pub threads: Vec<AeThreadView>,
-    /// Current thread id (`main` or `project:<key>`).
+    /// The sidebar, in order (see `aetheris_client::tree::rail_rows`).
+    pub rows: Vec<AeRow>,
+    /// Current thread id (`main`, `project:<key>`, `group:<gid>`).
     pub thread: String,
-    pub items: Vec<AeItem>,
-    /// Text streaming in for the open turn (thinking is only kept when shown).
-    pub stream_thinking: String,
-    pub stream_text: String,
-    /// Tool steps of the open turn (`$ cargo test`, `read · src/main.rs`), newest last.
-    pub stream_steps: Vec<String>,
-    pub turn_open: bool,
-    /// The open turn answers a background `system` input (worker events, audits).
-    pub turn_background: bool,
+    /// The open thread's transcript.
+    pub blocks: Vec<AeBlock>,
     pub show_thinking: bool,
     /// Show background `system` inputs and their turns (hidden by default: they bury replies).
     pub show_system: bool,
@@ -235,54 +235,236 @@ pub struct AetherisView {
     pub anchor: Option<usize>,
     /// Context the owner chose to attach to the next message (labels).
     pub pending: Vec<String>,
-    /// Pixels scrolled up from the bottom of the timeline.
+    /// Pixels scrolled up from the bottom of the transcript.
     pub scroll: f32,
     /// The largest useful `scroll`, as of the last layout (set by the renderer).
     pub scroll_max: std::cell::Cell<f32>,
+    /// Rows scrolled in the sidebar list, and its largest useful value (renderer).
+    pub rail_scroll: f32,
+    pub rail_scroll_max: std::cell::Cell<f32>,
     pub status_line: String,
-    pub usage_line: Option<String>,
+    /// The weekly usage (from `main`), when the instance paces it.
+    pub usage: Option<AeUsage>,
+    pub usage_open: bool,
     pub recording: bool,
+    /// Narrow layouts (the sidebar): which screen shows.
+    pub screen: AeScreen,
+    /// Wide layout: the left rail and the inspector are shown.
+    pub rail_open: bool,
+    pub inspector_open: bool,
+    /// The inspector's tab and what it shows.
+    pub inspector: AeInspector,
+    /// Project threads: the composer writes to Aetheris (`true`) instead of the worker.
+    pub to_aetheris: bool,
+    /// Status bar counts: running, background, idle, other, open questions.
+    pub counts: (usize, usize, usize, usize, u32),
+    /// "05:54:05 PM" of the newest live event.
+    pub last_event: String,
+    /// A short result line in the status bar ("Interrupting edex-de…"), and whether it is an error.
+    pub toast: Option<(String, bool)>,
+    /// The Aetheris settings screen (the website's Settings), rendered as a form.
+    pub settings: TabbedForms,
+    /// "Jump to…" (the website's Ctrl+K picker): the query while it is open; the list shows the
+    /// matching threads.
+    pub jump: Option<String>,
+}
+
+/// Which screen a narrow Aetheris layout shows (the web app's phone layout).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AeScreen {
+    /// The thread list (tree).
+    List,
+    /// One conversation.
+    #[default]
+    Thread,
+    /// Settings.
+    Settings,
+}
+
+/// The weekly usage widget ("week 57% · resets Sun 7:00 AM").
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AeUsage {
+    /// 0..=1 used and the pace mark.
+    pub used: f32,
+    pub pace: f32,
+    pub label: String,
+    /// The panel's lines (what is paced, the priorities, the reset).
+    pub lines: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AeThreadView {
     pub id: String,
+    /// `main`, `project` or `group`.
+    pub kind: String,
+    /// "Aetheris" for main.
     pub title: String,
-    /// Worker state (`running`, `background`, `idle`, …) or empty.
+    /// Badge state: "running", "background", "idle", "suspended", "paused", "archived", "none", or
+    /// "" (main).
     pub state: String,
+    /// The badge word ("waiting" for background).
+    pub state_word: String,
     pub pending_questions: u32,
-    /// What the worker is doing right now (one line), when it says.
+    /// The row's second line: the worker's status while it works, else the newest preview.
+    pub line: String,
+    /// `line` is a working status (drawn in the accent colour).
+    pub line_live: bool,
+    /// "now", "3m", "1h".
+    pub ago: String,
+    pub unread: bool,
+    pub archived: bool,
+    pub paused: bool,
+    /// Inspector facts (projects): (key, value) pairs as the website lists them.
+    pub facts: Vec<(String, String)>,
+    /// What the worker is doing (one line), when it says.
     pub activity: String,
-    /// The newest event's preview line.
-    pub preview: String,
+    pub has_worker: bool,
 }
 
+impl AeThreadView {
+    pub fn is_main(&self) -> bool {
+        self.kind == "main"
+    }
+}
+
+/// One row of the sidebar list.
 #[derive(Clone, Debug, PartialEq)]
-pub enum AeItem {
-    Message {
-        role: String,
-        source: String,
+pub enum AeRow {
+    Label(String),
+    Group {
+        gid: String,
+        name: String,
+        depth: usize,
+        collapsed: bool,
+    },
+    /// A thread (index into `threads`) at `depth`.
+    Thread {
+        index: usize,
+        depth: usize,
+    },
+    /// A group's agent without a thread yet ("not set up yet").
+    Missing {
+        project: String,
+        depth: usize,
+    },
+    Archived {
+        count: usize,
+        open: bool,
+    },
+}
+
+/// One block of a transcript, oldest first. Toggles are kept by the app and folded in here.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AeBlock {
+    /// The owner's message (or, in a room, a guest's: `sender` set).
+    User {
+        text: String,
+        time: String,
+        pending: bool,
+        failed: bool,
+        sender: Option<String>,
+        attachments: Vec<String>,
+        /// "Seen": the newest of the owner's messages that a turn answered.
+        seen: bool,
+    },
+    /// Aetheris, a worker or an agent wrote this (`who` is the label, e.g. "AETHERIS", "edex-de").
+    Said {
+        who: String,
+        time: String,
         text: String,
         attachments: Vec<String>,
+        streaming: bool,
     },
-    /// A finished turn, collapsed ("Thought for …"); `details` shown when expanded.
-    Turn {
+    /// A background `system` input (shown with "show system messages").
+    System {
+        text: String,
+        time: String,
+    },
+    /// A finished turn's summary line: collapsed ("▸ Thought for 12 s, ran 3 tool calls · 05:50 PM")
+    /// or, expanded, its foot ("✓ Ran 5 tool calls · 36 s · $0.00 · 05:50 PM · collapse").
+    TurnLine {
+        turn: String,
         summary: String,
-        details: Vec<String>,
+        /// The expanded foot's extra text (duration, cost, time) and mark (✓ ■ ✗).
+        foot: String,
+        mark: String,
+        time: String,
         expanded: bool,
-        /// Answered a background `system` input.
-        background: bool,
+        failed: bool,
+        has_steps: bool,
+    },
+    /// A tool call: `Name(arg)` and its first output lines.
+    Tool {
+        turn: String,
+        call_id: String,
+        name: String,
+        arg: String,
+        /// `ok`, `error`, `running`, `lost`.
+        state: String,
+        preview: Vec<String>,
+        more: usize,
+        depth: usize,
+        selected: bool,
+    },
+    /// A thinking block ("✻ Thought for 4 s"), open or not; `live` while it streams.
+    Thinking {
+        key: String,
+        title: String,
+        text: String,
+        open: bool,
+        live: bool,
+    },
+    /// The running turn's spinner: "✳ Pondering… (15 s · 3 tool calls · Aetheris)".
+    Spinner {
+        turn: String,
+        /// Unix seconds the turn started and its newest event.
+        since: f64,
+        last_ts: f64,
+        open_tool: bool,
+        steps: u64,
+        label: String,
+        activity: String,
     },
     Question {
         qid: String,
+        head: String,
         text: String,
         options: Vec<String>,
-        answered: Option<String>,
+        answer: Option<String>,
     },
     Notice {
         text: String,
         level: String,
     },
+    /// A quiet line (the background footer, "Loading older…", "No messages yet").
+    Hint(String),
+}
+
+/// The wide layout's right panel.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AeInspector {
+    /// Showing the selected tool call (else the thread).
+    pub tool_tab: bool,
+    pub tool: Option<AeToolDetail>,
+    /// Open questions of the thread: (qid, text, options).
+    pub questions: Vec<(String, String, Vec<String>)>,
+    /// Images in the thread: names.
+    pub images: Vec<String>,
+    pub scroll: f32,
+}
+
+/// The selected tool call in full.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AeToolDetail {
+    pub call_id: String,
+    pub name: String,
+    pub state: String,
+    /// (key, value) facts: kind, started, call id.
+    pub facts: Vec<(String, String)>,
+    /// `$ command` or the JSON input.
+    pub input: String,
+    pub output: String,
+    pub is_error: bool,
 }
 
 /// A request from Aetheris to act on this desktop, waiting for the owner.

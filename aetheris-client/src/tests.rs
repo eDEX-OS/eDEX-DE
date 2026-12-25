@@ -152,12 +152,21 @@ fn parse_thread_project_example() {
                 kind: "builder".into(),
                 state: "running".into(),
                 activity: "9 steps this turn, last activity 0 min ago: `Bash` pnpm test".into(),
+                task: "…".into(),
+                turns: 12,
+                steps: 340,
+                last_activity: Some(1765600000.0),
+                background: Some(serde_json::json!({"jobs": 0, "waiting_on": []})),
             }),
             paused: false,
             pending_questions: 1,
             archived: false,
             last_preview: Some("Tests pass; pushing v0.18.0".into()),
             usage: None,
+            last_ts: Some(1765600000.0),
+            last_event_id: Some(991),
+            cwd: Some("~/Projects/lapboard".into()),
+            group: None,
         }
     );
 }

@@ -749,6 +749,11 @@ fn canvas_click(
         _ => 1,
     };
     app.last_click = Some((now, x, y, click_count));
+    // The Aetheris Settings screen in a classic side panel.
+    if btn == button::LEFT && crate::panels::ae_settings_click(app, platform, surface, target, x, y)
+    {
+        return;
+    }
     match target {
         HitTarget::TerminalArea => {
             app.state.focus = PanelFocus::Terminal;
@@ -1082,7 +1087,12 @@ pub fn pointer_axis(
         && (crate::aetheris_ui::sidebar_on_chat(app)
             || app.state.overlay == Some(ui::state::OverlayKind::AetherisApp))
     {
-        crate::aetheris_ui::scroll_chat(&mut app.state.ae, px);
+        let over = app
+            .hits
+            .get(&surface)
+            .map(|h| h.resolve(x as f32, y as f32))
+            .unwrap_or(ui::hit::HitTarget::None);
+        crate::aetheris_ui::wheel(app, platform, over, px);
         app.mark_overlay_dirty();
         return;
     }

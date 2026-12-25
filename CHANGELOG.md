@@ -1,5 +1,35 @@
 # Changelog
 
+## 4.14.0 — 2026-12-25
+
+* **The Aetheris app is the Aetheris web app, natively.** The sidebar (SUPER+A), the classic panel
+  tab and the full window now have the website's structure, drawn with the eDEX theme:
+  * **Threads as the website lists them:** Aetheris first, the projects, then **Groups** as a tree:
+    each group's agents nested under it (subgroups inside their parent), every agent shown once,
+    under its deepest group (Andrew Aetheris sits under Groups → Andrew). Archived threads fold
+    away; groups fold with a click. Unread dots, open questions, "now/3m/1h" times and the
+    worker's live status line on every row. **Jump to…** (Ctrl+K) filters threads by name.
+  * **Conversations like the website:** each finished turn is one line ("Thought for 12 s, ran 3
+    tool calls · 05:50 PM") that expands into its tool calls (`Bash(cargo test)` with the first
+    output lines) and thinking; the running turn shows the spinner ("✳ Pondering… (15 s · 3 steps ·
+    Aetheris)") with the live thinking behind a click, questions with their options, notices,
+    "Seen", and your message at once while it sends. Older history loads as you scroll up.
+  * **Wide window = the website's desktop workspace:** the rail, the transcript, and an
+    inspector with the worker's facts and controls (interrupt, pause/resume, archive, stop), open
+    questions, images, and a selected tool call's full input and output (copy), plus a status bar
+    (live, running/background/idle counts, questions, last event, weekly usage with its panel).
+    Narrow places get the website's phone layout: list, conversation with a back arrow, Settings.
+  * **Project threads:** the composer writes to the worker or, with one click, to Aetheris about it.
+* **Settings inside the app (⚙):** the website's Settings: the app switches (voice replies,
+  dictation, thinking, notifications), Devices (pair a phone or desktop with a code and expiry,
+  online state, scopes and grants, unpair), Guests & groups (groups, agents, parent group, default
+  agent, rules, sync; guests, invite links, agent tokens), Permissions, the audit log, signing in,
+  this instance, and this desktop's own options. The owner pages need the new "Owner settings"
+  grant for this desktop on the website (Settings → Devices); until the web app has it, they say so.
+* **Wispr Flow dictation** lands in the visible Aetheris message box in every layout (sidebar,
+  classic panel, full window), bringing the conversation on screen if the list was showing; where
+  no field can take it, the text goes to the clipboard and the bubble says so.
+
 ## 4.13.1 — 2026-12-21
 
 * **Bluetooth pairing works from the phone.** eDEX now runs a Bluetooth pairing agent: when a

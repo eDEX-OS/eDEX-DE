@@ -16,11 +16,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use aetheris_client::timeline::ThreadState;
 use aetheris_client::{ChannelEvent, Client, DeviceResult, Event, Thread};
 use calloop::channel;
 use platform::Platform;
 use tracing::{info, warn};
-use ui::state::{AeItem, AeThreadView, AetherisStatus, ApprovalView, OverlayKind};
+use ui::state::{AeBlock, AeScreen, AetherisStatus, ApprovalView, OverlayKind};
 
 use crate::{app::App, events::AppEvent};
 
@@ -30,14 +31,23 @@ pub enum AeEvent {
     Event(Event),
     Channel(ChannelEvent),
     Threads(Vec<Thread>),
-    History(String, Vec<Event>),
+    History(String, Vec<Event>, bool),
+    /// An older page of a thread (scrolled to the top).
+    Older(String, Vec<Event>, bool),
+    /// The result of a thread control ("Interrupting…"), and whether it failed.
+    Controlled(String, bool),
+    /// A message could not be sent: its client id.
+    SendFailed(String, String),
+    /// Owner-settings results (devices, guests, groups, audit, instance).
+    Admin(crate::forms::ae_settings::AdminResult),
     Connected(bool),
     Unauthorized,
     Paired(Result<(String, String, Vec<String>), String>),
     TokenLoaded(Option<String>),
     Status(String),
     Dictated(String),
-    Usage(String),
+    /// `GET /api/a/usage` (servers that don't put it on `main`).
+    Usage(serde_json::Value),
     Error(String),
     /// A presence answer (heartbeat reply). Updates the hold cache.
     Presence(aetheris_client::Presence),
@@ -61,11 +71,16 @@ pub struct AeState {
     jobs: Option<mpsc::Sender<Job>>,
     stop: Option<Arc<AtomicBool>>,
     pub last_event: Option<u64>,
+    /// The thread list as the server sent it (live worker states folded in).
+    pub raw_threads: Vec<Thread>,
+    /// Loaded threads' timelines (the website's model), by thread id.
+    pub states: HashMap<String, ThreadState>,
+    /// The owner's view toggles (expanded turns, open thinking, folded groups, …).
+    pub toggles: crate::aetheris_view::Toggles,
+    /// The newest event id the owner has seen per thread (unread marks).
+    read_marks: Option<HashMap<String, u64>>,
+    /// Event ids applied to notifications (live and history overlap).
     seen: HashSet<u64>,
-    /// Tool calls of the open turn per thread (for the expanded summary).
-    turn_details: HashMap<String, Vec<String>>,
-    /// Threads whose next (or open) turn answers a background `system` input.
-    background_turn: std::collections::HashSet<String>,
     /// Open questions (qid → thread) across all threads.
     pub open_questions: HashMap<String, String>,
     /// Context attachments chosen for the next message (attachment ids).
@@ -127,6 +142,7 @@ pub fn touch(app: &mut App) {
 
 /// Once a second: retry the thread list and history after a network error.
 pub fn retry_tick(app: &mut App) {
+    crate::forms::ae_settings::tick(app);
     if app
         .ae
         .retry_at
@@ -392,19 +408,35 @@ fn refresh_threads(app: &App) {
         if u.get("enabled").and_then(|v| v.as_bool()) != Some(true) {
             return None;
         }
-        let used = u.get("used").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let budget = u.get("budget").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        Some(AeEvent::Usage(format!(
-            "week {used:.0}% (pace {budget:.0}%)"
-        )))
+        Some(AeEvent::Usage(u))
     });
 }
 
 fn load_history(app: &App) {
     let thread = app.state.ae.thread.clone();
-    job(app, move |c| match c.events(&thread, None, 120) {
-        Ok((ev, _)) => Some(AeEvent::History(thread, ev)),
+    job(app, move |c| match c.events(&thread, None, 200) {
+        Ok((ev, more)) => Some(AeEvent::History(thread, ev, more)),
         Err(e) => Some(AeEvent::Error(format!("history: {e}"))),
+    });
+}
+
+/// The transcript was scrolled to its top: load the page before the oldest event.
+pub fn load_older(app: &mut App) {
+    let thread = app.state.ae.thread.clone();
+    let Some(ts) = app.ae.states.get_mut(&thread) else {
+        return;
+    };
+    if !ts.more {
+        return;
+    }
+    let Some(before) = ts.oldest_id else { return };
+    ts.more = false; // one request at a time; the answer sets it again
+    job(app, move |c| match c.events(&thread, Some(before), 200) {
+        Ok((ev, more)) => Some(AeEvent::Older(thread, ev, more)),
+        Err(e) => {
+            tracing::warn!("aetheris older: {e}");
+            Some(AeEvent::Older(thread, Vec::new(), true))
+        }
     });
 }
 
@@ -447,36 +479,32 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
         },
         AeEvent::Threads(threads) => {
             app.ae.retry_backoff_s = 3;
-            app.state.ae.threads = threads
-                .iter()
-                .filter(|t| !t.archived)
-                .map(|t| AeThreadView {
-                    id: t.id.clone(),
-                    title: if t.id == "main" {
-                        "main".into()
-                    } else {
-                        t.title.clone()
-                    },
-                    state: t
-                        .worker
-                        .as_ref()
-                        .map(|w| w.state.clone())
-                        .unwrap_or_default(),
-                    pending_questions: t.pending_questions,
-                    activity: t
-                        .worker
-                        .as_ref()
-                        .map(|w| w.activity.clone())
-                        .unwrap_or_default(),
-                    preview: t.last_preview.clone().unwrap_or_default(),
-                })
-                .collect();
-            let running = threads
+            // Unread marks start at "everything read" on the first list (as the website does).
+            let marks = app.ae.read_marks.get_or_insert_with(|| {
+                threads
+                    .iter()
+                    .filter_map(|t| t.last_event_id.map(|i| (t.id.clone(), i)))
+                    .collect()
+            });
+            for t in &threads {
+                if let Some(i) = t.last_event_id {
+                    marks.entry(t.id.clone()).or_insert(i);
+                }
+            }
+            app.ae.raw_threads = threads;
+            // main is always there (first), even if the server left it out: indices of the list
+            // and the sidebar's rows refer to this one vector.
+            if !app.ae.raw_threads.iter().any(|t| t.kind == "main") {
+                app.ae.raw_threads.insert(0, main_placeholder());
+            }
+            let running = app
+                .ae
+                .raw_threads
                 .iter()
                 .filter(|t| {
                     t.worker
                         .as_ref()
-                        .is_some_and(|w| w.state == "running" || w.state == "background")
+                        .is_some_and(|w| aetheris_client::tree::is_working(&w.state))
                 })
                 .count();
             app.state.ae.status_line = format!(
@@ -487,23 +515,56 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
                     "offline"
                 }
             );
+            if app.state.ae.instance_name.is_empty() {
+                app.state.ae.instance_name = "Aetheris".into();
+            }
+            rebuild(app);
         }
-        AeEvent::History(thread, events) => {
+        AeEvent::History(thread, events, more) => {
             app.ae.retry_backoff_s = 3;
             if app.state.ae.status_line.starts_with("offline: retrying")
                 || app.state.ae.status_line.starts_with("history:")
             {
                 app.state.ae.status_line = "connected".into();
             }
-            if thread == app.state.ae.thread {
-                app.state.ae.items.clear();
-                app.ae.seen.clear();
-                app.state.ae.turn_open = false;
-                for e in events {
-                    apply(app, platform, e, false);
+            // Merge into the thread's state (made when it was opened): live events that came
+            // while the page was on its way stay, ids dedupe the overlap.
+            let ts = app.ae.states.entry(thread.clone()).or_default();
+            for e in &events {
+                ts.apply(e);
+            }
+            ts.more = more;
+            for e in &events {
+                bookkeeping(app, e);
+                if let Some(id) = e.id {
+                    app.ae.seen.insert(id);
                 }
             }
+            if app.ae.seen.len() > 50_000 {
+                app.ae.seen.clear();
+            }
+            rebuild(app);
         }
+        AeEvent::Older(thread, events, more) => {
+            if let Some(ts) = app.ae.states.get_mut(&thread) {
+                for e in &events {
+                    ts.apply(e);
+                }
+                ts.more = more;
+            }
+            rebuild(app);
+        }
+        AeEvent::Controlled(text, err) => {
+            app.state.ae.toast = Some((text, err));
+            refresh_threads(app);
+        }
+        AeEvent::SendFailed(thread, cid) => {
+            if let Some(ts) = app.ae.states.get_mut(&thread) {
+                ts.mark_failed(&cid);
+            }
+            rebuild(app);
+        }
+        AeEvent::Admin(r) => crate::forms::ae_settings::on_result(app, platform, r),
         AeEvent::Event(e) if e.kind == "edex_attached" => {
             let id = str_of(&e.data, "id");
             attached(app, &id);
@@ -532,7 +593,14 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
             }
         }
         AeEvent::Status(s) => app.state.ae.status_line = s,
-        AeEvent::Usage(u) => app.state.ae.usage_line = Some(u),
+        AeEvent::Usage(u) => {
+            if let Some(m) = app.ae.raw_threads.iter_mut().find(|t| t.kind == "main") {
+                if m.usage.is_none() {
+                    m.usage = Some(u);
+                }
+            }
+            rebuild(app);
+        }
         AeEvent::Dictated(text) => {
             if !text.is_empty() {
                 if !app.state.ae.input.is_empty() {
@@ -568,198 +636,190 @@ fn str_of(v: &serde_json::Value, k: &str) -> String {
         .to_string()
 }
 
-/// Apply one event to the chat (current thread) and to notifications (any thread, live only).
+/// Apply one event: to its thread's timeline (when loaded) and to notifications (live only).
 fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool) {
-    if let Some(id) = e.id {
-        if !app.ae.seen.insert(id) {
-            return;
+    let at_bottom = app.state.ae.scroll < 1.0 || e.thread != app.state.ae.thread;
+    if let Some(ts) = app.ae.states.get_mut(&e.thread) {
+        ts.apply(&e);
+        // Bounded, but never while the owner reads older pages.
+        if at_bottom && e.id.is_some() {
+            ts.trim(1500);
         }
     }
-    let current = e.thread == app.state.ae.thread;
+    bookkeeping(app, &e);
+    if live {
+        app.state.ae.last_event = crate::aetheris_view::clock_s(e.ts);
+    }
+    // Notifications once per event id (history and replays overlap).
+    let fresh = e.id.is_none_or(|id| app.ae.seen.insert(id));
+    if live && fresh {
+        notifications(app, platform, &e);
+    }
+    rebuild(app);
+}
+
+/// State that follows every event, replayed or not: the list's previews, worker states, open
+/// questions (the bar's "waiting"), and a fresh thread list when the server says so.
+fn bookkeeping(app: &mut App, e: &Event) {
     let d = &e.data;
     match e.kind.as_str() {
         "threads_changed" | "reset" => refresh_threads(app),
         "message" => {
-            let role = str_of(d, "role");
-            let source = str_of(d, "source");
-            let text = str_of(d, "text");
-            let attachments: Vec<String> = d
-                .get("attachments")
-                .and_then(|a| a.as_array())
-                .map(|a| a.iter().map(|x| str_of(x, "name")).collect())
-                .unwrap_or_default();
-            if role == "system" {
-                app.ae.background_turn.insert(e.thread.clone());
-            }
-            if current {
-                app.state.ae.items.push(AeItem::Message {
-                    role: role.clone(),
-                    source: source.clone(),
-                    text: text.clone(),
-                    attachments,
-                });
-                if role == "assistant" {
-                    app.state.ae.stream_text.clear();
-                }
-            }
-            // Replies and deliveries become notices only while no chat is on screen: with the
-            // chat visible (any thread) the owner is reading it, and deliveries (urgency set)
-            // used to toast regardless, which doubled every message.
-            // Only Aetheris's own messages in the main conversation notify: a worker's running
-            // commentary in a project thread toasted every few minutes. Workers reach the owner
-            // through Aetheris (a delivery in main), milestone notes and questions.
-            if live
-                && role == "assistant"
-                && e.thread == "main"
-                && !chat_in_view(app)
-                && !app.store.dnd
-            {
-                notify(app, platform, &e.thread, &text, None);
-            }
-        }
-        "turn_start" => {
-            if current {
-                app.state.ae.turn_open = true;
-                app.state.ae.turn_background = app.ae.background_turn.contains(&e.thread);
-                app.state.ae.stream_text.clear();
-                app.state.ae.stream_thinking.clear();
-                app.state.ae.stream_steps.clear();
-            }
-            app.ae.turn_details.insert(e.thread.clone(), Vec::new());
-        }
-        "thinking_delta" if current => {
-            if app.state.ae.show_thinking {
-                app.state.ae.stream_thinking.push_str(&str_of(d, "text"));
-            }
-        }
-        "text_delta" if current => app.state.ae.stream_text.push_str(&str_of(d, "text")),
-        "tool_call" => {
-            let kind = str_of(d, "kind");
-            let summary = str_of(d, "summary");
-            let line = if kind == "bash" {
-                format!("$ {summary}")
-            } else {
-                format!("{} · {summary}", str_of(d, "name"))
-            };
-            if current {
-                app.state.ae.stream_steps.push(line.clone());
-            }
-            app.ae
-                .turn_details
-                .entry(e.thread.clone())
-                .or_default()
-                .push(line);
-        }
-        "thinking" if current && app.state.ae.show_thinking => {
-            let text = str_of(d, "text");
-            app.ae
-                .turn_details
-                .entry(e.thread.clone())
-                .or_default()
-                .push(format!(
-                    "thought: {}",
-                    text.lines().next().unwrap_or_default()
-                ));
-        }
-        "turn_end" => {
-            let details = app.ae.turn_details.remove(&e.thread).unwrap_or_default();
-            let background = app.ae.background_turn.remove(&e.thread);
-            if current {
-                app.state.ae.turn_open = false;
-                app.state.ae.turn_background = false;
-                app.state.ae.stream_text.clear();
-                app.state.ae.stream_thinking.clear();
-                app.state.ae.stream_steps.clear();
-                app.state.ae.items.push(AeItem::Turn {
-                    summary: aetheris_client::turn_summary(d),
-                    details,
-                    expanded: false,
-                    background,
-                });
-            }
-        }
-        "question" => {
-            let qid = str_of(d, "qid");
-            let options: Vec<String> = d
-                .get("options")
-                .and_then(|o| o.as_array())
-                .map(|o| {
-                    o.iter()
-                        .filter_map(|x| x.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let text = str_of(d, "question");
-            app.ae.open_questions.insert(qid.clone(), e.thread.clone());
-            if current {
-                app.state.ae.items.push(AeItem::Question {
-                    qid: qid.clone(),
-                    text: text.clone(),
-                    options: options.clone(),
-                    answered: None,
-                });
-            }
-            // Questions arrive in the project thread and in main: notify once (from main).
-            if live && e.thread == "main" && !chat_in_view(app) {
-                let project = str_of(d, "project");
-                notify(
-                    app,
-                    platform,
-                    "main",
-                    &format!("{project}: {text}"),
-                    Some((qid, options)),
-                );
-            }
-        }
-        "question_answered" => {
-            let qid = str_of(d, "qid");
-            let answer = str_of(d, "answer");
-            app.ae.open_questions.remove(&qid);
-            for it in &mut app.state.ae.items {
-                if let AeItem::Question {
-                    qid: q, answered, ..
-                } = it
-                {
-                    if *q == qid {
-                        *answered = Some(answer.clone());
+            if let Some(t) = app.ae.raw_threads.iter_mut().find(|t| t.id == e.thread) {
+                if t.last_ts.is_none_or(|ts| e.ts >= ts) {
+                    t.last_preview = Some(str_of(d, "text"));
+                    t.last_ts = Some(e.ts);
+                    if e.id.is_some() {
+                        t.last_event_id = e.id;
                     }
                 }
             }
         }
-        "notice" => {
-            let text = str_of(d, "text");
-            if current {
-                app.state.ae.items.push(AeItem::Notice {
-                    text: text.clone(),
-                    level: str_of(d, "level"),
-                });
-            }
-            let urgency = str_of(d, "urgency");
-            if live
-                && str_of(d, "source") == "worker_note"
-                && urgency != "low"
-                && !app.store.dnd
-                && !chat_in_view(app)
-            {
-                notify(app, platform, &e.thread, &text, None);
-            }
+        "question" => {
+            app.ae
+                .open_questions
+                .insert(str_of(d, "qid"), e.thread.clone());
+        }
+        "question_answered" => {
+            app.ae.open_questions.remove(&str_of(d, "qid"));
         }
         "worker_state" => {
             let state = str_of(d, "state");
             let project = str_of(d, "project");
-            for t in &mut app.state.ae.threads {
-                if t.id == e.thread || t.title.eq_ignore_ascii_case(&project) {
-                    t.state = state.clone();
+            for t in &mut app.ae.raw_threads {
+                if t.id == e.thread
+                    || (!project.is_empty()
+                        && t.project
+                            .as_deref()
+                            .is_some_and(|p| p.eq_ignore_ascii_case(&project)))
+                {
+                    let w = t.worker.get_or_insert_with(Default::default);
+                    w.state = state.clone();
+                    let act = str_of(d, "activity");
+                    if !act.is_empty() {
+                        w.activity = act;
+                    }
                 }
             }
         }
         _ => {}
     }
-    // Keep the chat bounded.
-    let n = app.state.ae.items.len();
-    if n > 400 {
-        app.state.ae.items.drain(..n - 400);
+}
+
+/// Desktop notifications for a live event (only while no chat is on screen).
+fn notifications(app: &mut App, platform: &mut Platform<AppEvent>, e: &Event) {
+    let d = &e.data;
+    match e.kind.as_str() {
+        // Only Aetheris's own messages in the main conversation notify (workers reach the owner
+        // through Aetheris, milestone notes and questions).
+        "message" => {
+            if str_of(d, "role") == "assistant"
+                && e.thread == "main"
+                && !chat_in_view(app)
+                && !app.store.dnd
+            {
+                notify(app, platform, &e.thread, &str_of(d, "text"), None);
+            }
+        }
+        // Questions arrive in the project thread and in main: notify once (from main).
+        "question" => {
+            if e.thread == "main" && !chat_in_view(app) {
+                let options: Vec<String> = d
+                    .get("options")
+                    .and_then(|o| o.as_array())
+                    .map(|o| {
+                        o.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let text = format!("{}: {}", str_of(d, "project"), str_of(d, "question"));
+                notify(
+                    app,
+                    platform,
+                    "main",
+                    &text,
+                    Some((str_of(d, "qid"), options)),
+                );
+            }
+        }
+        "notice"
+            if str_of(d, "source") == "worker_note"
+                && str_of(d, "urgency") != "low"
+                && !app.store.dnd
+                && !chat_in_view(app) =>
+        {
+            notify(app, platform, &e.thread, &str_of(d, "text"), None);
+        }
+        _ => {}
     }
+}
+
+fn main_placeholder() -> Thread {
+    serde_json::from_value(serde_json::json!({"id": "main", "kind": "main", "title": "Aetheris"}))
+        .expect("a minimal thread parses")
+}
+
+/// Rebuild what the app shows from the protocol state and the owner's toggles.
+pub fn rebuild(app: &mut App) {
+    use crate::aetheris_view as v;
+    let now = v::now();
+    let current = app.state.ae.thread.clone();
+    // The open thread counts as read.
+    if let (Some(marks), Some(t)) = (
+        app.ae.read_marks.as_mut(),
+        app.ae.raw_threads.iter().find(|t| t.id == current),
+    ) {
+        if let Some(i) = t.last_event_id {
+            let m = marks.entry(current.clone()).or_insert(0);
+            *m = (*m).max(i);
+        }
+    }
+    app.ae.toggles.show_thinking = app.state.ae.show_thinking;
+    app.ae.toggles.show_system = app.state.ae.show_system;
+    let empty = HashMap::new();
+    let marks = app.ae.read_marks.as_ref().unwrap_or(&empty);
+    let ae = &mut app.state.ae;
+    ae.threads = app
+        .ae
+        .raw_threads
+        .iter()
+        .map(|t| v::thread_view(t, marks, &current, now))
+        .collect();
+    ae.rows = match &ae.jump {
+        Some(q) => v::jump_rows(&app.ae.raw_threads, q),
+        None => v::rows(&app.ae.raw_threads, &app.ae.toggles),
+    };
+    let th = app.ae.raw_threads.iter().find(|t| t.id == current);
+    ae.blocks = match app.ae.states.get(&current) {
+        Some(ts) => {
+            let mut b = v::blocks(ts, th, &app.ae.toggles, now);
+            if ts.more && !b.is_empty() {
+                b.insert(0, AeBlock::Hint("Scroll up for older messages".into()));
+            }
+            b
+        }
+        None => vec![AeBlock::Hint("Loading…".into())],
+    };
+    let (qs, imgs) = app
+        .ae
+        .states
+        .get(&current)
+        .map(v::inspector_lists)
+        .unwrap_or_default();
+    ae.inspector.questions = qs;
+    ae.inspector.images = imgs;
+    ae.inspector.tool = app.ae.toggles.selected.as_ref().and_then(|c| {
+        app.ae
+            .states
+            .get(&current)
+            .and_then(|ts| v::tool_detail(ts, c))
+    });
+    if ae.inspector.tool.is_none() {
+        ae.inspector.tool_tab = false;
+    }
+    ae.counts = aetheris_client::tree::worker_counts(&app.ae.raw_threads);
+    ae.usage = v::usage(&app.ae.raw_threads);
 }
 
 fn unix_now() -> u64 {
@@ -922,10 +982,10 @@ pub fn chat_in_view(app: &App) -> bool {
 /// the Aetheris tab, so a notification's Open lands in the same panel.
 pub fn open_thread(app: &mut App, platform: &mut Platform<AppEvent>, thread: &str) {
     if app.state.ae.thread != thread {
-        app.state.ae.thread = thread.to_string();
-        app.state.ae.scroll = 0.0;
-        load_history(app);
+        switch_to(app, thread);
     }
+    app.state.ae.screen = AeScreen::Thread;
+    rebuild(app);
     if let Some(i) = app
         .state
         .look
@@ -981,18 +1041,40 @@ fn send_text_from(app: &mut App, thread: &str, text: &str, surface: &'static str
         "edex-{}",
         chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
     );
-    let (thread, text) = (thread.to_string(), text.to_string());
-    job(app, move |c| {
-        c.send_message(
-            &thread,
-            &text,
+    // Shown at once (the website's optimistic message), replaced by its echo.
+    if let Some(ts) = app.ae.states.get_mut(thread) {
+        let names = if surface == "launcher-search" {
+            Vec::new()
+        } else {
+            app.state.ae.pending.clone()
+        };
+        ts.add_pending(
+            text,
             &client_id,
-            None,
-            &attachments,
-            Some(surface),
-        )
-        .err()
-        .map(|e| AeEvent::Error(format!("send: {e}")))
+            crate::aetheris_view::now(),
+            names
+                .into_iter()
+                .map(|n| aetheris_client::Attachment {
+                    name: n,
+                    ..Default::default()
+                })
+                .collect(),
+        );
+    }
+    // Project threads: the composer's target (the worker, or Aetheris about it).
+    let to = (thread.starts_with("project:")
+        && app.state.ae.to_aetheris
+        && surface != "launcher-search")
+        .then_some("aetheris");
+    let (thread, text) = (thread.to_string(), text.to_string());
+    rebuild(app);
+    job(app, move |c| {
+        c.send_message(&thread, &text, &client_id, to, &attachments, Some(surface))
+            .err()
+            .map(|e| {
+                tracing::warn!("aetheris send: {e}");
+                AeEvent::SendFailed(thread.clone(), client_id.clone())
+            })
     });
 }
 
@@ -1012,37 +1094,94 @@ pub fn ask(app: &mut App, platform: &mut Platform<AppEvent>, query: &str) {
     open_thread(app, platform, "main");
 }
 
+/// Option `option` of the question block `item`.
 pub fn answer_option(app: &mut App, item: usize, option: usize) {
-    if let Some(AeItem::Question { qid, .. }) = app.state.ae.items.get(item) {
-        let (qid, n) = (qid.clone(), (option + 1).to_string());
-        audit(&format!("answer {qid} = {n}"));
-        job(app, move |c| {
-            c.answer(&qid, &n)
-                .err()
-                .map(|e| AeEvent::Error(format!("answer: {e}")))
-        });
+    if let Some(AeBlock::Question { qid, .. }) = app.state.ae.blocks.get(item) {
+        answer_qid(app, qid.clone(), option);
     }
+}
+
+/// Option `option` (0-based) of question `qid`.
+pub fn answer_qid(app: &mut App, qid: String, option: usize) {
+    let n = (option + 1).to_string();
+    audit(&format!("answer {qid} = {n}"));
+    job(app, move |c| {
+        c.answer(&qid, &n)
+            .err()
+            .map(|e| AeEvent::Error(format!("answer: {e}")))
+    });
 }
 
 pub fn stop_turn(app: &mut App) {
     let thread = app.state.ae.thread.clone();
-    if thread == "main" {
+    // Only a project's worker can be interrupted (the website's `interruptible`).
+    if !thread.starts_with("project:") {
         return;
     }
-    job(app, move |c| match c.control(&thread, "interrupt") {
-        Ok(t) => Some(AeEvent::Status(t)),
-        Err(e) => Some(AeEvent::Error(format!("interrupt: {e}"))),
+    control(app, &thread, "interrupt");
+}
+
+/// A thread control (interrupt, stop, pause, resume, archive, unarchive) with its result in the
+/// status bar.
+pub fn control(app: &mut App, thread: &str, action: &str) {
+    let name = app
+        .state
+        .ae
+        .threads
+        .iter()
+        .find(|t| t.id == thread)
+        .map(|t| t.title.clone())
+        .unwrap_or_else(|| thread.to_string());
+    let doing = match action {
+        "interrupt" => "Interrupting",
+        "stop" => "Stopping",
+        "pause" => "Pausing",
+        "resume" => "Resuming",
+        "archive" => "Archiving",
+        "unarchive" => "Restoring",
+        _ => "Sending",
+    };
+    app.state.ae.toast = Some((format!("{doing} {name}…"), false));
+    let (thread, action) = (thread.to_string(), action.to_string());
+    job(app, move |c| match c.control(&thread, &action) {
+        Ok(t) => Some(AeEvent::Controlled(
+            if t.is_empty() {
+                format!("{action}: done")
+            } else {
+                t
+            },
+            false,
+        )),
+        Err(e) => Some(AeEvent::Controlled(format!("{action}: {e}"), true)),
     });
 }
 
+/// Make `thread` the open one: per-thread choices reset, its state exists (live events land
+/// there while the history loads), the history is fetched.
+fn switch_to(app: &mut App, thread: &str) {
+    app.state.ae.thread = thread.to_string();
+    app.state.ae.scroll = 0.0;
+    app.state.ae.to_aetheris = false;
+    app.ae.toggles.selected = None;
+    app.state.ae.inspector.tool_tab = false;
+    app.ae.states.entry(thread.to_string()).or_default();
+    // Keep only a few threads in memory.
+    if app.ae.states.len() > 12 {
+        let keep = thread.to_string();
+        app.ae.states.retain(|k, _| *k == keep || k == "main");
+    }
+    load_history(app);
+}
+
+/// Open thread `i` (index into the thread list).
 pub fn select_thread(app: &mut App, i: usize) {
     if let Some(t) = app.state.ae.threads.get(i) {
         let id = t.id.clone();
         if id != app.state.ae.thread {
-            app.state.ae.thread = id;
-            app.state.ae.scroll = 0.0;
-            load_history(app);
+            switch_to(app, &id);
         }
+        app.state.ae.screen = AeScreen::Thread;
+        rebuild(app);
     }
 }
 
@@ -1642,7 +1781,12 @@ pub fn sync_status(app: &mut App) {
         AetherisStatus::Offline
     } else if !app.ae.open_questions.is_empty() {
         AetherisStatus::Waiting
-    } else if ae.turn_open || ae.threads.iter().any(|t| t.state == "running") {
+    } else if ae
+        .blocks
+        .iter()
+        .any(|b| matches!(b, AeBlock::Spinner { .. }))
+        || ae.threads.iter().any(|t| t.state == "running")
+    {
         AetherisStatus::Working
     } else {
         AetherisStatus::Idle

@@ -84,6 +84,7 @@ pub fn parse_overlay(s: &str) -> Result<Option<OverlayKind>, String> {
         "settings" => OverlayKind::Settings,
         "notifications" => OverlayKind::Notifications,
         "power" => OverlayKind::Power,
+        "aetheris" => OverlayKind::AetherisApp,
         other => return Err(format!("unknown overlay {other:?}")),
     }))
 }
@@ -133,6 +134,13 @@ pub fn preview_state(preset: &Preset, theme: Theme, metrics: Metrics) -> ShellSt
     let mut cfg = ui::LayoutConfig::default();
     apply_look_layout(&state.look, metrics.line, &mut cfg);
     state.layout_cfg = cfg;
+    // EDEX_PREVIEW_AE=list|thread|settings|tool: which Aetheris screen the preview shows.
+    match std::env::var("EDEX_PREVIEW_AE").as_deref() {
+        Ok("list") => state.ae.screen = ui::state::AeScreen::List,
+        Ok("settings") => state.ae.screen = ui::state::AeScreen::Settings,
+        Ok("tool") => state.ae.inspector.tool_tab = true,
+        _ => {}
+    }
     state
 }
 

@@ -267,6 +267,7 @@ pub fn sidebar_click(
             | SidebarItem::AeMic
             | SidebarItem::AeItem(_)
             | SidebarItem::AeOption(..)
+            | SidebarItem::Ae(_)
     ) {
         crate::aetheris::touch(app);
     }
@@ -307,14 +308,66 @@ pub fn sidebar_click(
         | SidebarItem::AeItem(_)
         | SidebarItem::AeOption(..)
         | SidebarItem::AeScrollUp
-        | SidebarItem::AeScrollDown => crate::aetheris_ui::sidebar_click(app, platform, item),
+        | SidebarItem::AeScrollDown
+        | SidebarItem::Ae(_) => crate::aetheris_ui::sidebar_click(app, platform, item),
         _ => crate::desktop::sidebar_click(app, platform, item, x, rect),
     }
     app.mark_canvas_dirty();
 }
 
+/// Whether (`x`, `y`) on canvas `surface` is over a classic side panel showing the Aetheris
+/// app's Settings screen.
+fn ae_settings_at(app: &App, surface: SurfaceId, x: f64, y: f64) -> bool {
+    if app.state.ae.screen != ui::state::AeScreen::Settings {
+        return false;
+    }
+    let side = app
+        .outputs
+        .iter()
+        .find(|o| o.canvas == surface)
+        .and_then(|o| o.layout.as_ref())
+        .and_then(|l| {
+            if l.filesystem.contains(x as f32, y as f32) {
+                Some(PanelSide::Left)
+            } else if l.sysinfo.contains(x as f32, y as f32) {
+                Some(PanelSide::Right)
+            } else {
+                None
+            }
+        });
+    side.is_some() && showing(app, "aetheris") == side
+}
+
+/// A click on the Aetheris Settings form in a classic panel; true when it was one.
+pub fn ae_settings_click(
+    app: &mut App,
+    platform: &mut Platform<AppEvent>,
+    surface: SurfaceId,
+    target: HitTarget,
+    x: f64,
+    y: f64,
+) -> bool {
+    if !matches!(target, HitTarget::OverlayItem(_) | HitTarget::FormArea)
+        || !ae_settings_at(app, surface, x, y)
+    {
+        return false;
+    }
+    // The keyboard comes here (for the text fields and the form's keys).
+    app.state.focus = PanelFocus::Aetheris;
+    app.focus_canvas(platform);
+    crate::forms::click(app, platform, crate::forms::Which::Aetheris, target, x, y);
+    app.mark_canvas_dirty();
+    true
+}
+
 /// Keys while the Aetheris composer in a classic panel has the keyboard. Escape leaves it.
 pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
+    if app.state.ae.screen == ui::state::AeScreen::Settings && chat_shown(app) {
+        // Escape goes back to the thread (the composer keeps the keyboard).
+        crate::overlays::ae_settings_key(app, platform, key);
+        app.mark_canvas_dirty();
+        return;
+    }
     if key.keysym == ks::KEY_Escape {
         leave_composer(app);
     } else if !chat_shown(app) {
@@ -338,6 +391,9 @@ pub fn scroll(app: &mut App, left: bool, lines: i32, px: f32) -> bool {
         .into_iter()
         .find(|id| showing(app, id) == Some(side));
     match id {
+        Some("aetheris") if app.state.ae.screen == ui::state::AeScreen::Settings => {
+            crate::forms::ae_settings::scroll_px(app, px)
+        }
         Some("aetheris") => crate::aetheris_ui::scroll_chat(&mut app.state.ae, px),
         Some("agents") => {
             let n = app.state.ae.threads.len() as i32;
@@ -358,14 +414,11 @@ pub fn scroll(app: &mut App, left: bool, lines: i32, px: f32) -> bool {
 /// Clipboard text for the composer in a classic panel tab.
 pub fn paste(app: &mut App, text: &str) {
     let text: String = text.chars().filter(|c| !c.is_control()).collect();
-    let ae = &mut app.state.ae;
-    let mut cur = crate::textedit::Cursor {
-        caret: ae.caret,
-        anchor: ae.anchor,
-    };
-    crate::textedit::insert(&mut ae.input, &mut cur, &text);
-    ae.caret = cur.caret;
-    ae.anchor = cur.anchor;
-    ae.editing = true;
+    if app.state.ae.screen == ui::state::AeScreen::Settings && chat_shown(app) {
+        crate::forms::insert_text(app, crate::forms::Which::Aetheris, &text);
+        app.mark_canvas_dirty();
+        return;
+    }
+    crate::aetheris_ui::paste(app, &text);
     app.mark_canvas_dirty();
 }
