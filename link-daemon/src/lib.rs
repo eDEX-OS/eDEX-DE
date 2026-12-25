@@ -86,9 +86,44 @@ pub struct Config {
     /// Act on the desktop: the phone's clipboard onto the Wayland clipboard, ringing for
     /// "find my laptop". Off in tests.
     pub desktop_actions: bool,
+    /// Links never to use or announce (`lan`, `bt`, `p2p`, `tailnet`, `relay`; from
+    /// `EDEX_LINK_DISABLE`, which eDEX-DE writes from Settings → eDEX Link → Advanced).
+    pub disabled: Vec<String>,
+}
+
+/// `EDEX_LINK_DISABLE` (comma list) → the known link names in it.
+pub fn parse_disabled(v: &str) -> Vec<String> {
+    v.split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| ["lan", "bt", "p2p", "tailnet", "relay"].contains(&s.as_str()))
+        .collect()
 }
 
 impl Config {
+    /// Whether link `kind` may be used (not turned off under Advanced).
+    pub fn link_allowed(&self, kind: &str) -> bool {
+        !self.disabled.iter().any(|d| d == kind)
+    }
+
+    /// Drop the candidates of disabled links before they are announced.
+    pub fn filter_candidates(&self, c: &mut LinkCandidates) {
+        if !self.link_allowed("lan") {
+            c.lan.clear();
+        }
+        if !self.link_allowed("tailnet") {
+            c.tailnet.clear();
+        }
+        if !self.link_allowed("bt") {
+            c.bt = None;
+        }
+        if !self.link_allowed("relay") {
+            c.relay = None;
+        }
+        if !self.link_allowed("p2p") {
+            c.p2p.clear();
+        }
+    }
+
     pub fn from_env() -> Config {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
         let data =
@@ -104,6 +139,7 @@ impl Config {
             auto_confirm: false,
             download_dir: None,
             desktop_actions: true,
+            disabled: Vec::new(),
         }
     }
 }
@@ -648,6 +684,7 @@ impl Manager {
             .relay
             .clone()
             .map(|url| link_proto::RelayCandidate { url });
+        self.cfg.filter_candidates(&mut c);
         if self.announced.as_ref() == Some(&c) {
             return;
         }
@@ -737,6 +774,7 @@ impl Manager {
             .relay
             .clone()
             .map(|url| link_proto::RelayCandidate { url });
+        self.cfg.filter_candidates(&mut c);
         c
     }
 
@@ -936,11 +974,11 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let ctl = control::serve(cfg.control_socket.clone(), shared.clone()).await?;
     tokio::spawn(lan);
     tokio::spawn(ctl);
-    if let Some(url) = cfg.relay.clone() {
+    if let Some(url) = cfg.relay.clone().filter(|_| cfg.link_allowed("relay")) {
         tokio::spawn(relay::laptop_task(url, shared.clone()));
     }
     // LAN discovery (PROTOCOL.md §6.1) through Avahi; EDEX_LINK_MDNS=0 keeps it off.
-    if std::env::var("EDEX_LINK_MDNS").map_or(true, |v| v != "0") {
+    if cfg.link_allowed("lan") && std::env::var("EDEX_LINK_MDNS").map_or(true, |v| v != "0") {
         tokio::spawn(net::advertise_mdns(
             mgr.store.state.name.clone(),
             mgr.store.state.device_id.clone(),
@@ -948,9 +986,46 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         ));
     }
     // EDEX_LINK_BT=0 keeps Bluetooth off.
-    if std::env::var("EDEX_LINK_BT").map_or(true, |v| v != "0") {
+    if cfg.link_allowed("bt") && std::env::var("EDEX_LINK_BT").map_or(true, |v| v != "0") {
         tokio::spawn(bt::serve(shared.clone()));
     }
     mgr.run(rx).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod disable_tests {
+    use super::*;
+
+    #[test]
+    fn disable_list_parses_and_filters() {
+        assert_eq!(
+            parse_disabled(" LAN, relay,bogus,,p2p"),
+            vec!["lan", "relay", "p2p"]
+        );
+        assert!(parse_disabled("").is_empty());
+        let mut cfg = Config::from_env();
+        cfg.disabled = parse_disabled("lan,bt,relay");
+        assert!(!cfg.link_allowed("lan") && cfg.link_allowed("tailnet"));
+        let mut c = LinkCandidates {
+            lan: vec![link_proto::HostPort {
+                host: "192.168.1.2".into(),
+                port: 47820,
+            }],
+            tailnet: vec![link_proto::HostPort {
+                host: "100.64.0.1".into(),
+                port: 47820,
+            }],
+            bt: Some(link_proto::BtCandidate {
+                addr: "00:11:22:33:44:55".into(),
+                rfcomm_uuid: String::new(),
+                psm: 0,
+            }),
+            relay: Some(link_proto::RelayCandidate { url: "wss://x".into() }),
+            p2p: Vec::new(),
+        };
+        cfg.filter_candidates(&mut c);
+        assert!(c.lan.is_empty() && c.bt.is_none() && c.relay.is_none());
+        assert_eq!(c.tailnet.len(), 1);
+    }
 }
