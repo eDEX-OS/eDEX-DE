@@ -69,7 +69,8 @@ pub struct PrivacyScratch {
     pub wg: system::network::WireguardSpec,
     /// A Tor mode switch is running (the helper waits for bootstrap in transparent mode).
     pub tor_switching: Option<String>,
-    /// Autoconnect was asked for on this tunnel; it needs a second, confirming click.
+    /// Autoconnect was asked for on this tunnel (its UUID, or name if it has none); it needs
+    /// a second, confirming click.
     pub vpn_auto_pending: Option<String>,
 }
 
@@ -605,7 +606,7 @@ fn vpn(app: &App) -> Form {
                     "Connect automatically (at boot and whenever the network comes up)",
                     auto,
                 ));
-                if app.pscratch.vpn_auto_pending.as_deref() == Some(name.as_str()) {
+                if selected.is_some_and(|c| app.pscratch.vpn_auto_pending.as_deref() == Some(c.key().as_str())) {
                     v.push(button(
                         id::VPN_AUTO_CONFIRM,
                         &format!("{name} will connect by itself on every boot and may carry all traffic. Turn autoconnect on?"),
@@ -827,11 +828,8 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
                         app.system.send(SysRequest::ConnectionUp(c.key()));
                     }
                 } else {
-                    let active: Vec<String> = vpns
-                        .iter()
-                        .filter(|c| c.active)
-                        .map(|c| c.name.clone())
-                        .collect();
+                    let active: Vec<String> =
+                        vpns.iter().filter(|c| c.active).map(|c| c.key()).collect();
                     for n in active {
                         app.system.send(SysRequest::ConnectionDown(n));
                     }
@@ -841,18 +839,19 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         id::VPN_PICK => {
             if let Change::Choice(i) = ch {
                 let vpns = all_vpns(app);
-                if let Some(pick) = vpns.get(i).map(|c| c.name.clone()) {
+                if let Some(chosen) = vpns.get(i) {
+                    let (pick, pick_key) = (chosen.name.clone(), chosen.key());
                     let active: Vec<String> = vpns
                         .iter()
-                        .filter(|c| c.active && c.name != pick)
-                        .map(|c| c.name.clone())
+                        .filter(|c| c.active && c.key() != pick_key)
+                        .map(|c| c.key())
                         .collect();
                     // While on, picking another server moves the tunnel there.
                     if !active.is_empty() {
                         for n in active {
                             app.system.send(SysRequest::ConnectionDown(n));
                         }
-                        app.system.send(SysRequest::ConnectionUp(pick.clone()));
+                        app.system.send(SysRequest::ConnectionUp(pick_key));
                     }
                     app.config.privacy.vpn_last = pick;
                     app.commit_config(platform, false);
@@ -863,21 +862,21 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
             if let Change::Toggle(v) = ch {
                 let tunnels = wireguard_tunnels(app);
                 let cur = app.state.privacy.form_state.list_cursor(id::WG_LIST);
-                if let Some(name) = tunnels.get(cur).map(|c| c.name.clone()) {
+                if let Some(key) = tunnels.get(cur).map(|c| c.key()) {
                     if v {
-                        app.pscratch.vpn_auto_pending = Some(name);
+                        app.pscratch.vpn_auto_pending = Some(key);
                     } else {
                         app.pscratch.vpn_auto_pending = None;
                         app.system
-                            .send(SysRequest::ConnectionAutoconnect(name, false));
+                            .send(SysRequest::ConnectionAutoconnect(key, false));
                     }
                 }
             }
         }
         id::VPN_AUTO_CONFIRM => {
-            if let Some(name) = app.pscratch.vpn_auto_pending.take() {
+            if let Some(key) = app.pscratch.vpn_auto_pending.take() {
                 app.system
-                    .send(SysRequest::ConnectionAutoconnect(name, true));
+                    .send(SysRequest::ConnectionAutoconnect(key, true));
             }
         }
         id::TOR_ON_LOGIN => {
