@@ -270,6 +270,23 @@ mod tests {
     }
 
     #[test]
+    fn preset_query_puts_the_caret_after_it() {
+        let mut l = crate::state::LauncherState {
+            selected: 3,
+            anchor: Some(0),
+            ..Default::default()
+        };
+        l.set_query(":");
+        assert_eq!(
+            (l.query.as_str(), l.caret, l.anchor, l.selected),
+            (":", 1, None, 0)
+        );
+        // Char count, not bytes: the first key typed in the overview can be non-ASCII.
+        l.set_query("é");
+        assert_eq!(l.caret, 1);
+    }
+
+    #[test]
     fn status_rows_have_no_badge() {
         let (scene, _) = draw_with(
             vec![LauncherResult {

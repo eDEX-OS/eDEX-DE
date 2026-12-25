@@ -740,6 +740,15 @@ impl LauncherState {
         self.scroll = 0;
     }
 
+    /// Replace the query (a preset like `:` or the first key typed in the overview) with the
+    /// caret after it, so further typing appends instead of landing in front of it.
+    pub fn set_query(&mut self, query: impl Into<String>) {
+        self.query = query.into();
+        self.caret = self.query.chars().count();
+        self.anchor = None;
+        self.selected = 0;
+    }
+
     pub fn move_up(&mut self) {
         self.selected = self.selected.saturating_sub(1);
     }

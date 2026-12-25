@@ -270,7 +270,9 @@ pub(crate) fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Requ
             }
             "clipboard" | "emoji" => {
                 app.open_overlay(platform, OverlayKind::Launcher);
-                app.state.launcher.query = if name == "emoji" { ":" } else { ";" }.into();
+                app.state
+                    .launcher
+                    .set_query(if name == "emoji" { ":" } else { ";" });
                 crate::overlays::refresh_launcher(app);
                 app.mark_overlay_dirty();
                 Response::ok()
