@@ -21,6 +21,8 @@ pub struct ToolStep {
     pub parent: Option<String>,
     pub result: Option<ToolResult>,
     pub ts: f64,
+    /// Made from a result whose call is not loaded yet (an older page); the call replaces it.
+    pub placeholder: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +101,17 @@ impl Turn {
             messages: Vec::new(),
             first_id: None,
         }
+    }
+
+    /// Steps stay in time order: an older page's steps go before the newer ones already shown.
+    fn push_step(&mut self, step: Step) {
+        let ts = step.ts();
+        let i = self
+            .steps
+            .iter()
+            .rposition(|x| x.ts() <= ts)
+            .map_or(0, |i| i + 1);
+        self.steps.insert(i, step);
     }
 
     pub fn running(&self) -> bool {
@@ -418,7 +431,7 @@ impl ThreadState {
             "thinking" => {
                 let Some(tid) = turn else { return };
                 let t = self.turn_mut(&tid, e.ts);
-                t.steps.push(Step::Thinking(ThinkingStep {
+                t.push_step(Step::Thinking(ThinkingStep {
                     text: s(d, "text"),
                     seconds: n(d, "seconds"),
                     ts: e.ts,
@@ -429,12 +442,21 @@ impl ThreadState {
                 let Some(tid) = turn else { return };
                 let t = self.turn_mut(&tid, e.ts);
                 let call_id = s(d, "call_id");
-                if t.steps
-                    .iter()
-                    .any(|x| matches!(x, Step::Tool(t) if t.call_id == call_id))
-                {
-                    return;
-                }
+                // A result that came first (a newer page, or live before history) left a placeholder:
+                // the call fills it in and keeps the result.
+                let earlier = t.steps.iter().position(
+                    |x| matches!(x, Step::Tool(t) if t.call_id == call_id && !call_id.is_empty()),
+                );
+                let result = match earlier {
+                    Some(i) => match t.steps.remove(i) {
+                        Step::Tool(x) if x.placeholder => x.result,
+                        st => {
+                            t.steps.insert(i, st);
+                            return;
+                        }
+                    },
+                    None => None,
+                };
                 let kind = match s(d, "kind").as_str() {
                     k @ ("bash" | "tool" | "mcp" | "agent") => k.to_string(),
                     _ => "tool".to_string(),
@@ -442,7 +464,7 @@ impl ThreadState {
                 let name = Some(s(d, "name"))
                     .filter(|x| !x.is_empty())
                     .unwrap_or_else(|| "tool".into());
-                t.steps.push(Step::Tool(ToolStep {
+                t.push_step(Step::Tool(ToolStep {
                     call_id,
                     name,
                     kind,
@@ -452,8 +474,9 @@ impl ThreadState {
                         .cloned()
                         .unwrap_or(Value::Object(Default::default())),
                     parent: opt(d, "parent"),
-                    result: None,
+                    result,
                     ts: e.ts,
+                    placeholder: false,
                 }));
             }
             "tool_result" => {
@@ -466,13 +489,25 @@ impl ThreadState {
                     truncated: d.get("truncated").and_then(Value::as_bool) == Some(true),
                     attachments: attachments_of(d.get("attachments")),
                 };
-                for st in &mut t.steps {
-                    if let Step::Tool(x) = st {
-                        if x.call_id == call_id {
-                            x.result = Some(result);
-                            break;
-                        }
-                    }
+                let step = t.steps.iter_mut().find_map(|st| match st {
+                    Step::Tool(x) if x.call_id == call_id => Some(x),
+                    _ => None,
+                });
+                match step {
+                    Some(x) => x.result = Some(result),
+                    // Its call is older than what is loaded so far: keep the result until it comes.
+                    None if !call_id.is_empty() => t.push_step(Step::Tool(ToolStep {
+                        call_id,
+                        name: "tool".into(),
+                        kind: "tool".into(),
+                        summary: String::new(),
+                        input: Value::Object(Default::default()),
+                        parent: None,
+                        result: Some(result),
+                        ts: e.ts,
+                        placeholder: true,
+                    })),
+                    None => {}
                 }
             }
             "turn_end" => {
@@ -882,6 +917,76 @@ mod tests {
     }
 
     #[test]
+    fn a_result_before_its_call_keeps_the_result_and_the_order() {
+        // An older page (or live events before history): the result arrives before its call.
+        let mut s = ThreadState::new();
+        s.apply(&ev(
+            9,
+            9.0,
+            "tool_result",
+            Some("t1"),
+            json!({"call_id":"b","output":"two"}),
+        ));
+        s.apply(&ev(
+            10,
+            10.0,
+            "turn_end",
+            Some("t1"),
+            json!({"status":"done"}),
+        ));
+        s.apply(&ev(
+            4,
+            4.0,
+            "tool_result",
+            Some("t1"),
+            json!({"call_id":"a","output":"one"}),
+        ));
+        s.apply(&ev(
+            3,
+            3.0,
+            "tool_call",
+            Some("t1"),
+            json!({"call_id":"a","name":"Bash","kind":"bash","input":{"command":"ls"}}),
+        ));
+        s.apply(&ev(
+            8,
+            8.0,
+            "tool_call",
+            Some("t1"),
+            json!({"call_id":"b","name":"Read","kind":"tool"}),
+        ));
+        s.apply(&ev(
+            2,
+            2.0,
+            "thinking",
+            Some("t1"),
+            json!({"text":"hm","seconds":1}),
+        ));
+        let t = &s.turns["t1"];
+        let got: Vec<(String, Option<String>, bool)> = t
+            .steps
+            .iter()
+            .map(|st| match st {
+                Step::Tool(x) => (
+                    x.name.clone(),
+                    x.result.as_ref().map(|r| r.output.clone()),
+                    x.placeholder,
+                ),
+                Step::Thinking(x) => (x.text.clone(), None, false),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("hm".into(), None, false),
+                ("Bash".into(), Some("one".into()), false),
+                ("Read".into(), Some("two".into()), false),
+            ]
+        );
+        assert!(!t.open_tool());
+    }
+
+    #[test]
     fn replays_are_deduplicated_and_pending_messages_replaced() {
         let mut s = ThreadState::new();
         s.add_pending("hello", "c9", 1.0, vec![]);
@@ -978,6 +1083,7 @@ mod tests {
                 parent: parent.map(str::to_string),
                 result: None,
                 ts: 0.0,
+                placeholder: false,
             })
         };
         let tree = nest_steps(&[mk("a", None), mk("b", Some("a")), mk("c", None)]);
