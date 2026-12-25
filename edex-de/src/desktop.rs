@@ -44,6 +44,15 @@ impl DesktopState {
     pub fn store(&mut self) -> &PresetStore {
         self.store.get_or_insert_with(PresetStore::default)
     }
+
+    /// Recompute [`Self::saving`] from the active preset and the power source. True when it
+    /// changed.
+    pub fn update_saving(&mut self) -> bool {
+        let saving = self.preset.power.battery_saver && self.on_battery;
+        let changed = saving != self.saving;
+        self.saving = saving;
+        changed
+    }
 }
 
 /// Resolve the configured preset and mirror it into the config (theme, fonts, WM look).
@@ -52,6 +61,8 @@ pub fn load_preset(app: &mut App) {
     let preset = app.desktop.store().resolve_or_default(&id);
     info!(preset = %id, name = %preset.name, mode = %preset.layout.mode, "look preset");
     app.desktop.preset = preset.clone();
+    // A different preset may turn the battery saver on or off while unplugged.
+    app.desktop.update_saving();
     app.config.apply_preset(&effective(app));
 }
 
@@ -256,11 +267,9 @@ pub fn poll_power_source(app: &mut App) -> bool {
         return false;
     }
     app.desktop.on_battery = on_battery;
-    let saving = app.desktop.preset.power.battery_saver && on_battery;
-    let changed = saving != app.desktop.saving;
-    app.desktop.saving = saving;
+    let changed = app.desktop.update_saving();
     if changed {
-        info!(saving, "battery saver");
+        info!(saving = app.desktop.saving, "battery saver");
     }
     changed
 }
@@ -1342,5 +1351,30 @@ mod tests {
     fn desktop_overlays() {
         assert!(is_desktop_overlay(OverlayKind::Terminal));
         assert!(!is_desktop_overlay(OverlayKind::Settings));
+    }
+
+    #[test]
+    fn switching_presets_unplugged_updates_the_battery_saver() {
+        let mut d = DesktopState {
+            on_battery: true,
+            ..Default::default()
+        };
+        d.preset.power.battery_saver = false;
+        assert!(!d.update_saving());
+        assert!(!d.saving);
+        // A preset with the saver while unplugged: saving must turn on, or committing the
+        // config would bake the stripped effects into a "(custom)" preset.
+        d.preset.power.battery_saver = true;
+        assert!(d.update_saving());
+        assert!(d.saving);
+        // Back to a preset without the saver: off again (classic edits customise again).
+        d.preset.power.battery_saver = false;
+        assert!(d.update_saving());
+        assert!(!d.saving);
+        // Plugged in: never saving.
+        d.on_battery = false;
+        d.preset.power.battery_saver = true;
+        assert!(!d.update_saving());
+        assert!(!d.saving);
     }
 }
