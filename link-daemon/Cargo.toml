@@ -35,6 +35,7 @@ aetheris-client = { path = "../aetheris-client" }
 sha2 = "0.10"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake", "connect", "rustls-tls-webpki-roots"] }
 futures-util = { workspace = true }
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

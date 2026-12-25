@@ -5,10 +5,16 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +43,18 @@ type request struct {
 	AuthUser string `json:"auth_user,omitempty"`
 	// pair_google after an "attestation" event: the fresh BotGuard token for the same attempt
 	Retry bool `json:"retry,omitempty"`
+	// messages: page older than this message (libgm cursor: its id and µs timestamp)
+	CursorID string `json:"cursor_id,omitempty"`
+	CursorTS int64  `json:"cursor_ts,omitempty"`
+	// send: local files to attach; react/read: the message
+	Attachments []string `json:"attachments,omitempty"`
+	Message     string   `json:"message,omitempty"`
+	Emoji       string   `json:"emoji,omitempty"`
+	Remove      bool     `json:"remove,omitempty"`
+	// download: the attachment's media id and base64 key, and the file to write
+	MediaID string `json:"media_id,omitempty"`
+	Key     string `json:"key,omitempty"`
+	Path    string `json:"path,omitempty"`
 }
 
 var (
@@ -66,6 +84,10 @@ type sidecar struct {
 	attestPending bool
 	ctx           context.Context
 	cancel        context.CancelFunc
+	// conversations seen (names, participants), for sender names on messages
+	convs map[string]*gmproto.Conversation
+	// live message events, emitted in order by one worker (it may look a conversation up)
+	live chan *libgm.WrappedMessage
 }
 
 func (s *sidecar) newClient(auth *libgm.AuthData) {
@@ -103,7 +125,10 @@ func (s *sidecar) onEvent(evt any) {
 		}
 		emit("settings", "", map[string]any{"own_numbers": own, "sims": len(e.GetSIMCards())})
 	case *libgm.WrappedMessage:
-		emit("message", "", map[string]any{"message": messageJSON(e.Message)})
+		s.live <- e
+	case *gmproto.Conversation:
+		s.rememberConv(e)
+		emit("conversation", "", map[string]any{"conversation": s.convJSON(e)})
 	case *events.PhoneNotResponding:
 		emit("phone", "", map[string]any{"responding": false})
 	case *events.PhoneRespondingAgain:
@@ -117,30 +142,188 @@ func (s *sidecar) onEvent(evt any) {
 	}
 }
 
-func messageJSON(m *gmproto.Message) map[string]any {
+// liveMessages emits live message events in order, with the conversation's names.
+func (s *sidecar) liveMessages() {
+	for e := range s.live {
+		c := s.conv(e.GetConversationID(), false)
+		if m := s.messageJSON(e.Message, c); m != nil {
+			emit("message", "", map[string]any{"message": m, "old": e.IsOld})
+		}
+	}
+}
+
+func (s *sidecar) rememberConv(c *gmproto.Conversation) {
+	if c == nil || c.GetConversationID() == "" {
+		return
+	}
+	s.mu.Lock()
+	s.convs[c.GetConversationID()] = c
+	s.mu.Unlock()
+}
+
+// conv is the conversation from the cache, or asked from the phone (fetch) when unknown.
+func (s *sidecar) conv(id string, fetch bool) *gmproto.Conversation {
+	s.mu.Lock()
+	c := s.convs[id]
+	s.mu.Unlock()
+	if c != nil || id == "" || s.cli == nil {
+		return c
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+	defer cancel()
+	c, err := s.cli.GetConversation(ctx, id)
+	if err != nil {
+		if fetch {
+			s.log.Debug().Err(err).Str("conv", id).Msg("get conversation")
+		}
+		return nil
+	}
+	s.rememberConv(c)
+	return c
+}
+
+func participantName(p *gmproto.Participant) string {
+	if n := p.GetFullName(); n != "" {
+		return n
+	}
+	if n := p.GetFirstName(); n != "" {
+		return n
+	}
+	if n := p.GetFormattedNumber(); n != "" {
+		return n
+	}
+	return p.GetID().GetNumber()
+}
+
+// status maps Google's message status onto the shared vocabulary (PROTOCOL §9.3 plus
+// "delivered"); "" marks the system lines (tombstones) that are not messages.
+func status(t gmproto.MessageStatusType) string {
+	n := t.String()
+	switch {
+	case strings.Contains(n, "TOMBSTONE"):
+		return ""
+	case n == "MESSAGE_DELETED" || strings.HasSuffix(n, "_DELETED"):
+		return "deleted"
+	case n == "OUTGOING_COMPLETE":
+		return "sent"
+	case n == "OUTGOING_DELIVERED":
+		return "delivered"
+	case n == "OUTGOING_DISPLAYED", n == "INCOMING_DISPLAYED":
+		return "read"
+	case strings.HasPrefix(n, "OUTGOING_FAILED"), n == "OUTGOING_CANCELED", n == "OUTGOING_RESTRICTED":
+		return "failed"
+	case strings.HasPrefix(n, "OUTGOING_"):
+		return "sending"
+	default:
+		return "received"
+	}
+}
+
+func (s *sidecar) messageJSON(m *gmproto.Message, c *gmproto.Conversation) map[string]any {
+	st := status(m.GetMessageStatus().GetStatus())
+	if st == "" {
+		return nil
+	}
 	text := ""
-	var parts []map[string]any
+	parts := []map[string]any{}
 	for _, info := range m.GetMessageInfo() {
-		if c := info.GetMessageContent(); c != nil {
+		if mc := info.GetMessageContent(); mc != nil {
 			if text != "" {
 				text += "\n"
 			}
-			text += c.GetContent()
+			text += mc.GetContent()
 		}
 		if media := info.GetMediaContent(); media != nil {
-			parts = append(parts, map[string]any{"name": media.GetMediaName(), "mime": media.GetMimeType(), "size": media.GetSize()})
+			id := media.GetMediaID()
+			key := media.GetDecryptionKey()
+			if id == "" {
+				id, key = media.GetThumbnailMediaID(), media.GetThumbnailDecryptionKey()
+			}
+			parts = append(parts, map[string]any{
+				"id":   id,
+				"key":  base64.StdEncoding.EncodeToString(key),
+				"name": media.GetMediaName(),
+				"mime": media.GetMimeType(),
+				"size": media.GetSize(),
+			})
 		}
 	}
+	me := map[string]bool{}
+	names := map[string]string{}
+	for _, p := range c.GetParticipants() {
+		id := p.GetID().GetParticipantID()
+		names[id] = participantName(p)
+		if p.GetIsMe() {
+			me[id] = true
+		}
+	}
+	if d := c.GetDefaultOutgoingID(); d != "" {
+		me[d] = true
+	}
+	reactions := []map[string]any{}
+	for _, r := range m.GetReactions() {
+		emoji := r.GetData().GetUnicode()
+		if emoji == "" {
+			emoji = r.GetData().GetType().Unicode()
+		}
+		mine := false
+		for _, p := range r.GetParticipantIDs() {
+			mine = mine || me[p]
+		}
+		reactions = append(reactions, map[string]any{"emoji": emoji, "count": len(r.GetParticipantIDs()), "from_me": mine})
+	}
+	fromMe := m.GetSenderParticipant().GetIsMe()
+	sender := m.GetParticipantID()
+	senderName := names[sender]
+	if senderName == "" && m.GetSenderParticipant() != nil {
+		senderName = participantName(m.GetSenderParticipant())
+	}
+	if fromMe {
+		senderName = ""
+	} else if senderName == "" {
+		senderName = c.GetName()
+	}
 	return map[string]any{
-		"id":           m.GetMessageID(),
-		"tmp_id":       m.GetTmpID(), // our own sends: the id before Google assigns the real one
-		"conversation": m.GetConversationID(),
-		"from_me":      m.GetSenderParticipant().GetIsMe(),
-		"sender":       m.GetParticipantID(),
-		"text":         text,
-		"time":         m.GetTimestamp() / 1000, // µs → ms
-		"status":       m.GetMessageStatus().GetStatus().String(),
-		"attachments":  parts,
+		"id":                m.GetMessageID(),
+		"tmp_id":            m.GetTmpID(), // our own sends: the id before Google assigns the real one
+		"conversation":      m.GetConversationID(),
+		"conversation_name": c.GetName(),
+		"from_me":           fromMe,
+		"sender":            sender,
+		"sender_name":       senderName,
+		"text":              text,
+		"time":              m.GetTimestamp() / 1000, // µs → ms
+		"ts":                m.GetTimestamp(),        // µs, for the history cursor
+		"status":            st,
+		"gm_status":         m.GetMessageStatus().GetStatus().String(),
+		"attachments":       parts,
+		"reactions":         reactions,
+	}
+}
+
+func (s *sidecar) convJSON(c *gmproto.Conversation) map[string]any {
+	var addresses, names []string
+	for _, p := range c.GetParticipants() {
+		if p.GetIsMe() {
+			continue
+		}
+		if n := p.GetFormattedNumber(); n != "" {
+			addresses = append(addresses, n)
+		} else if n := p.GetID().GetNumber(); n != "" {
+			addresses = append(addresses, n)
+		}
+		names = append(names, participantName(p))
+	}
+	return map[string]any{
+		"id":        c.GetConversationID(),
+		"name":      c.GetName(),
+		"snippet":   c.GetLatestMessage().GetDisplayContent(),
+		"time":      c.GetLastMessageTimestamp() / 1000,
+		"unread":    c.GetUnread(),
+		"rcs":       c.GetType() == gmproto.ConversationType_RCS,
+		"group":     c.GetIsGroupChat(),
+		"addresses": addresses,
+		"names":     names,
 	}
 }
 
@@ -318,35 +501,53 @@ func (s *sidecar) conversations(id string, limit int64) {
 	}
 	items := []map[string]any{}
 	for _, c := range resp.GetConversations() {
-		items = append(items, map[string]any{
-			"id":      c.GetConversationID(),
-			"name":    c.GetName(),
-			"snippet": c.GetLatestMessage().GetDisplayContent(),
-			"time":    c.GetLastMessageTimestamp() / 1000,
-			"unread":  c.GetUnread(),
-			"rcs":     c.GetType() == gmproto.ConversationType_RCS,
-		})
+		s.rememberConv(c)
+		items = append(items, s.convJSON(c))
 	}
 	emit("conversations", id, map[string]any{"items": items})
 }
 
-func (s *sidecar) messages(id, conv string, limit int64) {
+// messages pages back through a conversation: without a cursor the newest `limit`, with one the
+// `limit` before that message. `more` and the next cursor come from Google's answer.
+func (s *sidecar) messages(id, conv string, limit int64, cursorID string, cursorTS int64) {
 	if limit <= 0 {
 		limit = 50
 	}
-	resp, err := s.cli.FetchMessages(s.ctx, conv, limit, nil)
+	var cursor *gmproto.Cursor
+	if cursorID != "" {
+		cursor = &gmproto.Cursor{LastItemID: cursorID, LastItemTimestamp: cursorTS}
+	}
+	resp, err := s.cli.FetchMessages(s.ctx, conv, limit, cursor)
 	if err != nil {
 		emit("error", id, map[string]any{"error": "fetch: " + err.Error()})
 		return
 	}
+	c := s.conv(conv, true)
 	items := []map[string]any{}
 	for _, m := range resp.GetMessages() {
-		items = append(items, messageJSON(m))
+		if j := s.messageJSON(m, c); j != nil {
+			items = append(items, j)
+		}
 	}
-	emit("messages", id, map[string]any{"conversation": conv, "items": items})
+	out := map[string]any{"conversation": conv, "items": items, "more": false}
+	// Google answers a cursor while there is more history; tombstones dropped above still
+	// count for the page, so the cursor (not len(items)) is what tells.
+	if next := resp.GetCursor(); next != nil && next.GetLastItemID() != "" && len(resp.GetMessages()) > 0 {
+		out["more"] = true
+		out["cursor_id"] = next.GetLastItemID()
+		out["cursor_ts"] = next.GetLastItemTimestamp()
+	}
+	emit("messages", id, out)
 }
 
-func (s *sidecar) send(id, conv, to, text string) {
+func mimeOf(path string, data []byte) string {
+	if t := mime.TypeByExtension(strings.ToLower(filepath.Ext(path))); t != "" {
+		return strings.SplitN(t, ";", 2)[0]
+	}
+	return strings.SplitN(http.DetectContentType(data), ";", 2)[0]
+}
+
+func (s *sidecar) send(id, conv, to, text string, attachments []string) {
 	var c *gmproto.Conversation
 	var err error
 	if conv == "" {
@@ -362,12 +563,31 @@ func (s *sidecar) send(id, conv, to, text string) {
 		emit("sent", id, map[string]any{"ok": false, "error": fmt.Sprintf("conversation: %v", err)})
 		return
 	}
+	var infos []*gmproto.MessageInfo
+	for _, path := range attachments {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			emit("sent", id, map[string]any{"ok": false, "error": "attachment: " + err.Error()})
+			return
+		}
+		media, err := s.cli.UploadMedia(s.ctx, data, filepath.Base(path), mimeOf(path, data))
+		if err != nil {
+			emit("sent", id, map[string]any{"ok": false, "error": "upload: " + err.Error()})
+			return
+		}
+		infos = append(infos, &gmproto.MessageInfo{Data: &gmproto.MessageInfo_MediaContent{MediaContent: media}})
+	}
+	var content *gmproto.MessagePayloadContent
+	if text != "" {
+		content = &gmproto.MessagePayloadContent{MessageContent: &gmproto.MessageContent{Content: text}}
+	}
 	tmp := "tmp_" + uuid.NewString()[:12]
 	req := &gmproto.SendMessageRequest{
 		ConversationID: c.GetConversationID(),
 		MessagePayload: &gmproto.MessagePayload{
 			TmpID:                 tmp,
-			MessagePayloadContent: &gmproto.MessagePayloadContent{MessageContent: &gmproto.MessageContent{Content: text}},
+			MessagePayloadContent: content,
+			MessageInfo:           infos,
 			ConversationID:        c.GetConversationID(),
 			ParticipantID:         c.GetDefaultOutgoingID(),
 			TmpID2:                tmp,
@@ -381,7 +601,76 @@ func (s *sidecar) send(id, conv, to, text string) {
 		return
 	}
 	ok := resp.GetStatus() == gmproto.SendMessageResponse_SUCCESS
-	emit("sent", id, map[string]any{"ok": ok, "status": resp.GetStatus().String(), "conversation": c.GetConversationID()})
+	emit("sent", id, map[string]any{"ok": ok, "status": resp.GetStatus().String(), "conversation": c.GetConversationID(), "tmp_id": tmp})
+}
+
+func (s *sidecar) react(id, conv, msg, emoji string, remove bool) {
+	action := gmproto.SendReactionRequest_ADD
+	if remove {
+		action = gmproto.SendReactionRequest_REMOVE
+	}
+	req := &gmproto.SendReactionRequest{MessageID: msg, ReactionData: gmproto.MakeReactionData(emoji), Action: action}
+	if c := s.conv(conv, true); c != nil {
+		req.SIMPayload = s.simFor(c)
+	}
+	resp, err := s.cli.SendReaction(s.ctx, req)
+	if err != nil {
+		emit("reacted", id, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	emit("reacted", id, map[string]any{"ok": resp.GetSuccess()})
+}
+
+// read marks a conversation read up to `msg` (its latest message when empty).
+func (s *sidecar) read(id, conv, msg string) {
+	if msg == "" {
+		if c := s.conv(conv, true); c != nil {
+			msg = c.GetLatestMessageID()
+		}
+	}
+	if msg == "" {
+		emit("read", id, map[string]any{"ok": false, "error": "no message to mark read"})
+		return
+	}
+	if err := s.cli.MarkRead(s.ctx, conv, msg); err != nil {
+		emit("read", id, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	emit("read", id, map[string]any{"ok": true, "conversation": conv})
+}
+
+// download fetches and decrypts an attachment into `path` (written whole, then renamed).
+func (s *sidecar) download(id, mediaID, key, path string) {
+	k, err := base64.StdEncoding.DecodeString(key)
+	if err != nil || len(k) == 0 || mediaID == "" || path == "" {
+		emit("downloaded", id, map[string]any{"ok": false, "error": "bad download request"})
+		return
+	}
+	body, err := s.cli.DownloadMedia(s.ctx, mediaID, k)
+	if err != nil {
+		emit("downloaded", id, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	defer body.Close()
+	tmp := path + ".part"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		emit("downloaded", id, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	n, err := io.Copy(f, body)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		emit("downloaded", id, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	emit("downloaded", id, map[string]any{"ok": true, "path": path, "size": n})
 }
 
 func (s *sidecar) simFor(c *gmproto.Conversation) *gmproto.SIMPayload {
@@ -403,9 +692,14 @@ func main() {
 	if os.Getenv("EDEX_LINK_GM_DEBUG") != "" {
 		level = zerolog.DebugLevel
 	}
-	s := &sidecar{log: zerolog.New(os.Stderr).Level(level).With().Timestamp().Logger()}
+	s := &sidecar{
+		log:   zerolog.New(os.Stderr).Level(level).With().Timestamp().Logger(),
+		convs: map[string]*gmproto.Conversation{},
+		live:  make(chan *libgm.WrappedMessage, 256),
+	}
+	go s.liveMessages()
 	s.ctx, s.cancel = context.WithCancel(s.log.WithContext(context.Background()))
-	emit("hello", "", map[string]any{"version": "0.1.0", "libgm": "v0.2612.0"})
+	emit("hello", "", map[string]any{"version": "0.2.0", "libgm": "v0.2612.0"})
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 1<<20), 16<<20)
 	for in.Scan() {
@@ -430,9 +724,15 @@ func main() {
 		case "conversations":
 			go s.conversations(r.ID, r.Limit)
 		case "messages":
-			go s.messages(r.ID, r.Conversation, r.Limit)
+			go s.messages(r.ID, r.Conversation, r.Limit, r.CursorID, r.CursorTS)
 		case "send":
-			go s.send(r.ID, r.Conversation, r.To, r.Text)
+			go s.send(r.ID, r.Conversation, r.To, r.Text, r.Attachments)
+		case "react":
+			go s.react(r.ID, r.Conversation, r.Message, r.Emoji, r.Remove)
+		case "read":
+			go s.read(r.ID, r.Conversation, r.Message)
+		case "download":
+			go s.download(r.ID, r.MediaID, r.Key, r.Path)
 		case "unpair":
 			err := s.cli.Unpair(s.ctx)
 			emit("unpaired", r.ID, map[string]any{"by": "laptop", "error": fmt.Sprint(err)})

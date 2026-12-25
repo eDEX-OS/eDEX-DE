@@ -96,6 +96,9 @@ pub struct Files {
     dir: Option<PathBuf>,
     incoming: HashMap<String, Incoming>,
     outgoing: HashMap<String, Outgoing>,
+    /// Files we asked the phone for (`file.get`, e.g. text attachments): xfer_id → the exact
+    /// destination. They land there (not in Downloads) and end with `file.fetched`.
+    expected: HashMap<String, PathBuf>,
 }
 
 impl Files {
@@ -110,6 +113,26 @@ impl Files {
         self.dir.clone().unwrap_or_else(download_dir)
     }
 
+    /// The phone will offer `xfer_id` (we sent `file.get`); store it at `dest`.
+    pub fn expect(&mut self, xfer_id: &str, dest: PathBuf) {
+        self.expected.insert(xfer_id.to_string(), dest);
+    }
+
+    /// Where an offer goes: its folder and the final file name.
+    fn target(&self, o: &FileOffer) -> (PathBuf, String) {
+        match self.expected.get(&o.xfer_id) {
+            Some(dest) => (
+                dest.parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| self.dir()),
+                dest.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| safe_name(&o.name)),
+            ),
+            None => (self.dir(), safe_name(&o.name)),
+        }
+    }
+
     /// `file.offer` from the phone.
     pub fn on_offer(&mut self, o: FileOffer) -> Vec<Out> {
         let reject = |reason: &str| {
@@ -118,11 +141,10 @@ impl Files {
                 reason: reason.into(),
             }))]
         };
-        let dir = self.dir();
+        let (dir, name) = self.target(&o);
         if std::fs::create_dir_all(&dir).is_err() {
             return reject("space");
         }
-        let name = safe_name(&o.name);
         // The .part file carries name, size and hash, so a re-offer of the same content resumes.
         let part = dir.join(format!(
             ".{name}.{}.{}.part",
@@ -216,6 +238,7 @@ impl Files {
         let _ = t.file.sync_all();
         drop(t.file);
         let ok = sha256_file(&t.part).ok().as_deref() == Some(t.offer.sha256.as_str());
+        let expected = self.expected.remove(xfer);
         if !ok {
             let _ = std::fs::remove_file(&t.part);
             return vec![
@@ -226,6 +249,19 @@ impl Files {
                 })),
                 Out::Event(
                     serde_json::json!({"event": "file.failed", "xfer_id": xfer, "error": "sha256"}),
+                ),
+            ];
+        }
+        if let Some(dest) = expected {
+            let _ = std::fs::rename(&t.part, &dest);
+            return vec![
+                Out::Send(Message::FileDone(FileDone {
+                    xfer_id: xfer.into(),
+                    ok: true,
+                    error: None,
+                })),
+                Out::Event(
+                    serde_json::json!({"event": "file.fetched", "xfer_id": xfer, "path": dest, "size": t.offer.size}),
                 ),
             ];
         }
@@ -382,6 +418,7 @@ impl Files {
 
     pub fn on_cancel(&mut self, xfer: &str) -> Vec<Out> {
         self.end_outgoing(xfer);
+        self.expected.remove(xfer);
         if let Some(t) = self.incoming.remove(xfer) {
             drop(t.file);
             // The .part stays: a later offer of the same file resumes from it.

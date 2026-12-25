@@ -714,3 +714,461 @@ async fn fastest_link_carries_the_chunks() {
     assert!(t + p >= 24_000_000);
     assert_eq!(phone.chunk_bytes("bt").await, 0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Texts (M2 + M5): the phone's SMS database over the session, Google Messages through a stand-in
+// sidecar, one cache and one set of `texts.*` commands in front of both.
+
+use link_daemon::texts_hub::Hub;
+use link_proto::{TextMessage, TextSendResult, Thread, Threads};
+
+/// A paired fake phone on a LAN link.
+async fn paired_phone(
+    dir: &std::path::Path,
+) -> (Shared, Phone, tokio::sync::mpsc::UnboundedReceiver<Message>) {
+    let cfg = Config {
+        state_dir: dir.join("state"),
+        control_socket: dir.join("sock"),
+        listen: "127.0.0.1:0".parse().unwrap(),
+        relay: None,
+        keepalive: Duration::from_secs(25),
+        candidates: Some(Default::default()),
+        auto_confirm: true,
+        download_dir: Some(dir.join("downloads")),
+        desktop_actions: false,
+        disable: Default::default(),
+    };
+    let (mgr, shared, rx) = Manager::new(cfg).unwrap();
+    tokio::spawn(mgr.run(rx));
+    let uri = control(&shared, json!({"cmd":"pair.start"})).await["uri"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let s2 = shared.clone();
+    tokio::spawn(async move {
+        let _ = link_daemon::net::accept_link(a, LinkKind::Lan, s2).await;
+    });
+    let (phone, got) = Phone::new(pair(b, &uri, "texts", |_| {}).await.unwrap());
+    link(&phone, &shared, LinkKind::Lan).await;
+    wait_for(async || active(&shared).await.as_deref() == Some("lan"), 5).await;
+    (shared, phone, got)
+}
+
+fn sms(id: &str, time: i64, body: &str) -> TextMessage {
+    TextMessage {
+        id: id.into(),
+        thread: "7".into(),
+        from_me: false,
+        address: "+1555".into(),
+        body: body.into(),
+        time,
+        status: "received".into(),
+        attachments: vec![],
+    }
+}
+
+async fn next_event(
+    events: &mut tokio::sync::broadcast::Receiver<String>,
+    secs: u64,
+    mut want: impl FnMut(&Value) -> bool,
+) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out waiting for an event");
+        if let Ok(Ok(e)) = tokio::time::timeout(left, events.recv()).await {
+            let v: Value = serde_json::from_str(&e).unwrap();
+            if want(&v) {
+                return v;
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn texts_from_the_phone_sms_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, phone, mut got) = paired_phone(dir.path()).await;
+    let mut events = shared.events.subscribe();
+    let hub = Hub::start(&dir.path().join("state"), &shared, None).unwrap();
+
+    // The fake phone answers §9.3 from a tiny SMS database (m1..m4 in thread 7).
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel::<Message>();
+    let p = phone.clone();
+    tokio::spawn(async move {
+        let db: Vec<TextMessage> = (1..=4)
+            .map(|i| sms(&format!("{i}"), i * 1000, &format!("m{i}")))
+            .collect();
+        while let Some(m) = got.recv().await {
+            match &m {
+                Message::TextThreadsGet(_) => {
+                    p.send(Message::TextThreads(Threads {
+                        threads: vec![Thread {
+                            id: "7".into(),
+                            addresses: vec!["+1555".into()],
+                            names: vec!["Sam".into()],
+                            snippet: "m4".into(),
+                            time: 4000,
+                            unread: 1,
+                        }],
+                        more: false,
+                    }))
+                    .await
+                }
+                Message::TextMessagesGet(g) => {
+                    let older: Vec<TextMessage> = db
+                        .iter()
+                        .filter(|m| g.before.is_none_or(|b| m.time < b))
+                        .cloned()
+                        .collect();
+                    let n = older.len().saturating_sub(g.limit as usize);
+                    p.send(Message::TextMessages(link_proto::Messages {
+                        thread: g.thread.clone(),
+                        messages: older[n..].iter().rev().cloned().collect(),
+                        more: n > 0,
+                    }))
+                    .await
+                }
+                Message::TextSend(s) => {
+                    let mut sent = sms("5", 5000, &s.body);
+                    sent.from_me = true;
+                    sent.status = "sent".into();
+                    p.send(Message::TextSendResult(TextSendResult {
+                        client_id: s.client_id.clone(),
+                        ok: true,
+                        message: Some(sent),
+                        error: None,
+                    }))
+                    .await
+                }
+                Message::FileGet(g) => {
+                    assert_eq!(g.reference, "mms-part-9");
+                    p.send_file_as(&g.xfer_id, "IMG_1.jpg", b"jpeg bytes".to_vec())
+                        .await;
+                }
+                _ => {}
+            }
+            let _ = seen_tx.send(m);
+        }
+    });
+
+    // The phone advertises `texts` and Google is not paired: the SMS database serves.
+    wait_for(
+        async || hub.command("status", json!({})).await["source"] == "phone",
+        5,
+    )
+    .await;
+    let st = hub.command("status", json!({})).await;
+    assert_eq!(st["paired"], true, "{st}");
+    assert_eq!(st["connected"], true);
+    assert_eq!(st["google_paired"], false);
+
+    let convs = hub.command("conversations", json!({"limit": 10})).await;
+    assert_eq!(convs["ok"], true, "{convs}");
+    assert_eq!(convs["source"], "phone");
+    assert_eq!(convs["items"][0]["name"], "Sam");
+    assert_eq!(convs["items"][0]["unread"], 1);
+
+    // History paging by `before` (ms on the wire): newest 2, then the 2 before them.
+    let p1 = hub
+        .command("messages", json!({"conversation": "7", "limit": 2}))
+        .await;
+    assert_eq!(p1["ok"], true, "{p1}");
+    let ids: Vec<&str> = p1["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["3", "4"], "oldest first");
+    assert_eq!(p1["more"], true);
+    assert_eq!(p1["items"][0]["sender_name"], "Sam");
+    let p2 = hub
+        .command(
+            "messages",
+            json!({"conversation": "7", "limit": 2, "before": p1["cursor"]}),
+        )
+        .await;
+    let ids: Vec<&str> = p2["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["1", "2"], "{p2}");
+    assert_eq!(p2["more"], false);
+    // Now contiguous in the cache: served from it, by cursor or by ms.
+    let again = hub
+        .command(
+            "messages",
+            json!({"conversation": "7", "limit": 10, "before": 5000}),
+        )
+        .await;
+    assert_eq!(again["cached"], true, "{again}");
+    assert_eq!(again["items"].as_array().unwrap().len(), 4);
+    assert_eq!(again["more"], false);
+
+    // Send into the conversation: the phone gets the thread's address.
+    let sent = hub
+        .command("send", json!({"conversation": "7", "text": "hello"}))
+        .await;
+    assert_eq!(sent["ok"], true, "{sent}");
+    assert_eq!(sent["source"], "phone");
+    let send = loop {
+        if let Some(Message::TextSend(s)) = seen.recv().await {
+            break s;
+        }
+    };
+    assert_eq!(send.addresses, ["+1555"]);
+    assert_eq!(send.body, "hello");
+    let cached = hub
+        .command("messages", json!({"conversation": "7", "limit": 1}))
+        .await;
+    assert_eq!(cached["items"][0]["id"], "5");
+    assert_eq!(cached["items"][0]["from_me"], true);
+
+    // An incoming MMS: a texts.message with what a reply toast needs, then the attachment
+    // fetched with file.get into the cache dir.
+    let mut mms = sms("6", 6000, "look");
+    mms.attachments.push(link_proto::Attachment {
+        id: "mms-part-9".into(),
+        mime: "image/jpeg".into(),
+        size: 10,
+        name: "IMG_1.jpg".into(),
+    });
+    phone
+        .send(Message::TextReceived(link_proto::TextReceived {
+            message: mms.clone(),
+        }))
+        .await;
+    let ev = next_event(&mut events, 5, |e| {
+        e["event"] == "texts.message" && e["message"]["id"] == "6"
+    })
+    .await;
+    assert_eq!(ev["source"], "phone");
+    assert_eq!(ev["new"], true);
+    assert_eq!(ev["message"]["conversation"], "7");
+    assert_eq!(ev["message"]["conversation_name"], "Sam");
+    assert_eq!(ev["message"]["sender_name"], "Sam");
+    let att = next_event(&mut events, 10, |e| e["event"] == "texts.attachment").await;
+    let path = att["attachment"]["path"].as_str().unwrap().to_string();
+    assert!(
+        path.starts_with(dir.path().join("state/attachments").to_str().unwrap()),
+        "{path}"
+    );
+    assert!(path.ends_with(".jpg"));
+    assert_eq!(std::fs::read(&path).unwrap(), b"jpeg bytes");
+    let page = hub
+        .command("messages", json!({"conversation": "7", "limit": 1}))
+        .await;
+    assert_eq!(page["items"][0]["attachments"][0]["path"], path.as_str());
+    assert!(page["items"][0]["attachments"][0].get("key").is_none());
+    // The same message again (a status re-send) is not a new event.
+    phone
+        .send(Message::TextReceived(link_proto::TextReceived {
+            message: mms,
+        }))
+        .await;
+
+    // Read sync: text.read to the phone, unread cleared in the cache.
+    let r = hub.command("read", json!({"conversation": "7"})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    loop {
+        if let Some(Message::TextRead(t)) = seen.recv().await {
+            assert_eq!(t.thread, "7");
+            break;
+        }
+    }
+    let convs = hub.command("conversations", json!({"limit": 10})).await;
+    assert_eq!(convs["items"][0]["unread"], 0, "{convs}");
+    // Reactions need Google Messages.
+    let re = hub
+        .command(
+            "react",
+            json!({"conversation": "7", "message": "6", "emoji": "👍"}),
+        )
+        .await;
+    assert_eq!(re["ok"], false);
+}
+
+const FAKE_GM: &str = r#"#!/usr/bin/env python3
+import json, sys
+def out(**kw):
+    print(json.dumps(kw), flush=True)
+def msg(i, **kw):
+    m = {"id": "g%d" % i, "conversation": "c1", "conversation_name": "Sam", "from_me": False,
+         "sender": "p1", "sender_name": "Sam", "text": "t%d" % i, "time": i * 1000,
+         "ts": i * 1000000, "status": "received", "attachments": [], "reactions": []}
+    m.update(kw)
+    return m
+out(event="hello")
+for line in sys.stdin:
+    r = json.loads(line)
+    c = r["cmd"]
+    if c == "load":
+        out(event="ready")
+    elif c == "conversations":
+        out(event="conversations", id=r["id"], items=[{"id": "c1", "name": "Sam", "unread": True, "rcs": True}])
+    elif c == "messages":
+        if r.get("cursor_id") == "g3":
+            assert r["cursor_ts"] == 3000000
+            out(event="messages", id=r["id"], conversation="c1", items=[msg(2), msg(1)], more=False)
+        else:
+            out(event="messages", id=r["id"], conversation="c1",
+                items=[msg(4, reactions=[{"emoji": "❤️", "count": 1, "from_me": True}]), msg(3)],
+                more=True, cursor_id="g3", cursor_ts=3000000)
+    elif c == "send":
+        out(event="sent", id=r["id"], ok=True, status="SUCCESS", conversation="c1", tmp_id="tmp_1")
+        out(event="message", message=msg(5, from_me=True, tmp_id="tmp_1", text=r["text"], status="sending"))
+        out(event="message", message=msg(5, from_me=True, tmp_id="tmp_1", text=r["text"], status="delivered"))
+    elif c == "react":
+        out(event="reacted", id=r["id"], ok=r["emoji"] == "👍")
+    elif c == "read":
+        out(event="read", id=r["id"], ok=r["message"] == "g5", conversation="c1")
+    elif c == "download":
+        assert r["key"] == "a2V5" and r["media_id"] == "med1"
+        open(r["path"], "wb").write(b"png bytes")
+        out(event="downloaded", id=r["id"], ok=True, path=r["path"], size=9)
+    elif c == "push":
+        out(event="message", message=msg(6, text="from google", sender_name="",
+            attachments=[{"id": "med1", "key": "a2V5", "mime": "image/png", "size": 9, "name": ""}]))
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn texts_through_google_messages_win_and_dedupe_notifications() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, phone, _got) = paired_phone(dir.path()).await;
+    let mut events = shared.events.subscribe();
+    let bin = dir.path().join("fake-gm");
+    std::fs::write(&bin, FAKE_GM).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let store = link_daemon::texts::MemoryStore::default();
+    use link_daemon::texts::SessionStore;
+    store.store(r#"{"s": 1}"#);
+    let hub = Hub::start(
+        &dir.path().join("state"),
+        &shared,
+        Some((bin, std::sync::Arc::new(store))),
+    )
+    .unwrap();
+    // The phone offers `texts` too, but Google Messages is paired and connected: Google wins.
+    wait_for(
+        async || {
+            let s = hub.command("status", json!({})).await;
+            s["source"] == "google" && s["connected"] == true
+        },
+        10,
+    )
+    .await;
+    let st = hub.command("status", json!({})).await;
+    assert_eq!(st["phone_texts"], true, "{st}");
+
+    let convs = hub.command("conversations", json!({})).await;
+    assert_eq!(convs["items"][0]["id"], "c1", "{convs}");
+    assert_eq!(convs["items"][0]["unread"], 1);
+
+    // Paging with Google's cursor.
+    let p1 = hub
+        .command("messages", json!({"conversation": "c1", "limit": 2}))
+        .await;
+    assert_eq!(p1["more"], true, "{p1}");
+    assert_eq!(p1["cursor"], "g3");
+    assert_eq!(p1["items"][1]["reactions"][0]["emoji"], "❤️");
+    let p2 = hub
+        .command(
+            "messages",
+            json!({"conversation": "c1", "limit": 2, "before": "g3"}),
+        )
+        .await;
+    assert_eq!(p2["ok"], true, "{p2}");
+    assert_eq!(p2["items"][0]["id"], "g1");
+    assert_eq!(p2["more"], false);
+    assert!(
+        p2["items"][0].get("ts").is_none(),
+        "cursor internals stay inside"
+    );
+
+    // Send: two status updates of one message (tmp id → real id) leave one cached entry.
+    let sent = hub
+        .command("send", json!({"conversation": "c1", "text": "yo"}))
+        .await;
+    assert_eq!(sent["ok"], true, "{sent}");
+    next_event(&mut events, 5, |e| {
+        e["event"] == "texts.message" && e["message"]["status"] == "delivered"
+    })
+    .await;
+    let all = hub
+        .command("messages", json!({"conversation": "c1", "limit": 50}))
+        .await;
+    let ids: Vec<&str> = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.iter().filter(|i| **i == "g5").count(), 1, "{all}");
+
+    // Read sync names the newest message; reactions go through.
+    let r = hub.command("read", json!({"conversation": "c1"})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let re = hub
+        .command(
+            "react",
+            json!({"conversation": "c1", "message": "g4", "emoji": "👍"}),
+        )
+        .await;
+    assert_eq!(re["ok"], true, "{re}");
+
+    // An incoming RCS photo: decrypted by the sidecar into the cache dir.
+    let google = hub.command("status", json!({})).await;
+    assert_eq!(google["source"], "google");
+    shared
+        .texts_google
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .then_some(())
+        .expect("notification dedupe armed");
+    // (push: the stand-in emits a live message)
+    hub.google_send_raw(json!({"cmd": "push"})).await;
+    let ev = next_event(&mut events, 5, |e| {
+        e["event"] == "texts.message" && e["message"]["id"] == "g6"
+    })
+    .await;
+    assert_eq!(ev["message"]["sender_name"], "Sam", "{ev}");
+    let att = next_event(&mut events, 5, |e| e["event"] == "texts.attachment").await;
+    let path = att["attachment"]["path"].as_str().unwrap();
+    assert!(path.ends_with("google_med1.png"), "{path}");
+    assert_eq!(std::fs::read(path).unwrap(), b"png bytes");
+    assert_eq!(
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // Notification mirroring: Google Messages' own notifications are dropped, others pass.
+    for pkg in [link_daemon::GOOGLE_MESSAGES_PKG, "org.other"] {
+        phone
+            .send(Message::NotifPosted(Notification {
+                key: pkg.into(),
+                pkg: pkg.into(),
+                app: "x".into(),
+                title: "t".into(),
+                text: String::new(),
+                time: 1,
+                group: String::new(),
+                ongoing: false,
+                silent: false,
+                icon: None,
+                actions: vec![],
+            }))
+            .await;
+    }
+    let n = next_event(&mut events, 5, |e| {
+        e["event"] == "phone" && e["t"] == "notif.posted"
+    })
+    .await;
+    assert_eq!(
+        n["b"]["pkg"], "org.other",
+        "Messages' notification was dropped"
+    );
+}
