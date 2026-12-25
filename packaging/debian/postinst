@@ -3,8 +3,12 @@ set -e
 case "$1" in
     configure)
         systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || true
+        systemd-tmpfiles --create edex-de-tor.conf >/dev/null 2>&1 || true
         cat <<'MSG'
-eDEX-DE installed. Choose "eDEX-DE" in your display manager, or enable the eDEX greeter:
+eDEX-DE installed. Choose "eDEX-DE" in your display manager, or enable the eDEX greeter
+(needs greetd and cage):
+  sudo install -Dm644 /usr/share/edex-de/greetd/edex-greeter.tmpfiles /etc/tmpfiles.d/edex-greeter.conf
+  sudo systemd-tmpfiles --create edex-greeter.conf
   sudo cp /usr/share/edex-de/greetd/config.toml /etc/greetd/config.toml && sudo systemctl enable greetd
 MSG
         ;;

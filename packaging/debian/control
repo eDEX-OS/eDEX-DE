@@ -3,7 +3,8 @@ Section: x11
 Priority: optional
 Maintainer: eDEX-OS <edex-de@github.com>
 Build-Depends: debhelper-compat (= 13), cargo, rustc (>= 1.95),
- libxkbcommon-dev, libwayland-dev, libvulkan-dev, libdbus-1-dev, librsvg2-bin, pkg-config
+ libxkbcommon-dev, libwayland-dev, libvulkan-dev, libdbus-1-dev, librsvg2-bin, pkg-config,
+ golang-go (>= 2:1.26)
 Standards-Version: 4.6.2
 Homepage: https://github.com/eDEX-OS/eDEX-DE
 Rules-Requires-Root: no
@@ -13,9 +14,11 @@ Architecture: amd64
 Depends: ${shlibs:Depends}, ${misc:Depends},
  hyprland (>= 0.55), libxkbcommon0, libwayland-client0, libvulkan1, dbus,
  polkitd, xdg-desktop-portal-gtk, pipewire, wireplumber, network-manager, bluez, upower,
- brightnessctl, fonts-jetbrains-mono, kitty, ranger, wl-clipboard, wtype, grim, slurp, playerctl, libnotify-bin
-Recommends: hyprlock, hypridle, xdg-desktop-portal-hyprland, cliphist
-Suggests: greetd, cage, dolphin, xdg-desktop-portal-kde, tailscale, tor, fprintd, power-profiles-daemon, accountsservice, pavucontrol
+ brightnessctl, fonts-jetbrains-mono, kitty, ranger, wl-clipboard, wtype, grim, slurp, playerctl, libnotify-bin, xdg-utils
+Recommends: hyprlock, hypridle, xdg-desktop-portal-hyprland, cliphist, tor, nftables, acl
+Suggests: greetd, cage, tuigreet, dolphin, xdg-desktop-portal-kde, tailscale, fprintd, power-profiles-daemon, accountsservice, pavucontrol,
+ lyrebird, avahi-utils, wireguard-tools, sqlite3, jq, pulseaudio-utils, libxkbcommon-tools,
+ wf-recorder, python3-gi, gir1.2-webkit2-4.1
 Description: eDEX-DE - sci-fi desktop shell for Hyprland
  A Rust + wgpu shell drawn on Hyprland's layer shell in the style of eDEX-UI:
  terminal, file browser, system dashboard, on-screen keyboard, launcher,

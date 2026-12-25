@@ -11,12 +11,12 @@ License:        GPL-3.0-only
 URL:            https://github.com/eDEX-OS/eDEX-DE
 Source0:        https://github.com/eDEX-OS/eDEX-DE/archive/refs/tags/v%{version}.tar.gz
 
-BuildRequires:  rust >= 1.95 cargo pkgconfig librsvg2-tools
+BuildRequires:  rust >= 1.95 cargo pkgconfig librsvg2-tools golang >= 1.26
 BuildRequires:  libxkbcommon-devel wayland-devel vulkan-headers dbus-devel
 Requires:       hyprland >= 0.55 libxkbcommon wayland-libs vulkan-loader dbus polkit
 Requires:       xdg-desktop-portal-gtk pipewire wireplumber NetworkManager bluez upower brightnessctl
-Requires:       jetbrains-mono-fonts kitty ranger wl-clipboard wtype grim slurp playerctl libnotify
-Recommends:     hyprlock hypridle cliphist
+Requires:       jetbrains-mono-fonts kitty ranger wl-clipboard wtype grim slurp playerctl libnotify xdg-utils
+Recommends:     hyprlock hypridle cliphist tor nftables acl
 
 %description
 A Rust + wgpu shell drawn on Hyprland's layer shell in the style of eDEX-UI:
@@ -30,6 +30,8 @@ The RPM is built by CI; eDEX-DE is developed and tested on Arch/CachyOS.
 %build
 cargo build --release --locked --workspace --bins
 assets/make-assets.sh assets/generated
+# eDEX Link's Google Messages helper (libgm, AGPL-3.0, a separate program).
+GOPATH=$PWD/.go GOMODCACHE=$PWD/.go/mod GOFLAGS=-modcacherw CGO_ENABLED=0 link-gm/build.sh $PWD/edex-link-gm-bin
 
 %check
 cargo test --release --locked --workspace
@@ -62,10 +64,21 @@ for s in 32 48 64 128 256 512; do
   install -Dm644 assets/generated/icons/edex-de-$s.png %{buildroot}%{_datadir}/icons/hicolor/${s}x${s}/apps/edex-de.png
 done
 install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/edex-de.svg
+install -Dm644 share/skel/hyprland.lua %{buildroot}%{_datadir}/edex-de/skel/hyprland.lua
+install -Dm755 edex-link-gm-bin %{buildroot}%{_prefix}/lib/edex-de/edex-link-gm
+install -Dm755 link-gm/edex-link-signin %{buildroot}%{_prefix}/lib/edex-de/edex-link-signin
+install -Dm644 link-gm/botguard.js %{buildroot}%{_prefix}/lib/edex-de/botguard.js
+cp link-gm/LICENSE edex-link-gm-AGPL-3.0
+cp docs/link/PROTOCOL.md link-protocol.md
+install -Dm755 -t %{buildroot}%{_bindir} packaging/tor/edex-tor-mode packaging/tor/edex-tor-bridges
+install -Dm644 -t %{buildroot}%{_datadir}/edex-de/tor packaging/tor/torrc packaging/tor/transparent.nft packaging/tor/snowflake-bridges.conf
+install -Dm644 -t %{buildroot}%{_unitdir} packaging/tor/edex-tor.service packaging/tor/edex-tor-mode.service
+install -Dm644 packaging/tor/edex-de-tor.tmpfiles %{buildroot}%{_tmpfilesdir}/edex-de-tor.conf
+install -Dm644 packaging/tor/50-edex-de-tor.rules %{buildroot}%{_datadir}/polkit-1/rules.d/50-edex-de-tor.rules
 
 %files
-%license LICENSE
-%doc README.md docs/architecture.md docs/ipc.md
+%license LICENSE edex-link-gm-AGPL-3.0
+%doc README.md docs/architecture.md docs/ipc.md link-protocol.md
 %{_bindir}/edex-de
 %{_bindir}/edex-greeter
 %{_bindir}/edex-session
@@ -86,12 +99,20 @@ install -Dm644 assets/logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 %{_unitdir}/edex-brave-policy.service
 %{_tmpfilesdir}/edex-de-brave.conf
 %{_datadir}/polkit-1/rules.d/50-edex-greeter-power.rules
+%{_bindir}/edex-tor-mode
+%{_bindir}/edex-tor-bridges
+%{_unitdir}/edex-tor.service
+%{_unitdir}/edex-tor-mode.service
+%{_tmpfilesdir}/edex-de-tor.conf
+%{_datadir}/polkit-1/rules.d/50-edex-de-tor.rules
+%{_prefix}/lib/edex-de/
 %config(noreplace) %{_sysconfdir}/edex-greeter/greeter.toml
 %{_datadir}/edex-de/
 %{_datadir}/icons/hicolor/*/apps/edex-de.*
 
 %post
 systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
+systemd-tmpfiles --create edex-de-tor.conf >/dev/null 2>&1 || :
 
 %changelog
 * Fri Dec 25 2026 eDEX-OS <edex-de@github.com> - 4.15.0-1
