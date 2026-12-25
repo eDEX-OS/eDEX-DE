@@ -80,6 +80,8 @@ pub struct Turn {
     pub end: Option<TurnEnd>,
     /// The turn's assistant messages, oldest first.
     pub messages: Vec<Message>,
+    /// The smallest persisted event id seen for this turn (paging).
+    pub first_id: Option<u64>,
 }
 
 impl Turn {
@@ -95,6 +97,7 @@ impl Turn {
             live_text: String::new(),
             end: None,
             messages: Vec::new(),
+            first_id: None,
         }
     }
 
@@ -187,7 +190,7 @@ pub enum Item {
     Notice(Notice),
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ThreadState {
     pub items: Vec<Item>,
     pub turns: HashMap<String, Turn>,
@@ -230,12 +233,23 @@ pub fn attachments_of(v: Option<&Value>) -> Vec<Attachment> {
         .unwrap_or_default()
 }
 
+impl Default for ThreadState {
+    fn default() -> ThreadState {
+        ThreadState {
+            items: Vec::new(),
+            turns: HashMap::new(),
+            questions: HashMap::new(),
+            seen: HashSet::new(),
+            oldest_id: None,
+            newest_id: None,
+            more: true,
+        }
+    }
+}
+
 impl ThreadState {
     pub fn new() -> ThreadState {
-        ThreadState {
-            more: true,
-            ..Default::default()
-        }
+        ThreadState::default()
     }
 
     fn item_ts(&self, i: &Item) -> f64 {
@@ -291,6 +305,9 @@ impl ThreadState {
         if let Some(t) = e.turn.as_deref().and_then(|id| self.turns.get_mut(id)) {
             if e.ts > t.last_ts {
                 t.last_ts = e.ts;
+            }
+            if let Some(id) = e.id {
+                t.first_id = Some(t.first_id.map_or(id, |f| f.min(id)));
             }
         }
     }
@@ -581,6 +598,21 @@ impl ThreadState {
                 _ => {}
             }
         }
+        // Paging restarts below what is left, and those ids may come again.
+        let first = self
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Message(m) => m.id,
+                Item::Turn(id) => self.turns.get(id).and_then(|t| t.first_id),
+                Item::Notice(n) => n.key.strip_prefix("n:").and_then(|k| k.parse().ok()),
+                Item::Question(_) => None,
+            })
+            .min();
+        if let Some(f) = first {
+            self.oldest_id = Some(f);
+            self.seen.retain(|i| *i >= f);
+        }
         self.more = true;
     }
 }
@@ -736,9 +768,9 @@ pub fn nest_steps(steps: &[Step]) -> Vec<(Step, Vec<Step>)> {
 
 /// The first `max` lines of an output and how many more there are.
 pub fn output_preview(out: &str, max: usize) -> (Vec<String>, usize) {
-    let lines: Vec<&str> = out.trim_end_matches('\n').lines().collect();
-    let shown = lines.iter().take(max).map(|l| l.to_string()).collect();
-    (shown, lines.len().saturating_sub(max))
+    let mut it = out.trim_end_matches('\n').lines();
+    let shown: Vec<String> = it.by_ref().take(max).map(str::to_string).collect();
+    (shown, it.count())
 }
 
 /// "now", "4m", "3h", "2d".

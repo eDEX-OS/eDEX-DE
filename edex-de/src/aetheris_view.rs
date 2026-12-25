@@ -588,26 +588,16 @@ fn turn_blocks(
         6
     };
     flow(out, turn, tg, false, &said, limit);
-    if !turn.live_thinking.is_empty() || tg.show_thinking {
-        let key = format!("live:{}", turn.id);
-        let open = tg.thinking.contains(&key) != tg.show_thinking;
-        let last = turn
-            .steps
-            .iter()
-            .rev()
-            .find_map(|s| match s {
-                Step::Thinking(t) => Some(t.text.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
+    // Live thinking: while it streams, or (before any thought arrived) when the owner opened it
+    // from the spinner. A persisted thought already shows as its own "Thought for N s" row.
+    let key = format!("live:{}", turn.id);
+    let open = tg.thinking.contains(&key) != tg.show_thinking;
+    let any_thought = turn.steps.iter().any(|s| matches!(s, Step::Thinking(_)));
+    if !turn.live_thinking.is_empty() || (open && !any_thought && tg.thinking.contains(&key)) {
         out.push(AeBlock::Thinking {
             key,
             title: "Thinking…".into(),
-            text: if turn.live_thinking.is_empty() {
-                last
-            } else {
-                turn.live_thinking.clone()
-            },
+            text: turn.live_thinking.clone(),
             open,
             live: true,
         });
@@ -645,15 +635,22 @@ fn flow(
     said: &dyn Fn(&timeline::Message) -> AeBlock,
     limit: usize,
 ) {
-    let nested = timeline::nest_steps(&turn.steps);
-    let skip = nested.len().saturating_sub(limit);
+    // Nest only the tail that shows (a long running turn has hundreds of steps).
+    let from = if limit == usize::MAX {
+        0
+    } else {
+        turn.steps.len().saturating_sub(limit * 3)
+    };
+    let nested = timeline::nest_steps(&turn.steps[from..]);
+    let skip = nested.len().saturating_sub(limit) + from;
+    let skip_nested = nested.len().saturating_sub(limit);
     if skip > 0 {
         out.push(AeBlock::Hint(format!(
             "… {skip} earlier steps (click the spinner to show all)"
         )));
     }
     let mut msgs = turn.messages.iter().peekable();
-    for (k, (step, children)) in nested.iter().enumerate().skip(skip) {
+    for (k, (step, children)) in nested.iter().enumerate().skip(skip_nested) {
         while let Some(m) = msgs.peek() {
             if m.ts < step.ts() {
                 out.push(said(m));

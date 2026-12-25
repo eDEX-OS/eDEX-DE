@@ -538,7 +538,7 @@ fn rows(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
                     chev,
                 );
                 ctx.scene.text_bold(
-                    Rect::new(x + 16.0, r.y + (h - line) / 2.0, r.w - x - 16.0, line),
+                    Rect::new(x + 16.0, r.y + (h - line) / 2.0, r.right() - x - 16.0, line),
                     (small * 0.92).round(),
                     t.text_secondary,
                     Align::Left,
@@ -559,12 +559,12 @@ fn rows(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
             AeRow::Missing { project, depth } => {
                 let x = r.x + 10.0 + *depth as f32 * indent;
                 ctx.label_small(
-                    Rect::new(x + 14.0, r.y + 3.0, r.w - x, line),
+                    Rect::new(x + 14.0, r.y + 3.0, r.right() - x - 14.0, line),
                     project,
                     t.text_dim,
                 );
                 ctx.label_small(
-                    Rect::new(x + 14.0, r.y + 3.0 + line, r.w - x, line),
+                    Rect::new(x + 14.0, r.y + 3.0 + line, r.right() - x - 14.0, line),
                     "not set up yet",
                     t.text_dim,
                 );
@@ -982,10 +982,13 @@ fn composer(ctx: &mut Ctx, body: Rect, ae: &AetherisView, editing: bool, wide: b
     pend_y
 }
 
+/// A project's worker is mid-turn (only those can be interrupted, as on the website).
 fn turn_running(ae: &AetherisView) -> bool {
-    ae.blocks
-        .iter()
-        .any(|b| matches!(b, AeBlock::Spinner { .. }))
+    ae.thread.starts_with("project:")
+        && ae
+            .blocks
+            .iter()
+            .any(|b| matches!(b, AeBlock::Spinner { .. }))
 }
 
 /// "→ to edex-de" / "→ to Aetheris" in project threads (click toggles).

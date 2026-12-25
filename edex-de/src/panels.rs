@@ -360,14 +360,6 @@ pub fn scroll(app: &mut App, left: bool, lines: i32, px: f32) -> bool {
 /// Clipboard text for the composer in a classic panel tab.
 pub fn paste(app: &mut App, text: &str) {
     let text: String = text.chars().filter(|c| !c.is_control()).collect();
-    let ae = &mut app.state.ae;
-    let mut cur = crate::textedit::Cursor {
-        caret: ae.caret,
-        anchor: ae.anchor,
-    };
-    crate::textedit::insert(&mut ae.input, &mut cur, &text);
-    ae.caret = cur.caret;
-    ae.anchor = cur.anchor;
-    ae.editing = true;
+    crate::aetheris_ui::paste(app, &text);
     app.mark_canvas_dirty();
 }

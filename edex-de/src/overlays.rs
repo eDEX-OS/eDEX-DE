@@ -750,16 +750,11 @@ pub fn paste(app: &mut App, text: &str) -> bool {
             crate::link::paste(app, &text);
             return true;
         }
-        Some(OverlayKind::LeftSidebar) | Some(OverlayKind::AetherisApp) => {
-            let ae = &mut app.state.ae;
-            let mut cur = crate::textedit::Cursor {
-                caret: ae.caret,
-                anchor: ae.anchor,
-            };
-            crate::textedit::insert(&mut ae.input, &mut cur, &text);
-            ae.caret = cur.caret;
-            ae.anchor = cur.anchor;
-            ae.editing = true;
+        Some(OverlayKind::AetherisApp) => return crate::aetheris_ui::paste(app, &text),
+        // The sidebar takes text only on its Aetheris tab (other tabs have no text field).
+        Some(OverlayKind::LeftSidebar) => {
+            return crate::aetheris_ui::sidebar_on_chat(app)
+                && crate::aetheris_ui::paste(app, &text)
         }
         Some(OverlayKind::Settings) => {
             crate::forms::insert_text(app, crate::forms::Which::Settings, &text)

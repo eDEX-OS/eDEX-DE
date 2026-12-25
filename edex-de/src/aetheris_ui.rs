@@ -267,6 +267,33 @@ fn jump_key(app: &mut App, key: &KeyInput) -> bool {
     true
 }
 
+/// Text pasted or dictated (Wispr Flow) into the Aetheris app: the "Jump to…" query while it is
+/// open, else the message box, whose conversation is brought on screen (a narrow layout may be
+/// on its list). `false` when nothing can take it (the settings screen), so the caller puts it on
+/// the clipboard instead of claiming it was typed.
+pub fn paste(app: &mut App, text: &str) -> bool {
+    let ae = &mut app.state.ae;
+    if let Some(q) = ae.jump.as_mut() {
+        q.push_str(text);
+        crate::aetheris::rebuild(app);
+        return true;
+    }
+    if ae.screen == AeScreen::Settings || !ae.paired {
+        return false;
+    }
+    ae.screen = AeScreen::Thread;
+    let mut cur = crate::textedit::Cursor {
+        caret: ae.caret.min(ae.input.chars().count()),
+        anchor: ae.anchor,
+    };
+    crate::textedit::insert(&mut ae.input, &mut cur, text);
+    ae.caret = cur.caret;
+    ae.anchor = cur.anchor;
+    ae.editing = true;
+    ae.scroll = 0.0;
+    true
+}
+
 /// Escape inside the Aetheris app: closes "Jump to…", the usage panel or Settings first. True when
 /// used.
 pub fn escape(app: &mut App) -> bool {
@@ -321,7 +348,7 @@ pub fn wheel(app: &mut App, platform: &mut Platform<AppEvent>, over: HitTarget, 
             scroll_chat(&mut app.state.ae, px);
             // At the top: the page before.
             let ae = &app.state.ae;
-            if ae.scroll_max.get() > 0.0 && ae.scroll >= ae.scroll_max.get() - 1.0 {
+            if px < 0.0 && ae.scroll >= ae.scroll_max.get() - 1.0 {
                 crate::aetheris::load_older(app);
             }
         }
