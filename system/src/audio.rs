@@ -118,29 +118,48 @@ pub fn query(r: &dyn CommandRunner) -> AudioState {
     state
 }
 
+/// Highest volume the shell sets, in percent: the settings slider, the IPC `set` and the OSD all
+/// go to 150 %, as PipeWire allows.
+pub const MAX_VOLUME: u32 = 150;
+
 pub fn set_volume(r: &dyn CommandRunner, percent: u32) -> Result<()> {
     r.run_ok(
         "wpctl",
         &[
             "set-volume",
             "-l",
-            "1.0",
+            &format!("{:.2}", MAX_VOLUME as f32 / 100.0),
             "@DEFAULT_AUDIO_SINK@",
-            &format!("{}%", percent.min(100)),
+            &format!("{}%", percent.min(MAX_VOLUME)),
         ],
     )
     .map(|_| ())
 }
 
+/// Step the volume. Keys and scrolling stop at 100 %, but a volume already above that (set with
+/// the slider or another mixer) is never pulled down to 100 % by a step: wpctl's `-l` limits the
+/// final value, so the limit is the current volume when that is higher.
 pub fn adjust_volume(r: &dyn CommandRunner, delta: i32) -> Result<()> {
     let arg = if delta >= 0 {
         format!("{delta}%+")
     } else {
         format!("{}%-", -delta)
     };
+    let current = r
+        .run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
+        .ok()
+        .and_then(|o| parse_volume(&o.stdout))
+        .map_or(0, |(v, _)| v);
+    let limit = current.clamp(100, MAX_VOLUME) as f32 / 100.0;
     r.run_ok(
         "wpctl",
-        &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &arg],
+        &[
+            "set-volume",
+            "-l",
+            &format!("{limit:.2}"),
+            "@DEFAULT_AUDIO_SINK@",
+            &arg,
+        ],
     )
     .map(|_| ())
 }
@@ -191,5 +210,36 @@ mod tests {
         assert_eq!(sinks[1].name, "GB205 Digital Stereo (HDMI 2) [DELL U2720Q]");
         adjust_volume(&r, -5).unwrap_err();
         assert!(r.calls().iter().any(|c| c.contains("5%-")));
+    }
+
+    #[test]
+    fn volume_above_100_is_kept() {
+        // The settings slider goes to 150 %: setting 130 % must not be cut to 100 %.
+        let r = FakeRunner::default();
+        set_volume(&r, 130).unwrap_err();
+        set_volume(&r, 400).unwrap_err();
+        let calls = r.calls();
+        assert_eq!(
+            calls[0],
+            "wpctl set-volume -l 1.50 @DEFAULT_AUDIO_SINK@ 130%"
+        );
+        assert_eq!(
+            calls[1],
+            "wpctl set-volume -l 1.50 @DEFAULT_AUDIO_SINK@ 150%"
+        );
+        // A step from 130 % stays within 130 %, instead of dropping to the 100 % key limit.
+        let r =
+            FakeRunner::default().with("wpctl get-volume @DEFAULT_AUDIO_SINK@", "Volume: 1.30\n");
+        adjust_volume(&r, 5).unwrap_err();
+        assert!(r
+            .calls()
+            .contains(&"wpctl set-volume -l 1.30 @DEFAULT_AUDIO_SINK@ 5%+".to_string()));
+        // Below 100 % keys still stop at 100 %.
+        let r =
+            FakeRunner::default().with("wpctl get-volume @DEFAULT_AUDIO_SINK@", "Volume: 0.98\n");
+        adjust_volume(&r, 5).unwrap_err();
+        assert!(r
+            .calls()
+            .contains(&"wpctl set-volume -l 1.00 @DEFAULT_AUDIO_SINK@ 5%+".to_string()));
     }
 }
