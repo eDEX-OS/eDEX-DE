@@ -101,6 +101,27 @@ fn word_right(value: &str, from: usize) -> usize {
     i
 }
 
+/// Char index of the start of the line holding `at` (just after the previous newline).
+fn line_start(value: &str, at: usize) -> usize {
+    value
+        .chars()
+        .take(at)
+        .enumerate()
+        .filter(|(_, c)| *c == '\n')
+        .last()
+        .map_or(0, |(i, _)| i + 1)
+}
+
+/// Char index of the end of the line holding `at` (the next newline, or the end of the text).
+fn line_end(value: &str, at: usize) -> usize {
+    value
+        .chars()
+        .enumerate()
+        .skip(at)
+        .find(|(_, c)| *c == '\n')
+        .map_or(len(value), |(i, _)| i)
+}
+
 /// Apply an editing key.
 pub fn key(value: &mut String, cur: &mut Cursor, key: &KeyInput) -> Outcome {
     cur.clamp(value);
@@ -138,8 +159,24 @@ pub fn key(value: &mut String, cur: &mut Cursor, key: &KeyInput) -> Outcome {
             };
             move_to(cur, to)
         }
-        ks::KEY_Home | ks::KEY_KP_Home => move_to(cur, 0),
-        ks::KEY_End | ks::KEY_KP_End => move_to(cur, n),
+        // Home/End: the start/end of the caret's line (the whole value in single-line fields);
+        // Ctrl+Home/End: the start/end of the text.
+        ks::KEY_Home | ks::KEY_KP_Home => {
+            let to = if m.ctrl {
+                0
+            } else {
+                line_start(value, cur.caret)
+            };
+            move_to(cur, to)
+        }
+        ks::KEY_End | ks::KEY_KP_End => {
+            let to = if m.ctrl {
+                n
+            } else {
+                line_end(value, cur.caret)
+            };
+            move_to(cur, to)
+        }
         ks::KEY_BackSpace => {
             if cur.delete_selection(value).is_none() {
                 let from = if m.ctrl {
@@ -271,6 +308,59 @@ mod tests {
             key(&mut v, &mut c, &k(ks::KEY_Return, None, false, false)),
             Outcome::Unhandled
         );
+    }
+
+    #[test]
+    fn home_end_stay_on_the_caret_line() {
+        // Multi-line editors (notes, chat composer): Home/End must not jump to the whole text's
+        // start/end, and multibyte text must not throw the indices off.
+        let mut v = "héllo\nwörld ✓\nend".to_string();
+        let mut c = Cursor {
+            caret: 9, // inside "wörld"
+            anchor: None,
+        };
+        key(&mut v, &mut c, &k(ks::KEY_Home, None, false, false));
+        assert_eq!(c.caret, 6);
+        key(&mut v, &mut c, &k(ks::KEY_End, None, false, true));
+        assert_eq!(c.selection(), Some((6, 13)));
+        assert_eq!(
+            key(&mut v, &mut c, &k(ks::KEY_c, None, true, false)),
+            Outcome::Copy("wörld ✓".into())
+        );
+        key(&mut v, &mut c, &k(ks::KEY_End, None, true, false));
+        assert_eq!(c.caret, v.chars().count());
+        key(&mut v, &mut c, &k(ks::KEY_Home, None, false, false));
+        assert_eq!(c.caret, 14);
+        key(&mut v, &mut c, &k(ks::KEY_Home, None, true, false));
+        assert_eq!(c.caret, 0);
+        // Single-line values behave as before.
+        let mut s = "abc".to_string();
+        let mut c = Cursor {
+            caret: 1,
+            anchor: None,
+        };
+        key(&mut s, &mut c, &k(ks::KEY_End, None, false, false));
+        assert_eq!(c.caret, 3);
+        key(&mut s, &mut c, &k(ks::KEY_Home, None, false, false));
+        assert_eq!(c.caret, 0);
+    }
+
+    #[test]
+    fn multibyte_deletes_and_word_jumps() {
+        let mut v = "naïve café 日本語".to_string();
+        let mut c = Cursor {
+            caret: v.chars().count(),
+            anchor: None,
+        };
+        key(&mut v, &mut c, &k(ks::KEY_BackSpace, None, false, false));
+        assert_eq!(v, "naïve café 日本");
+        key(&mut v, &mut c, &k(ks::KEY_BackSpace, None, true, false));
+        assert_eq!(v, "naïve café ");
+        key(&mut v, &mut c, &k(ks::KEY_Home, None, false, false));
+        key(&mut v, &mut c, &k(ks::KEY_Right, None, true, false));
+        assert_eq!(c.caret, 5);
+        key(&mut v, &mut c, &k(ks::KEY_Delete, None, true, false));
+        assert_eq!(v, "naïve ");
     }
 
     #[test]
