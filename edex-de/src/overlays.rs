@@ -488,7 +488,11 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
                 ks::KEY_Delete | ks::KEY_BackSpace => {
                     if let Some(row) = v.rows.get(v.selected) {
                         let id = row.id;
-                        app.store.history.retain(|h| h.id != id);
+                        // Rows mirror the history in order: remove this entry only. Ids repeat
+                        // (a sender replacing its notification, ids restarting after a restart
+                        // while the saved history keeps the old ones), so removing by id also
+                        // deleted unrelated older entries.
+                        delete_history_row(&mut app.store.history, v.selected, id);
                         app.store.dismiss(id);
                         refresh_notifications(app);
                         crate::status::sync_toasts(app);
@@ -505,6 +509,17 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
         }
         OverlayKind::Privacy => crate::forms::key(app, platform, crate::forms::Which::Privacy, key),
         OverlayKind::Popover => crate::popover::key(app, platform, key),
+    }
+}
+
+/// Remove history entry `index` (the selected notification row) when it still has `id`.
+fn delete_history_row(
+    history: &mut std::collections::VecDeque<notifications::store::HistoryEntry>,
+    index: usize,
+    id: u32,
+) {
+    if history.get(index).is_some_and(|h| h.id == id) {
+        history.remove(index);
     }
 }
 
@@ -813,4 +828,30 @@ pub fn paste(app: &mut App, text: &str) -> bool {
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_a_notification_keeps_others_with_the_same_id() {
+        let entry = |id, summary: &str| notifications::store::HistoryEntry {
+            id,
+            app: "a".into(),
+            summary: summary.into(),
+            body: String::new(),
+            urgency: notifications::Urgency::Normal,
+            time: 0,
+        };
+        // Id 3 today and an older id 3 from before a restart.
+        let mut h: std::collections::VecDeque<_> =
+            [entry(3, "new"), entry(5, "other"), entry(3, "old")].into();
+        delete_history_row(&mut h, 0, 3);
+        let left: Vec<_> = h.iter().map(|e| e.summary.as_str()).collect();
+        assert_eq!(left, ["other", "old"]);
+        // A stale row (the history changed underneath) deletes nothing.
+        delete_history_row(&mut h, 0, 3);
+        assert_eq!(h.len(), 2);
+    }
 }
