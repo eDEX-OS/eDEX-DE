@@ -1,4 +1,5 @@
 pub mod aetheris;
+pub mod ae;
 pub mod aetheris_app;
 pub mod form_view;
 pub mod launcher;

@@ -1,0 +1,1787 @@
+//! The Aetheris app, laid out like the Aetheris web app and drawn with the eDEX theme.
+//!
+//! - Narrow (the left sidebar, a classic panel tab, a narrow window): the web's phone layout — the
+//!   thread list (projects, groups as a tree with their agents nested, archived folded away), one
+//!   conversation with a back button, and Settings.
+//! - Wide (the full window): the web's desktop workspace — the rail on the left, the transcript in
+//!   the middle, the inspector on the right and a status bar.
+//!
+//! Everything shown is prepared by the app (`AetherisView`); this module only lays it out.
+
+use crate::{
+    geometry::{mix, with_alpha, Color, Rect},
+    hit::{AeHit, HitTarget, SidebarItem, AE_CONTROLS},
+    rich,
+    scene::{Align, TextSpan},
+    state::{AeBlock, AeRow, AeScreen, AeThreadView, AetherisView, ShellState},
+    widgets::Ctx,
+};
+
+/// Inner width from which the full window shows the three-pane workspace.
+pub const WIDE_MIN: f32 = 980.0;
+
+/// Claude Code's spinner glyphs (as the website).
+const FRAMES: [&str; 10] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
+const GERUNDS: [&str; 12] = [
+    "Combobulating",
+    "Pondering",
+    "Noodling",
+    "Percolating",
+    "Ruminating",
+    "Cogitating",
+    "Mulling",
+    "Tinkering",
+    "Synthesizing",
+    "Marinating",
+    "Brewing",
+    "Untangling",
+];
+
+fn unix_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn fmt_seconds(sec: f64) -> String {
+    let s = sec.round().max(1.0) as u64;
+    if s < 60 {
+        format!("{s} s")
+    } else if s % 60 == 0 {
+        format!("{} min", s / 60)
+    } else {
+        format!("{} min {} s", s / 60, s % 60)
+    }
+}
+
+fn hit(h: AeHit) -> HitTarget {
+    HitTarget::Sidebar(SidebarItem::Ae(h))
+}
+
+/// The colour of a state dot (single-accent eDEX style: brightness tells the state).
+fn state_color(ctx: &Ctx, st: &str) -> Color {
+    let t = ctx.theme;
+    match st {
+        "running" => with_alpha(t.border, 0.55 + 0.45 * ctx.pulse),
+        "background" => t.accent,
+        "idle" | "new" => mix(t.text_secondary, t.border, 0.35),
+        "paused" => t.warning,
+        "main" => t.border,
+        _ => t.text_dim,
+    }
+}
+
+/// A small square state dot (the website's `dk-dot`), vertically centred on a line at `y`.
+fn dot(ctx: &mut Ctx, x: f32, y: f32, line: f32, st: &str) {
+    let s = 7.0;
+    let r = Rect::new(x, y + (line - s) / 2.0, s, s);
+    let c = state_color(ctx, st);
+    if st == "main" {
+        ctx.scene.stroke(r, c, 1.5);
+    } else {
+        ctx.scene.fill(r, c);
+    }
+}
+
+/// An opaque tint over the panel (see `Ctx::tint`).
+fn tint(ctx: &Ctx, c: Color, a: f32) -> Color {
+    ctx.tint(c, a)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Entry points
+// ---------------------------------------------------------------------------------------------
+
+/// The narrow layout in `body` (the sidebar tab, a classic panel, a narrow window).
+pub fn draw_narrow(ctx: &mut Ctx, body: Rect, state: &ShellState, editing: bool) {
+    let ae = &state.ae;
+    if !ae.paired && ae.screen != AeScreen::Settings {
+        unpaired(ctx, body);
+        return;
+    }
+    match ae.screen {
+        AeScreen::List => narrow_list(ctx, body, ae),
+        AeScreen::Thread => narrow_thread(ctx, body, state, editing),
+        AeScreen::Settings => settings_screen(ctx, body, ae, true),
+    }
+}
+
+/// The wide workspace in `area` (the full Aetheris window).
+pub fn draw_wide(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool) {
+    let ae = &state.ae;
+    let t = ctx.theme;
+    let line = ctx.line();
+    if !ae.paired && ae.screen != AeScreen::Settings {
+        unpaired(ctx, area.inset(24.0));
+        return;
+    }
+    let status_h = (line * 1.4).round();
+    let main = Rect::new(area.x, area.y, area.w, area.h - status_h);
+    let rail_w = if ae.rail_open {
+        (area.w * 0.18).clamp(230.0, 300.0)
+    } else {
+        44.0
+    };
+    let insp_w = if ae.inspector_open && ae.screen != AeScreen::Settings {
+        (area.w * 0.24).clamp(260.0, 420.0)
+    } else {
+        0.0
+    };
+    let rail = Rect::new(main.x, main.y, rail_w, main.h);
+    let insp = Rect::new(main.right() - insp_w, main.y, insp_w, main.h);
+    let center = Rect::new(rail.right(), main.y, main.w - rail_w - insp_w, main.h);
+    let sep = with_alpha(t.border, 0.22);
+    ctx.scene.vline(rail.right(), main.y, main.h, sep);
+    if insp_w > 0.0 {
+        ctx.scene.vline(insp.x, main.y, main.h, sep);
+    }
+    ctx.scene.hline(area.x, main.bottom(), area.w, sep);
+    wide_rail(ctx, rail, ae);
+    if ae.screen == AeScreen::Settings {
+        settings_screen(ctx, center.inset_xy(28.0, 10.0), ae, false);
+    } else {
+        wide_center(ctx, center, state, editing);
+        if insp_w > 0.0 {
+            inspector(ctx, insp, ae);
+        }
+    }
+    status_bar(ctx, Rect::new(area.x, main.bottom() + 1.0, area.w, status_h - 1.0), ae);
+}
+
+fn unpaired(ctx: &mut Ctx, body: Rect) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    ctx.scene.text_bold(
+        Rect::new(body.x, body.y, body.w, line * 1.4),
+        (ctx.font() * 1.2).round(),
+        t.border,
+        Align::Left,
+        "AETHERIS",
+    );
+    ctx.scene.paragraph(
+        Rect::new(body.x, body.y + line * 2.0, body.w, line * 4.2),
+        ctx.small(),
+        t.text_secondary,
+        "Not paired. Enter your instance URL and the 8-character code from the web app's Settings → Devices (choose Desktop).",
+    );
+    let bw = (ctx.char_w() * 20.0).min(body.w);
+    ctx.button(
+        Rect::new(body.x, body.y + line * 6.5, bw, line * 1.5),
+        "PAIR THIS DESKTOP",
+        HitTarget::Bar(crate::hit::BarItem::Aetheris),
+        false,
+        true,
+    );
+}
+
+/// The "A" mark.
+fn mark(ctx: &mut Ctx, x: f32, y: f32, size: f32) {
+    let t = ctx.theme;
+    let r = Rect::new(x, y, size, size);
+    ctx.scene.fill_rounded(r, tint(ctx, t.border, 0.18), 3.0);
+    ctx.scene
+        .text_bold(r, (size * 0.72).round(), t.border, Align::Center, "A");
+}
+
+fn live_word(ctx: &mut Ctx, right: f32, y: f32, ae: &AetherisView) -> f32 {
+    let t = ctx.theme;
+    let small = ctx.small();
+    let line = ctx.line();
+    let (word, c) = if ae.connected {
+        ("live", t.border)
+    } else {
+        ("offline", t.warning)
+    };
+    let w = ctx.text_w(word, small) + 14.0;
+    ctx.scene
+        .fill(Rect::new(right - w, y + (line - 6.0) / 2.0, 6.0, 6.0), c);
+    ctx.scene.text_aligned(
+        Rect::new(right - w + 10.0, y, w - 10.0, line),
+        small,
+        t.text_secondary,
+        Align::Left,
+        word,
+    );
+    w
+}
+
+fn usage_chip(ctx: &mut Ctx, right: f32, y: f32, ae: &AetherisView) -> f32 {
+    let Some(u) = &ae.usage else { return 0.0 };
+    let t = ctx.theme;
+    let small = ctx.small();
+    let line = ctx.line();
+    let label = format!("{:.0}%", u.used * 100.0);
+    let w = ctx.text_w(&label, small) + 24.0;
+    let r = Rect::new(right - w, y + 1.0, w, line - 2.0);
+    ctx.scene
+        .panel(r, tint(ctx, t.border, 0.06), with_alpha(t.border, 0.5), 1.0, 0.0);
+    ctx.scene
+        .fill(Rect::new(r.x + 6.0, r.y + (r.h - 6.0) / 2.0, 6.0, 6.0), t.border);
+    ctx.scene.text_aligned(
+        Rect::new(r.x + 14.0, r.y + (r.h - line) / 2.0, r.w - 16.0, line),
+        small,
+        t.text_primary,
+        Align::Left,
+        label,
+    );
+    ctx.hits.push(r, hit(AeHit::Usage));
+    w
+}
+
+// ---------------------------------------------------------------------------------------------
+// Thread list (rail)
+// ---------------------------------------------------------------------------------------------
+
+fn narrow_list(ctx: &mut Ctx, body: Rect, ae: &AetherisView) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let head_h = (line * 1.8).round();
+    mark(ctx, body.x + 2.0, body.y + (head_h - line * 1.1) / 2.0, line * 1.1);
+    ctx.scene.text_bold(
+        Rect::new(body.x + line * 1.6, body.y + (head_h - line) / 2.0, body.w, line),
+        ctx.font(),
+        t.text_primary,
+        Align::Left,
+        "Aetheris",
+    );
+    let lw = live_word(ctx, body.right(), body.y + (head_h - line) / 2.0, ae);
+    usage_chip(ctx, body.right() - lw - 8.0, body.y + (head_h - line) / 2.0, ae);
+    ctx.scene
+        .hline(body.x, body.y + head_h, body.w, with_alpha(t.border, 0.3));
+    let foot_h = (line * 1.8).round();
+    let foot = Rect::new(body.x, body.bottom() - foot_h, body.w, foot_h);
+    ctx.scene.hline(body.x, foot.y, body.w, with_alpha(t.border, 0.3));
+    let gear = Rect::new(foot.x, foot.y + 2.0, body.w.min(200.0), foot_h - 4.0);
+    ctx.scene.text_bold(
+        Rect::new(gear.x + 4.0, gear.y + (gear.h - line) / 2.0, gear.w, line),
+        ctx.small(),
+        t.text_secondary,
+        Align::Left,
+        "⚙  SETTINGS",
+    );
+    ctx.hits.push(gear, hit(AeHit::Settings));
+    let list = Rect::new(
+        body.x,
+        body.y + head_h + 4.0,
+        body.w,
+        foot.y - body.y - head_h - 8.0,
+    );
+    if ae.threads.is_empty() {
+        ctx.label_small(
+            Rect::new(list.x + 6.0, list.y + 6.0, list.w, line),
+            if ae.connected {
+                "Loading…"
+            } else {
+                "offline: reconnecting…"
+            },
+            t.text_dim,
+        );
+        return;
+    }
+    rows(ctx, list, ae, false);
+}
+
+fn wide_rail(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let head_h = (line * 1.9).round();
+    if !ae.rail_open {
+        let r = Rect::new(area.x, area.y, area.w, head_h);
+        mark(ctx, area.x + (area.w - line * 1.1) / 2.0, area.y + (head_h - line * 1.1) / 2.0, line * 1.1);
+        ctx.hits.push(r, hit(AeHit::RailToggle));
+        // Compact rows: dots and two letters.
+        let mut y = area.y + head_h + 6.0;
+        for (i, th) in ae.threads.iter().enumerate() {
+            if th.archived || th.kind == "group" || y + line * 1.6 > area.bottom() {
+                continue;
+            }
+            let r = Rect::new(area.x + 2.0, y, area.w - 4.0, line * 1.5);
+            if th.id == ae.thread {
+                ctx.scene.fill(r, tint(ctx, t.border, 0.12));
+            }
+            dot(ctx, r.x + 4.0, r.y + (r.h - line) / 2.0, line, if th.is_main() { "main" } else { &th.state });
+            let mono: String = th.title.chars().take(2).collect();
+            ctx.label_small(Rect::new(r.x + 15.0, r.y + (r.h - line) / 2.0, r.w - 15.0, line), &mono, t.text_secondary);
+            ctx.hits.push(r, HitTarget::Sidebar(SidebarItem::AeThread(i)));
+            y += line * 1.6;
+        }
+        return;
+    }
+    mark(ctx, area.x + 12.0, area.y + (head_h - line * 1.1) / 2.0, line * 1.1);
+    ctx.scene.text_bold(
+        Rect::new(area.x + 16.0 + line * 1.2, area.y + (head_h - line) / 2.0, area.w, line),
+        ctx.font(),
+        t.text_primary,
+        Align::Left,
+        "Aetheris",
+    );
+    let tog = Rect::new(area.right() - 30.0, area.y + (head_h - line) / 2.0, 24.0, line);
+    ctx.scene
+        .text_aligned(tog, ctx.font(), t.text_dim, Align::Center, "«");
+    ctx.hits.push(tog, hit(AeHit::RailToggle));
+    ctx.scene
+        .hline(area.x, area.y + head_h, area.w, with_alpha(t.border, 0.22));
+    let foot_h = (line * 1.8).round();
+    let foot = Rect::new(area.x, area.bottom() - foot_h, area.w, foot_h);
+    ctx.scene
+        .hline(area.x, foot.y, area.w, with_alpha(t.border, 0.22));
+    let gear = Rect::new(foot.x + 8.0, foot.y + 2.0, area.w - 16.0, foot_h - 4.0);
+    let on = ae.screen == AeScreen::Settings;
+    if on {
+        ctx.scene.fill(gear, tint(ctx, t.border, 0.12));
+    }
+    ctx.label_small(
+        Rect::new(gear.x + 6.0, gear.y + (gear.h - line) / 2.0, gear.w, line),
+        "⚙  Settings",
+        if on { t.text_primary } else { t.text_secondary },
+    );
+    ctx.hits.push(gear, hit(AeHit::Settings));
+    let list = Rect::new(area.x + 4.0, area.y + head_h + 6.0, area.w - 8.0, foot.y - area.y - head_h - 10.0);
+    rows(ctx, list, ae, true);
+}
+
+fn row_h(row: &AeRow, ae: &AetherisView, line: f32, wide: bool) -> f32 {
+    match row {
+        AeRow::Label(_) => (line * 1.7).round(),
+        AeRow::Group { .. } => (line * 1.5).round(),
+        AeRow::Archived { .. } => (line * 1.6).round(),
+        AeRow::Missing { .. } => (line * 2.3).round(),
+        AeRow::Thread { index, .. } => {
+            let th = &ae.threads[*index];
+            let badge = !wide && (!th.state.is_empty() && th.state != "none" || th.pending_questions > 0);
+            if th.line.is_empty() && !badge {
+                (line * 1.6).round()
+            } else if badge {
+                (line * 3.3).round()
+            } else {
+                (line * 2.4).round()
+            }
+        }
+    }
+}
+
+/// The list of rows in `area`, scrolled by `ae.rail_scroll` pixels.
+fn rows(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    ctx.hits.push(area, hit(AeHit::RailArea));
+    let total: f32 = ae.rows.iter().map(|r| row_h(r, ae, line, wide)).sum();
+    let max = (total - area.h).max(0.0);
+    ae.rail_scroll_max.set(max);
+    let mut y = area.y - ae.rail_scroll.clamp(0.0, max);
+    let indent = 14.0;
+    for (ri, row) in ae.rows.iter().enumerate() {
+        let h = row_h(row, ae, line, wide);
+        let r = Rect::new(area.x, y, area.w, h);
+        y += h;
+        if r.y < area.y - 0.5 || r.bottom() > area.bottom() + 0.5 {
+            continue;
+        }
+        match row {
+            AeRow::Label(text) => {
+                ctx.scene.text_bold(
+                    Rect::new(r.x + 10.0, r.bottom() - line * 1.1, r.w, line),
+                    (small * 0.92).round(),
+                    t.text_dim,
+                    Align::Left,
+                    text.to_ascii_uppercase(),
+                );
+            }
+            AeRow::Group {
+                name,
+                depth,
+                collapsed,
+                ..
+            } => {
+                let x = r.x + 10.0 + *depth as f32 * indent;
+                let chev = if *collapsed { "›" } else { "⌄" };
+                ctx.scene.text_aligned(
+                    Rect::new(x, r.y + (h - line) / 2.0, 14.0, line),
+                    small,
+                    t.text_dim,
+                    Align::Left,
+                    chev,
+                );
+                ctx.scene.text_bold(
+                    Rect::new(x + 16.0, r.y + (h - line) / 2.0, r.w - x - 16.0, line),
+                    (small * 0.92).round(),
+                    t.text_secondary,
+                    Align::Left,
+                    name.to_ascii_uppercase(),
+                );
+                ctx.hits.push(r, hit(AeHit::Row(ri)));
+            }
+            AeRow::Archived { count, open } => {
+                ctx.scene.text_bold(
+                    Rect::new(r.x + 10.0, r.y + (h - line) / 2.0, r.w - 20.0, line),
+                    (small * 0.92).round(),
+                    t.text_dim,
+                    Align::Left,
+                    format!("ARCHIVED · {count}  {}", if *open { "⌄" } else { "›" }),
+                );
+                ctx.hits.push(r, hit(AeHit::Row(ri)));
+            }
+            AeRow::Missing { project, depth } => {
+                let x = r.x + 10.0 + *depth as f32 * indent;
+                ctx.label_small(Rect::new(x + 14.0, r.y + 3.0, r.w - x, line), project, t.text_dim);
+                ctx.label_small(
+                    Rect::new(x + 14.0, r.y + 3.0 + line, r.w - x, line),
+                    "not set up yet",
+                    t.text_dim,
+                );
+            }
+            AeRow::Thread { index, depth } => {
+                thread_row(ctx, r, &ae.threads[*index], ae.thread == ae.threads[*index].id && (wide || ae.screen != AeScreen::List), *depth, wide);
+                ctx.hits.push(r, HitTarget::Sidebar(SidebarItem::AeThread(*index)));
+            }
+        }
+    }
+    if max > 0.0 {
+        let track = Rect::new(area.right() - 3.0, area.y, 3.0, area.h);
+        ctx.scene.fill(track, with_alpha(t.border, 0.1));
+        let frac = area.h / total;
+        let pos = ae.rail_scroll.clamp(0.0, max) / total;
+        ctx.scene.fill(
+            Rect::new(track.x, area.y + area.h * pos, 3.0, (area.h * frac).max(12.0)),
+            with_alpha(t.border, 0.6),
+        );
+    }
+}
+
+fn thread_row(ctx: &mut Ctx, r: Rect, th: &AeThreadView, current: bool, depth: usize, wide: bool) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    let x0 = r.x + 8.0 + depth as f32 * 14.0;
+    if depth > 0 {
+        ctx.scene.vline(
+            x0 - 6.0,
+            r.y + 2.0,
+            r.h - 4.0,
+            with_alpha(t.border, 0.25),
+        );
+    }
+    if current {
+        ctx.scene.fill(Rect::new(x0 - 4.0, r.y + 1.0, r.right() - x0 + 4.0, r.h - 2.0), tint(ctx, t.border, 0.1));
+        ctx.scene.fill(Rect::new(x0 - 4.0, r.y + 1.0, 2.0, r.h - 2.0), t.border);
+    }
+    let st = if th.is_main() { "main" } else { th.state.as_str() };
+    let top = r.y + 4.0;
+    dot(ctx, x0 + 2.0, top, line, st);
+    let tx = x0 + 15.0;
+    // right side: questions badge, unread dot, time
+    let mut right = r.right() - 6.0;
+    if !th.ago.is_empty() {
+        let w = ctx.text_w(&th.ago, small) + 2.0;
+        ctx.scene.text_aligned(
+            Rect::new(right - w, top, w, line),
+            small,
+            t.text_dim,
+            Align::Right,
+            th.ago.clone(),
+        );
+        right -= w + 6.0;
+    }
+    if th.unread {
+        ctx.scene
+            .fill(Rect::new(right - 6.0, top + (line - 6.0) / 2.0, 6.0, 6.0), t.accent);
+        right -= 12.0;
+    }
+    if wide && th.pending_questions > 0 {
+        let q = format!("{}?", th.pending_questions);
+        let w = ctx.text_w(&q, small) + 10.0;
+        let b = Rect::new(right - w, top + 1.0, w, line - 2.0);
+        ctx.scene.fill_rounded(b, with_alpha(t.warning, 0.25), 2.0);
+        ctx.scene
+            .text_aligned(b, small, t.warning, Align::Center, q);
+        right -= w + 6.0;
+    }
+    let name = ctx.fit_text(&th.title, right - tx, ctx.font());
+    ctx.scene.text_bold(
+        Rect::new(tx, top, right - tx, line),
+        ctx.font(),
+        if current || th.unread {
+            t.text_primary
+        } else {
+            t.text_secondary
+        },
+        Align::Left,
+        name,
+    );
+    let mut ly = top + line * 1.05;
+    if !th.line.is_empty() {
+        let l = ctx.fit_text(&th.line, r.right() - tx - 6.0, small);
+        ctx.label_small(
+            Rect::new(tx, ly, r.right() - tx - 6.0, line),
+            &l,
+            if th.line_live { t.border } else { t.text_dim },
+        );
+        ly += line;
+    }
+    if !wide && ((!th.state.is_empty() && th.state != "none") || th.pending_questions > 0) {
+        let mut x = tx;
+        if !th.state.is_empty() && th.state != "none" {
+            ctx.scene.fill(
+                Rect::new(x, ly + (line - 6.0) / 2.0, 6.0, 6.0),
+                state_color(ctx, &th.state),
+            );
+            let w = th.state_word.to_ascii_uppercase();
+            let ww = ctx.text_w(&w, small) + 4.0;
+            ctx.scene.text_bold(
+                Rect::new(x + 10.0, ly, ww, line),
+                (small * 0.9).round(),
+                t.text_secondary,
+                Align::Left,
+                w,
+            );
+            x += ww + 18.0;
+        }
+        if th.pending_questions > 0 {
+            ctx.label_small(
+                Rect::new(x, ly, 80.0, line),
+                &format!("{}?", th.pending_questions),
+                t.warning,
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Conversation
+// ---------------------------------------------------------------------------------------------
+
+fn subtitle(ae: &AetherisView) -> String {
+    match ae.threads.iter().find(|t| t.id == ae.thread) {
+        Some(th) if th.is_main() => "Your main conversation".into(),
+        Some(th) if th.kind == "group" => "Group room".into(),
+        Some(th) => {
+            let mut parts = Vec::new();
+            if !th.state.is_empty() && th.state != "none" {
+                parts.push(th.state_word.clone());
+            }
+            if !th.activity.is_empty() && th.line_live {
+                parts.push(th.activity.clone());
+            }
+            if parts.is_empty() {
+                "project".into()
+            } else {
+                parts.join(" · ")
+            }
+        }
+        None => String::new(),
+    }
+}
+
+fn title_of(ae: &AetherisView) -> String {
+    ae.threads
+        .iter()
+        .find(|t| t.id == ae.thread)
+        .map(|t| t.title.clone())
+        .unwrap_or_else(|| "Aetheris".into())
+}
+
+fn narrow_thread(ctx: &mut Ctx, body: Rect, state: &ShellState, editing: bool) {
+    let ae = &state.ae;
+    let t = ctx.theme;
+    let line = ctx.line();
+    let head_h = (line * 2.3).round();
+    let back = Rect::new(body.x, body.y, 28.0, head_h);
+    ctx.scene.text_aligned(
+        Rect::new(back.x, back.y + (head_h - line) / 2.0, back.w, line),
+        (ctx.font() * 1.3).round(),
+        t.text_secondary,
+        Align::Center,
+        "‹",
+    );
+    ctx.hits.push(back, hit(AeHit::Back));
+    let tx = body.x + 34.0;
+    let title = ctx.fit_text(&title_of(ae), body.right() - tx - 60.0, ctx.font());
+    ctx.scene.text_bold(
+        Rect::new(tx, body.y + 3.0, body.right() - tx, line),
+        ctx.font(),
+        t.text_primary,
+        Align::Left,
+        title,
+    );
+    let sub = if ae.connected {
+        subtitle(ae)
+    } else {
+        "offline: reconnecting…".into()
+    };
+    let sub = ctx.fit_text(&sub, body.right() - tx, ctx.small());
+    ctx.label_small(
+        Rect::new(tx, body.y + 3.0 + line, body.right() - tx, line),
+        &sub,
+        if ae.connected { t.text_dim } else { t.warning },
+    );
+    live_word(ctx, body.right(), body.y + 3.0, ae);
+    ctx.scene
+        .hline(body.x, body.y + head_h, body.w, with_alpha(t.border, 0.3));
+    let conv = Rect::new(body.x, body.y + head_h + 4.0, body.w, body.h - head_h - 4.0);
+    conversation(ctx, conv, state, editing, false);
+}
+
+fn wide_center(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool) {
+    let ae = &state.ae;
+    let t = ctx.theme;
+    let line = ctx.line();
+    let head_h = (line * 1.9).round();
+    let x = area.x + 22.0;
+    let title = title_of(ae);
+    let tw = ctx.text_w(&title, ctx.font()) + 10.0;
+    ctx.scene.text_bold(
+        Rect::new(x, area.y + (head_h - line) / 2.0, tw, line),
+        ctx.font(),
+        t.text_primary,
+        Align::Left,
+        title,
+    );
+    let sub = if ae.connected {
+        subtitle(ae)
+    } else {
+        "offline: reconnecting…".into()
+    };
+    let corner_w = 240.0;
+    let sub = ctx.fit_text(&sub, area.w - tw - 44.0 - corner_w, ctx.small());
+    ctx.label_small(
+        Rect::new(x + tw + 4.0, area.y + (head_h - line) / 2.0, area.w, line),
+        &sub,
+        t.text_dim,
+    );
+    // corner: collapse-all and the inspector button when it is hidden
+    let mut cx = area.right() - 12.0;
+    if !ae.inspector_open {
+        let label = "» inspector";
+        let w = ctx.text_w(label, ctx.small()) + 12.0;
+        let r = Rect::new(cx - w, area.y + (head_h - line) / 2.0, w, line);
+        ctx.label_small(r, label, t.text_secondary);
+        ctx.hits.push(r, hit(AeHit::InspectorToggle));
+        cx -= w + 10.0;
+    }
+    let label = "z collapse/expand";
+    let w = ctx.text_w(label, ctx.small()) + 12.0;
+    let r = Rect::new(cx - w, area.y + (head_h - line) / 2.0, w, line);
+    ctx.label_small(r, label, t.text_dim);
+    ctx.hits.push(r, hit(AeHit::CollapseAll));
+    ctx.scene
+        .hline(area.x, area.y + head_h, area.w, with_alpha(t.border, 0.22));
+    // A centred reading column, like the website (prose capped at a reading width).
+    let body_w = (area.w - 44.0).min(1100.0);
+    let conv = Rect::new(
+        area.x + (area.w - body_w) / 2.0,
+        area.y + head_h + 6.0,
+        body_w,
+        area.h - head_h - 12.0,
+    );
+    conversation(ctx, conv, state, editing, true);
+}
+
+/// The transcript and the composer under it.
+pub fn conversation(ctx: &mut Ctx, body: Rect, state: &ShellState, editing: bool, wide: bool) {
+    let ae = &state.ae;
+    let comp_top = composer(ctx, body, ae, editing, wide);
+    let area = Rect::new(body.x, body.y, body.w, (comp_top - 8.0 - body.y).max(0.0));
+    transcript(ctx, area, ae, wide);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Composer
+// ---------------------------------------------------------------------------------------------
+
+/// Labels of the context-sharing buttons, in `AeShare(i)` order.
+const SHARE: [&str; 4] = ["SCREEN", "REGION", "WINDOW", "CLIP"];
+const SHARE_SHORT: [&str; 4] = ["SCRN", "AREA", "WIN", "CLIP"];
+
+/// Draws the composer at the bottom of `body`; returns its top.
+fn composer(ctx: &mut Ctx, body: Rect, ae: &AetherisView, editing: bool, wide: bool) -> f32 {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    let gap = 4.0;
+    let comp = super::aetheris::composer_layout(
+        &ae.input,
+        ae.caret,
+        body.w,
+        crate::widgets::char_w(ctx.metrics),
+    );
+    let input_h = (line * (comp.visible as f32 + 0.7)).round();
+    let btn_h = (line * 1.15).round();
+    let mic = if ae.recording { "● REC" } else { "MIC" };
+    let send = if ae.screen != AeScreen::Settings && turn_running(ae) && ae.input.trim().is_empty() {
+        "STOP"
+    } else {
+        "SEND"
+    };
+    // One row: the target on the left, the buttons on the right (two rows when narrow).
+    let font = small;
+    let labels: Vec<&str> = if wide {
+        SHARE.iter().copied().chain([mic, send]).collect()
+    } else {
+        SHARE_SHORT.iter().copied().chain([mic, send]).collect()
+    };
+    let bw_each: Vec<f32> = labels
+        .iter()
+        .map(|l| (ctx.text_w(l, font) + 18.0).max(44.0))
+        .collect();
+    let buttons_w: f32 = bw_each.iter().sum::<f32>() + gap * (labels.len() as f32 - 1.0);
+    let target = target_label(ae);
+    let target_w = target
+        .as_ref()
+        .map(|s| ctx.text_w(s, small) + 16.0)
+        .unwrap_or(0.0);
+    let one_row = target_w + buttons_w + 12.0 <= body.w;
+    let rows_h = if one_row {
+        btn_h
+    } else {
+        btn_h * 2.0 + gap
+    };
+    let bottom = body.bottom();
+    let btn_y = bottom - btn_h;
+    let input_y = bottom - rows_h - 6.0 - input_h;
+    let pend_y = input_y - if ae.pending.is_empty() { 0.0 } else { line + 2.0 };
+    // buttons, right-aligned
+    let mut x = body.right() - buttons_w;
+    for (i, label) in labels.iter().enumerate() {
+        let (active, target_hit) = match i {
+            0..=3 => (false, HitTarget::Sidebar(SidebarItem::AeShare(i as u8))),
+            4 => (ae.recording, HitTarget::Sidebar(SidebarItem::AeMic)),
+            _ => (
+                send == "STOP",
+                HitTarget::Sidebar(if send == "STOP" {
+                    SidebarItem::AeStop
+                } else {
+                    SidebarItem::AeSend
+                }),
+            ),
+        };
+        let w = bw_each[i];
+        let r = Rect::new(x, btn_y, w, btn_h);
+        if i == 5 && !active {
+            // The send arrow reads as the primary action.
+            ctx.scene.panel(r, tint(ctx, t.border, 0.2), t.border, 1.0, 0.0);
+            ctx.scene.text_aligned(
+                Rect::new(r.x, r.y + (r.h - line) / 2.0, r.w, line),
+                font,
+                t.text_primary,
+                Align::Center,
+                format!("{label} →"),
+            );
+            ctx.hits.push(r, target_hit);
+        } else {
+            ctx.chip_sized(r, label, active, target_hit, font);
+        }
+        x += w + gap;
+    }
+    if let Some(label) = target {
+        let ty = if one_row { btn_y } else { btn_y - btn_h - gap };
+        let r = Rect::new(body.x, ty, target_w, btn_h);
+        ctx.scene.text_aligned(
+            Rect::new(r.x, r.y + (r.h - line) / 2.0, r.w, line),
+            small,
+            t.text_secondary,
+            Align::Left,
+            label,
+        );
+        ctx.hits.push(r, hit(AeHit::Target));
+    } else if wide && one_row {
+        ctx.label_small(
+            Rect::new(body.x, btn_y + (btn_h - line) / 2.0, body.w - buttons_w - 12.0, line),
+            "Enter send · ⇧Enter newline",
+            t.text_dim,
+        );
+    }
+    let placeholder = match ae.threads.iter().find(|t| t.id == ae.thread) {
+        Some(th) if th.kind == "project" && !ae.to_aetheris => format!("> Message {}", th.title),
+        Some(th) if th.kind == "group" => format!("> Message the {} room", th.title),
+        _ => "> Message Aetheris".to_string(),
+    };
+    super::aetheris::draw_text_editor(
+        ctx,
+        Rect::new(body.x, input_y, body.w, input_h),
+        &ae.input,
+        &comp,
+        ae.caret,
+        ae.anchor,
+        editing,
+        &placeholder,
+        HitTarget::Sidebar(SidebarItem::AeInput),
+    );
+    if !ae.pending.is_empty() {
+        ctx.label_small(
+            Rect::new(body.x, pend_y, body.w, line),
+            &format!("attached: {}", ae.pending.join(", ")),
+            t.accent,
+        );
+    }
+    pend_y
+}
+
+fn turn_running(ae: &AetherisView) -> bool {
+    ae.blocks.iter().any(|b| matches!(b, AeBlock::Spinner { .. }))
+}
+
+/// "→ to edex-de" / "→ to Aetheris" in project threads (click toggles).
+fn target_label(ae: &AetherisView) -> Option<String> {
+    let th = ae.threads.iter().find(|t| t.id == ae.thread)?;
+    if th.kind != "project" {
+        return None;
+    }
+    Some(if ae.to_aetheris {
+        "→ to Aetheris  ⇄".to_string()
+    } else {
+        format!("→ to {}  ⇄", th.title)
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Transcript
+// ---------------------------------------------------------------------------------------------
+
+/// One laid-out line of a block.
+enum L {
+    /// Markdown text (wrapped already).
+    Rich(rich::Line, Color),
+    /// Plain spans on one line (cut to fit).
+    Spans(Vec<(String, Color, bool)>),
+    /// A right-aligned small label.
+    Right(String, Color),
+    /// A clickable option chip.
+    Opt(String, HitTarget),
+}
+
+struct Laid {
+    lines: Vec<(L, f32)>,
+    /// Extra left inset of the lines.
+    indent: f32,
+    bg: Option<Color>,
+    border: Option<Color>,
+    bar: Option<Color>,
+    target: Option<HitTarget>,
+    pad: f32,
+    /// Box only around the lines from this index (the user bubble under its label).
+    box_from: usize,
+    /// Right-aligned box narrower than the column (narrow user messages).
+    box_w: Option<f32>,
+}
+
+impl Laid {
+    fn new() -> Laid {
+        Laid {
+            lines: Vec::new(),
+            indent: 0.0,
+            bg: None,
+            border: None,
+            bar: None,
+            target: None,
+            pad: 0.0,
+            box_from: 0,
+            box_w: None,
+        }
+    }
+    fn h(&self, lh: f32) -> f32 {
+        self.lines.iter().map(|(_, k)| k * lh).sum::<f32>() + self.pad * 2.0
+    }
+}
+
+fn lay_rich(text: &str, cols: usize, color: Color, out: &mut Vec<(L, f32)>) {
+    for l in rich::layout(text, cols) {
+        out.push((L::Rich(l, color), 1.0));
+    }
+}
+
+fn wrap_plain(text: &str, cols: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let chars: Vec<char> = raw.chars().collect();
+        if chars.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        for chunk in chars.chunks(cols.max(8)) {
+            out.push(chunk.iter().collect());
+        }
+    }
+    out
+}
+
+fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> Laid {
+    let t = ctx.theme;
+    let mut l = Laid::new();
+    let cols_for = |inset: f32| ((w - inset) / cw).floor().max(8.0) as usize;
+    match b {
+        AeBlock::User {
+            text,
+            time,
+            pending,
+            failed,
+            sender,
+            attachments,
+            seen,
+        } => {
+            let who = sender.clone().unwrap_or_else(|| "YOU".into());
+            let status = if *failed {
+                " · not sent"
+            } else if *pending {
+                " · sending…"
+            } else {
+                ""
+            };
+            l.lines.push((L::Right(format!("{} {time}{status}", who.to_ascii_uppercase()), if *failed { t.error } else { t.text_dim }), 1.0));
+            l.box_from = 1;
+            let inner = if wide { w - 28.0 } else { (w * 0.86).max(120.0) - 20.0 };
+            let cols = ((inner - 16.0) / cw).floor().max(8.0) as usize;
+            let text = if wide { format!("> {text}") } else { text.clone() };
+            let start = l.lines.len();
+            lay_rich(&text, cols, t.text_primary, &mut l.lines);
+            if l.lines.len() == start {
+                l.lines.push((L::Spans(vec![(String::new(), t.text_primary, false)]), 1.0));
+            }
+            if !attachments.is_empty() {
+                l.lines.push((L::Spans(vec![(format!("📎 {}", attachments.join(", ")), t.text_secondary, false)]), 1.0));
+            }
+            if !wide {
+                let longest = l.lines[1..]
+                    .iter()
+                    .map(|(x, _)| match x {
+                        L::Rich(r, _) => r.text().chars().count() + r.indent,
+                        L::Spans(s) => s.iter().map(|x| x.0.chars().count()).sum(),
+                        _ => 0,
+                    })
+                    .max()
+                    .unwrap_or(0);
+                l.box_w = Some((longest as f32 * cw + 24.0).min(inner + 20.0));
+            }
+            l.bg = Some(tint(ctx, t.text_primary, 0.04));
+            l.border = Some(with_alpha(t.border, 0.35));
+            if *seen {
+                l.lines.push((L::Right("Seen".into(), t.text_dim), 1.0));
+            }
+        }
+        AeBlock::Said {
+            who,
+            time,
+            text,
+            attachments,
+            streaming,
+        } => {
+            let mut head = vec![("● ".to_string(), t.border, false), (who.clone(), t.border, true)];
+            if !time.is_empty() {
+                head.push((format!("  {time}"), t.text_dim, false));
+            }
+            if *streaming {
+                head.push(("  …".into(), t.text_dim, false));
+            }
+            l.lines.push((L::Spans(head), 1.0));
+            l.indent = 0.0;
+            lay_rich(text, cols_for(16.0), t.text_primary, &mut l.lines);
+            if !attachments.is_empty() {
+                l.lines.push((L::Spans(vec![(format!("📎 {}", attachments.join(", ")), t.text_secondary, false)]), 1.0));
+            }
+        }
+        AeBlock::System { text, time } => {
+            l.lines.push((L::Spans(vec![("SYSTEM".into(), t.text_dim, true), (format!("  {time}"), t.text_dim, false)]), 1.0));
+            for s in wrap_plain(text, cols_for(20.0)).into_iter().take(6) {
+                l.lines.push((L::Spans(vec![(s, t.text_dim, false)]), 1.0));
+            }
+            l.bg = Some(tint(ctx, t.text_dim, 0.05));
+            l.pad = 6.0;
+        }
+        AeBlock::TurnLine {
+            summary,
+            foot,
+            mark,
+            time,
+            expanded,
+            failed,
+            has_steps,
+            ..
+        } => {
+            let c = if *failed { t.warning } else { t.text_dim };
+            if *expanded {
+                l.lines.push((
+                    L::Spans(vec![
+                        (format!("{mark} "), if *failed { t.warning } else { t.border }, false),
+                        (format!("{summary}{foot} · {time}"), c, false),
+                        ("   collapse".into(), t.text_dim, false),
+                    ]),
+                    1.0,
+                ));
+            } else {
+                l.lines.push((
+                    L::Spans(vec![
+                        (if *has_steps { "› ".into() } else { "· ".into() }, t.text_dim, false),
+                        (summary.clone(), c, false),
+                        (format!("   {time}"), t.text_dim, false),
+                    ]),
+                    1.0,
+                ));
+            }
+            if *has_steps || *expanded {
+                l.target = Some(HitTarget::Sidebar(SidebarItem::AeItem(i)));
+            }
+        }
+        AeBlock::Tool {
+            name,
+            arg,
+            state,
+            preview,
+            more,
+            depth,
+            selected,
+            ..
+        } => {
+            l.indent = *depth as f32 * 18.0;
+            let dot_c = match state.as_str() {
+                "error" => t.error,
+                "running" => with_alpha(t.border, 0.45 + 0.55 * ctx.pulse),
+                "lost" => t.text_dim,
+                _ => t.border,
+            };
+            let mut head = vec![("● ".to_string(), dot_c, false), (name.clone(), t.text_primary, true)];
+            if !arg.is_empty() {
+                head.push((format!("({arg})"), t.text_secondary, false));
+            }
+            match state.as_str() {
+                "running" => head.push(("  running…".into(), t.text_dim, false)),
+                "lost" => head.push(("  no result".into(), t.text_dim, false)),
+                "error" => head.push(("  error".into(), t.error, false)),
+                _ => {}
+            }
+            l.lines.push((L::Spans(head), 1.0));
+            let cols = cols_for(l.indent + 30.0);
+            for (k, p) in preview.iter().enumerate() {
+                let s: String = p.chars().take(cols).collect();
+                let prefix = if k == 0 { "└ " } else { "  " };
+                l.lines.push((
+                    L::Spans(vec![
+                        (prefix.into(), t.text_dim, false),
+                        (s, if state == "error" { t.error } else { t.text_secondary }, false),
+                    ]),
+                    1.0,
+                ));
+            }
+            if *more > 0 {
+                l.lines.push((L::Spans(vec![(format!("  … +{more} lines"), t.text_dim, false)]), 1.0));
+            }
+            if *selected {
+                l.bar = Some(t.border);
+            }
+            l.target = Some(HitTarget::Sidebar(SidebarItem::AeItem(i)));
+        }
+        AeBlock::Thinking {
+            title, text, open, live, ..
+        } => {
+            l.lines.push((
+                L::Spans(vec![
+                    ("✻ ".into(), t.text_dim, false),
+                    (title.clone(), t.text_dim, false),
+                    (if *open { "  ⌄".into() } else { "  ›".into() }, t.text_dim, false),
+                ]),
+                1.0,
+            ));
+            if *open {
+                let body = if text.trim().is_empty() {
+                    "Waiting for thoughts…".to_string()
+                } else if *live {
+                    // the newest part of a long live stream
+                    let lines: Vec<&str> = text.lines().collect();
+                    lines[lines.len().saturating_sub(12)..].join("\n")
+                } else {
+                    text.clone()
+                };
+                for s in wrap_plain(&body, cols_for(30.0)).into_iter().take(if *live { 12 } else { 60 }) {
+                    l.lines.push((L::Spans(vec![(format!("  {s}"), t.text_secondary, false)]), 1.0));
+                }
+            }
+            l.target = Some(HitTarget::Sidebar(SidebarItem::AeItem(i)));
+        }
+        AeBlock::Spinner {
+            since,
+            last_ts,
+            open_tool,
+            steps,
+            label,
+            activity,
+            ..
+        } => {
+            let now = unix_now();
+            let elapsed = (now - since).max(0.0);
+            let stalled = now - last_ts >= 120.0;
+            let frame = FRAMES[((ctx.pulse * 20.0) as usize + (elapsed * 8.0) as usize) % FRAMES.len()];
+            let word = if stalled {
+                if *open_tool {
+                    "Waiting on a long tool call…".to_string()
+                } else {
+                    "No news for a while…".to_string()
+                }
+            } else {
+                format!("{}…", GERUNDS[((elapsed / 8.0) as usize) % GERUNDS.len()])
+            };
+            let mut parts = vec![fmt_seconds(elapsed)];
+            if *steps > 0 {
+                parts.push(format!("{steps} {}", if *steps == 1 { "step" } else { "steps" }));
+            }
+            if !label.is_empty() {
+                parts.push(label.clone());
+            }
+            l.lines.push((
+                L::Spans(vec![
+                    (format!("{} ", if stalled { "·" } else { frame }), t.border, true),
+                    (word, t.border, true),
+                    (format!(" ({})", parts.join(" · ")), t.text_dim, false),
+                ]),
+                1.0,
+            ));
+            if !activity.is_empty() {
+                l.lines.push((L::Spans(vec![(format!("  {activity}"), t.text_dim, false)]), 1.0));
+            }
+            l.target = Some(HitTarget::Sidebar(SidebarItem::AeItem(i)));
+        }
+        AeBlock::Question {
+            head,
+            text,
+            options,
+            answer,
+            ..
+        } => {
+            l.lines.push((L::Spans(vec![(format!("? {head}"), t.warning, true)]), 1.0));
+            lay_rich(text, cols_for(20.0), t.text_primary, &mut l.lines);
+            match answer {
+                Some(a) => l.lines.push((L::Spans(vec![(format!("└ Answered: {a}"), t.text_dim, false)]), 1.0)),
+                None if options.is_empty() => l.lines.push((L::Spans(vec![("Type your answer below and press Enter".into(), t.text_dim, false)]), 1.0)),
+                None => {
+                    for (j, o) in options.iter().enumerate() {
+                        l.lines.push((L::Opt(format!("{}  {o}", j + 1), HitTarget::Sidebar(SidebarItem::AeOption(i, j))), 1.35));
+                    }
+                }
+            }
+            l.bg = Some(tint(ctx, t.warning, 0.06));
+            l.border = Some(with_alpha(t.warning, 0.55));
+            l.pad = 8.0;
+        }
+        AeBlock::Notice { text, level } => {
+            let c = match level.as_str() {
+                "error" => t.error,
+                "warn" => t.warning,
+                _ => t.text_dim,
+            };
+            lay_rich(&format!("· {text}"), cols_for(0.0), c, &mut l.lines);
+        }
+        AeBlock::Hint(text) => {
+            l.lines.push((L::Spans(vec![(text.clone(), t.text_dim, false)]), 1.0));
+        }
+    }
+    l
+}
+
+fn transcript(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
+    let t = ctx.theme;
+    let small = if wide { ctx.font() } else { ctx.small() };
+    let lh = (small * 1.45).round();
+    let cw = ctx.text_w("M", small);
+    const GAP: f32 = 10.0;
+    let laid: Vec<Laid> = ae
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| lay_block(ctx, i, b, area.w, cw, wide))
+        .collect();
+    let gap_after = |i: usize| -> f32 {
+        // Tool rows and thinking lines of one turn sit close together.
+        match (ae.blocks.get(i), ae.blocks.get(i + 1)) {
+            (Some(AeBlock::Tool { .. } | AeBlock::Thinking { .. }), Some(AeBlock::Tool { .. } | AeBlock::Thinking { .. })) => 4.0,
+            _ => GAP,
+        }
+    };
+    let total: f32 = laid.iter().map(|l| l.h(lh)).sum::<f32>()
+        + (0..laid.len().saturating_sub(1)).map(gap_after).sum::<f32>();
+    let max = (total - area.h).max(0.0);
+    ae.scroll_max.set(max);
+    let offset = ae.scroll.clamp(0.0, max);
+    let mut y = area.bottom() + offset;
+    let visible = |ly: f32, h: f32| ly >= area.y - 0.5 && ly + h <= area.bottom() + 0.5;
+    for (i, l) in laid.iter().enumerate().rev() {
+        if y <= area.y {
+            break;
+        }
+        if i + 1 < laid.len() {
+            y -= gap_after(i);
+        }
+        let h = l.h(lh);
+        y -= h;
+        let r = Rect::new(area.x, y, area.w, h);
+        let top = r.y.max(area.y);
+        let bottom = r.bottom().min(area.bottom());
+        if bottom - top < 1.0 {
+            continue;
+        }
+        // background box (around the lines from `box_from`)
+        if l.bg.is_some() || l.border.is_some() {
+            let pre: f32 = l.lines[..l.box_from].iter().map(|(_, k)| k * lh).sum();
+            let bx_w = l.box_w.unwrap_or(r.w);
+            let bx = Rect::new(r.right() - bx_w, r.y + pre, bx_w, h - pre);
+            let tail: f32 = l
+                .lines
+                .iter()
+                .rev()
+                .take_while(|(x, _)| matches!(x, L::Right(s, _) if s == "Seen"))
+                .map(|(_, k)| k * lh)
+                .sum();
+            let bx = Rect::new(bx.x, bx.y, bx.w, bx.h - tail);
+            let b_top = bx.y.max(area.y);
+            let b_bot = bx.bottom().min(area.bottom());
+            if b_bot > b_top {
+                let shown = Rect::new(bx.x, b_top, bx.w, b_bot - b_top);
+                if let Some(bg) = l.bg {
+                    ctx.scene.fill(shown, bg);
+                }
+                if let Some(bc) = l.border {
+                    ctx.scene.stroke(shown, bc, 1.0);
+                }
+            }
+        }
+        if let Some(bar) = l.bar {
+            ctx.scene.fill(Rect::new(r.x + l.indent, top, 2.0, bottom - top), bar);
+            ctx.scene.fill(Rect::new(r.x + l.indent, top, r.w - l.indent, bottom - top), with_alpha(bar, 0.06));
+        }
+        if let Some(target) = l.target {
+            ctx.hits.push(Rect::new(r.x, top, r.w, bottom - top), target);
+        }
+        let mut ly = r.y + l.pad;
+        let boxed = l.bg.is_some() || l.border.is_some();
+        for (k, (line, mult)) in l.lines.iter().enumerate() {
+            let hh = mult * lh;
+            let in_box = boxed && k >= l.box_from;
+            let x = match l.box_w {
+                Some(bw) if in_box => r.right() - bw + 10.0,
+                _ => r.x + l.indent + if in_box { 10.0 } else { 0.0 },
+            };
+            let w = r.right() - x - if in_box { 10.0 } else { 0.0 };
+            let ly_text = ly + if in_box && k == l.box_from && l.pad == 0.0 { 4.0 } else { 0.0 };
+            if visible(ly_text, hh) {
+                match line {
+                    L::Rich(rl, color) => {
+                        draw_rich_line(ctx, rl, x + if matches!(ae.blocks[i], AeBlock::Said { .. }) { 16.0 } else { 0.0 }, ly_text, w, cw, lh, small, *color);
+                    }
+                    L::Spans(sp) => {
+                        let spans = fit_spans(ctx, sp, w, small);
+                        ctx.scene.spans(Rect::new(x, ly_text, w + cw, lh), small, lh, spans);
+                    }
+                    L::Right(s, c) => {
+                        let s = ctx.fit_text(s, w, ctx.small());
+                        ctx.scene.text_aligned(
+                            Rect::new(x, ly_text + (lh - ctx.line()) / 2.0, w, ctx.line()),
+                            ctx.small(),
+                            *c,
+                            Align::Right,
+                            s,
+                        );
+                    }
+                    L::Opt(label, target) => {
+                        let ow = (ctx.text_w(label, small) + 24.0).min(w);
+                        ctx.chip_sized(Rect::new(x, ly_text + 2.0, ow, lh * 1.2), label, false, *target, small);
+                    }
+                }
+            }
+            ly += hh;
+        }
+        // keep the user's box padding: shift handled by ly_text
+        let _ = t;
+    }
+    if ae.blocks.is_empty() {
+        ctx.scene.text_aligned(
+            Rect::new(area.x, area.y + area.h * 0.4, area.w, lh),
+            small,
+            t.text_dim,
+            Align::Center,
+            "No messages loaded in this thread yet. Write below to start.",
+        );
+    }
+    if offset > 0.5 {
+        let r = Rect::new(area.x, area.bottom() - lh, area.w, lh);
+        ctx.scene.fill(r, with_alpha(t.panel_bg, 0.85));
+        ctx.scene.text_aligned(r, ctx.small(), t.text_dim, Align::Center, "▼ newer below (scroll, or End)");
+    }
+}
+
+/// Cut a line of spans to `w` with an ellipsis.
+fn fit_spans(ctx: &Ctx, sp: &[(String, Color, bool)], w: f32, size: f32) -> Vec<TextSpan> {
+    let mut out = Vec::new();
+    let mut used = 0.0;
+    for (text, color, bold) in sp {
+        let tw = ctx.text_w(text, size);
+        if used + tw <= w {
+            out.push(TextSpan { text: text.clone(), color: *color, bold: *bold, italic: false });
+            used += tw;
+        } else {
+            let rest = ctx.fit_text(text, (w - used).max(0.0), size);
+            if !rest.is_empty() {
+                out.push(TextSpan { text: rest, color: *color, bold: *bold, italic: false });
+            }
+            break;
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rich_line(ctx: &mut Ctx, line: &rich::Line, x: f32, y: f32, width: f32, cw: f32, lh: f32, size: f32, color: Color) {
+    let t = ctx.theme;
+    if line.runs.is_empty() {
+        return;
+    }
+    let spans = line
+        .runs
+        .iter()
+        .map(|(text, style)| {
+            let (c, bold, italic) = match style {
+                rich::Style::Normal => (color, false, false),
+                rich::Style::Bold => (color, true, false),
+                rich::Style::Italic => (color, false, true),
+                rich::Style::Code => (t.accent, false, false),
+                rich::Style::Link => (t.accent, false, false),
+                rich::Style::Quote => (t.text_secondary, false, true),
+            };
+            TextSpan { text: text.clone(), color: c, bold, italic }
+        })
+        .collect();
+    let ix = line.indent as f32 * cw;
+    ctx.scene.spans(Rect::new(x + ix, y, width - ix + cw, lh), size, lh, spans);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Inspector
+// ---------------------------------------------------------------------------------------------
+
+fn inspector(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    let head_h = (line * 1.9).round();
+    ctx.hits.push(area, hit(AeHit::InspectorArea));
+    // tabs
+    let tabs = ["THREAD", "TOOL CALL"];
+    let mut x = area.x + 14.0;
+    for (i, name) in tabs.iter().enumerate() {
+        let on = (i == 1) == ae.inspector.tool_tab;
+        let enabled = i == 0 || ae.inspector.tool.is_some();
+        let w = ctx.text_w(name, small) + 22.0;
+        let r = Rect::new(x, area.y, w, head_h);
+        ctx.scene.text_bold(
+            Rect::new(r.x, r.y + (head_h - line) / 2.0, r.w, line),
+            (small * 0.92).round(),
+            if on {
+                t.text_primary
+            } else if enabled {
+                t.text_secondary
+            } else {
+                t.text_dim
+            },
+            Align::Center,
+            name.to_string(),
+        );
+        if on {
+            ctx.scene.fill(Rect::new(r.x, r.bottom() - 2.0, r.w, 2.0), t.border);
+        }
+        if enabled {
+            ctx.hits.push(r, hit(AeHit::InspectorTab(i as u8)));
+        }
+        x += w + 4.0;
+    }
+    let close = Rect::new(area.right() - 30.0, area.y + (head_h - line) / 2.0, 24.0, line);
+    ctx.scene
+        .text_aligned(close, ctx.font(), t.text_dim, Align::Center, "»");
+    ctx.hits.push(close, hit(AeHit::InspectorToggle));
+    ctx.scene
+        .hline(area.x, area.y + head_h, area.w, with_alpha(t.border, 0.22));
+    let body = Rect::new(area.x + 16.0, area.y + head_h + 12.0, area.w - 32.0, area.h - head_h - 20.0);
+    if ae.inspector.tool_tab {
+        if let Some(tool) = &ae.inspector.tool {
+            tool_detail(ctx, body, tool);
+            return;
+        }
+    }
+    thread_detail(ctx, body, ae);
+}
+
+fn section_head(ctx: &mut Ctx, area: Rect, y: &mut f32, text: &str) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    ctx.scene
+        .hline(area.x, *y, area.w, with_alpha(t.border, 0.18));
+    *y += 8.0;
+    ctx.scene.text_bold(
+        Rect::new(area.x, *y, area.w, line),
+        (ctx.small() * 0.92).round(),
+        t.text_dim,
+        Align::Left,
+        text.to_ascii_uppercase(),
+    );
+    *y += line + 4.0;
+}
+
+fn thread_detail(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    let lh = (small * 1.5).round();
+    let mut y = area.y;
+    let Some(th) = ae.threads.iter().find(|x| x.id == ae.thread) else {
+        return;
+    };
+    dot(ctx, area.x, y + 2.0, line, if th.is_main() { "main" } else { &th.state });
+    let title = ctx.fit_text(&th.title, area.w - 120.0, ctx.font());
+    ctx.scene.text_bold(
+        Rect::new(area.x + 14.0, y + 2.0, area.w - 14.0, line),
+        (ctx.font() * 1.05).round(),
+        t.text_primary,
+        Align::Left,
+        title,
+    );
+    if !th.state.is_empty() && th.state != "none" {
+        ctx.scene.text_aligned(
+            Rect::new(area.x, y + 2.0, area.w, line),
+            small,
+            state_color(ctx, &th.state),
+            Align::Right,
+            th.state_word.clone(),
+        );
+    }
+    y += line * 1.8;
+    let bottom = area.bottom();
+    let row = |ctx: &mut Ctx, y: &mut f32, k: &str, v: &str, c: Color| {
+        if *y + lh > bottom {
+            return;
+        }
+        let kw = 76.0;
+        ctx.label_small(Rect::new(area.x, *y, kw, lh), k, t.text_dim);
+        let v = ctx.fit_text(v, area.w - kw, small);
+        ctx.label_small(Rect::new(area.x + kw, *y, area.w - kw, lh), &v, c);
+        *y += lh;
+    };
+    if th.kind == "project" {
+        for (k, v) in &th.facts {
+            row(ctx, &mut y, k, v, t.text_secondary);
+        }
+        y += 8.0;
+        // controls
+        let mut controls: Vec<(u8, &str)> = Vec::new();
+        if th.archived {
+            controls.push((4, "Restore"));
+        } else {
+            if th.state == "running" {
+                controls.push((0, "Interrupt  Esc"));
+            }
+            if th.paused {
+                controls.push((2, "Resume"));
+            } else {
+                controls.push((1, "Pause"));
+            }
+            controls.push((3, "Archive"));
+            if th.has_worker {
+                controls.push((5, "Stop"));
+            }
+        }
+        let mut x = area.x;
+        let bh = (line * 1.3).round();
+        for (i, label) in controls {
+            let w = ctx.text_w(label, small) + 20.0;
+            if x + w > area.right() {
+                x = area.x;
+                y += bh + 6.0;
+            }
+            let r = Rect::new(x, y, w, bh);
+            let danger = AE_CONTROLS[i as usize] == "stop";
+            ctx.scene.panel(
+                r,
+                tint(ctx, if danger { t.error } else { t.border }, 0.06),
+                with_alpha(if danger { t.error } else { t.border }, 0.6),
+                1.0,
+                0.0,
+            );
+            ctx.scene.text_aligned(
+                Rect::new(r.x, r.y + (r.h - line) / 2.0, r.w, line),
+                small,
+                if danger { t.error } else { t.text_primary },
+                Align::Center,
+                label,
+            );
+            ctx.hits.push(r, hit(AeHit::Control(i)));
+            x += w + 6.0;
+        }
+        y += bh + 14.0;
+    } else if th.is_main() {
+        section_head(ctx, area, &mut y, "Workers");
+        for (i, w) in ae.threads.iter().enumerate() {
+            if w.kind != "project" || w.archived {
+                continue;
+            }
+            if y + lh > bottom - line * 8.0 {
+                break;
+            }
+            let r = Rect::new(area.x, y, area.w, lh);
+            dot(ctx, area.x, y + (lh - line) / 2.0, line, &w.state);
+            let name = ctx.fit_text(&w.title, area.w * 0.6, small);
+            ctx.label_small(Rect::new(area.x + 14.0, y, area.w * 0.65, lh), &name, t.text_secondary);
+            let word = if w.state.is_empty() || w.state == "none" {
+                "no worker".to_string()
+            } else {
+                w.state_word.clone()
+            };
+            ctx.scene.text_aligned(r, small, t.text_dim, Align::Right, word);
+            ctx.hits.push(r, hit(AeHit::Worker(i)));
+            y += lh;
+        }
+        y += 10.0;
+    }
+    section_head(ctx, area, &mut y, &format!("Open questions · {}", ae.inspector.questions.len()));
+    if ae.inspector.questions.is_empty() {
+        ctx.label_small(Rect::new(area.x, y, area.w, lh), "None open.", t.text_dim);
+        y += lh;
+    }
+    for (qi, (_, text, options)) in ae.inspector.questions.iter().enumerate() {
+        if y + lh * 2.0 > bottom {
+            break;
+        }
+        let lines = wrap_plain(text, ((area.w) / ctx.text_w("M", small)).max(10.0) as usize);
+        for l in lines.iter().take(3) {
+            ctx.label_small(Rect::new(area.x, y, area.w, lh), l, t.text_primary);
+            y += lh;
+        }
+        let mut x = area.x;
+        for (j, o) in options.iter().enumerate() {
+            let label = format!("{} {o}", j + 1);
+            let w = (ctx.text_w(&label, small) + 16.0).min(area.w);
+            if x + w > area.right() {
+                x = area.x;
+                y += lh * 1.3;
+            }
+            ctx.chip_sized(Rect::new(x, y, w, lh * 1.15), &label, false, hit(AeHit::InspectorOption(qi, j)), small);
+            x += w + 6.0;
+        }
+        y += lh * 1.6;
+    }
+    y += 6.0;
+    section_head(ctx, area, &mut y, &format!("Images · {}", ae.inspector.images.len()));
+    if ae.inspector.images.is_empty() {
+        ctx.label_small(Rect::new(area.x, y, area.w, lh), "No images in this thread yet.", t.text_dim);
+        y += lh;
+    }
+    for img in ae.inspector.images.iter().take(6) {
+        if y + lh > bottom {
+            break;
+        }
+        let s = ctx.fit_text(&format!("▣ {img}"), area.w, small);
+        ctx.label_small(Rect::new(area.x, y, area.w, lh), &s, t.text_secondary);
+        y += lh;
+    }
+    y += 12.0;
+    if y + lh * 2.0 < bottom {
+        ctx.scene.paragraph(
+            Rect::new(area.x, y, area.w, lh * 2.2),
+            small,
+            t.text_dim,
+            "Click any ● tool line in the transcript to see its full input and output here.",
+        );
+    }
+}
+
+fn tool_detail(ctx: &mut Ctx, area: Rect, tool: &crate::state::AeToolDetail) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    let lh = (small * 1.4).round();
+    let cw = ctx.text_w("M", small);
+    let cols = ((area.w - 16.0) / cw).floor().max(10.0) as usize;
+    let mut y = area.y;
+    let c = match tool.state.as_str() {
+        "error" => t.error,
+        "running" => t.border,
+        _ => t.text_primary,
+    };
+    ctx.scene.text_bold(Rect::new(area.x, y, area.w, line), ctx.font(), c, Align::Left, tool.name.clone());
+    y += line * 1.5;
+    for (k, v) in &tool.facts {
+        ctx.label_small(Rect::new(area.x, y, 76.0, lh), k, t.text_dim);
+        let v = ctx.fit_text(v, area.w - 76.0, small);
+        ctx.label_small(Rect::new(area.x + 76.0, y, area.w - 76.0, lh), &v, t.text_secondary);
+        y += lh;
+    }
+    y += 8.0;
+    let bh = (line * 1.2).round();
+    let copy = Rect::new(area.x, y, 70.0, bh);
+    ctx.chip_sized(copy, "Copy", false, hit(AeHit::CopyOutput), small);
+    let show = Rect::new(area.x + 78.0, y, 150.0, bh);
+    ctx.chip_sized(show, "Show in transcript", false, hit(AeHit::ShowInTranscript), small);
+    y += bh + 10.0;
+    let boxed = |ctx: &mut Ctx, y: &mut f32, title: &str, text: &str, color: Color, max_frac: f32| {
+        ctx.scene.text_bold(Rect::new(area.x, *y, area.w, line), (small * 0.92).round(), t.text_dim, Align::Left, title.to_string());
+        *y += line;
+        let lines = wrap_plain(if text.is_empty() { "(no output)" } else { text }, cols);
+        let room = (((area.bottom() - *y) * max_frac) / lh).floor().max(1.0) as usize;
+        let shown = lines.len().min(room);
+        let h = shown as f32 * lh + 12.0;
+        let r = Rect::new(area.x, *y, area.w, h);
+        ctx.scene.fill(r, with_alpha(t.background, 0.7));
+        ctx.scene.stroke(r, with_alpha(t.border, 0.3), 1.0);
+        for (k, l) in lines.iter().take(shown).enumerate() {
+            ctx.label_small(Rect::new(r.x + 8.0, r.y + 6.0 + k as f32 * lh, r.w - 16.0, lh), l, color);
+        }
+        *y += h + 4.0;
+        if lines.len() > shown {
+            ctx.label_small(Rect::new(area.x, *y, area.w, lh), &format!("… {} more lines (Copy for all)", lines.len() - shown), t.text_dim);
+            *y += lh;
+        }
+        *y += 8.0;
+    };
+    boxed(ctx, &mut y, "INPUT", &tool.input, t.text_secondary, 0.3);
+    let title = if tool.is_error { "ERROR" } else { "OUTPUT" };
+    boxed(ctx, &mut y, title, &tool.output, if tool.is_error { t.error } else { t.text_primary }, 1.0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Status bar
+// ---------------------------------------------------------------------------------------------
+
+fn status_bar(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    let y = area.y + (area.h - line) / 2.0;
+    let mut x = area.x + 12.0;
+    let put = |ctx: &mut Ctx, x: &mut f32, text: &str, c: Color, dotc: Option<Color>| {
+        if let Some(d) = dotc {
+            ctx.scene.fill(Rect::new(*x, y + (line - 6.0) / 2.0, 6.0, 6.0), d);
+            *x += 10.0;
+        }
+        let w = ctx.text_w(text, small);
+        ctx.scene.text_aligned(Rect::new(*x, y, w + 4.0, line), small, c, Align::Left, text.to_string());
+        *x += w + 14.0;
+    };
+    put(ctx, &mut x, if ae.connected { "live" } else { "reconnecting" }, t.text_secondary, Some(if ae.connected { t.border } else { t.warning }));
+    let name = if ae.instance_name.is_empty() { "Aetheris" } else { &ae.instance_name };
+    put(ctx, &mut x, name, t.text_primary, None);
+    put(ctx, &mut x, "│", t.text_dim, None);
+    let (r, b, i, o, q) = ae.counts;
+    put(ctx, &mut x, &format!("{r} running"), t.text_secondary, Some(state_color(ctx, "running")));
+    put(ctx, &mut x, &format!("{b} background"), t.text_secondary, Some(state_color(ctx, "background")));
+    put(ctx, &mut x, &format!("{i} idle"), t.text_secondary, Some(state_color(ctx, "idle")));
+    if o > 0 {
+        put(ctx, &mut x, &format!("{o} other"), t.text_dim, None);
+    }
+    put(ctx, &mut x, "│", t.text_dim, None);
+    put(ctx, &mut x, &format!("{q} {}", if q == 1 { "question" } else { "questions" }), if q > 0 { t.warning } else { t.text_secondary }, None);
+    put(ctx, &mut x, "│", t.text_dim, None);
+    put(ctx, &mut x, &format!("last event {}", if ae.last_event.is_empty() { "–" } else { &ae.last_event }), t.text_dim, None);
+    if let Some((msg, err)) = &ae.toast {
+        put(ctx, &mut x, msg, if *err { t.error } else { t.border }, None);
+    }
+    // usage on the right
+    if let Some(u) = &ae.usage {
+        let label = &u.label;
+        let lw = ctx.text_w(label, small);
+        let bar_w = 64.0;
+        let total = lw + bar_w + 30.0;
+        let rx = area.right() - 12.0 - total;
+        let r = Rect::new(rx, area.y, total, area.h);
+        ctx.scene.fill(Rect::new(rx, y + (line - 6.0) / 2.0, 6.0, 6.0), t.border);
+        let br = Rect::new(rx + 12.0, y + line / 2.0 - 2.0, bar_w, 4.0);
+        ctx.scene.fill(br, with_alpha(t.text_secondary, 0.2));
+        ctx.scene.fill(Rect::new(br.x, br.y, bar_w * u.used.clamp(0.0, 1.0), 4.0), if u.used > 0.9 { t.error } else { t.border });
+        ctx.scene.fill(Rect::new(br.x + bar_w * u.pace.clamp(0.0, 1.0), br.y - 3.0, 1.5, 10.0), t.text_primary);
+        ctx.scene.text_aligned(Rect::new(br.right() + 10.0, y, lw + 4.0, line), small, t.text_secondary, Align::Left, label.clone());
+        ctx.hits.push(r, hit(AeHit::Usage));
+    }
+}
+
+/// The usage panel (over the corner), when open.
+pub fn usage_panel(ctx: &mut Ctx, anchor: Rect, ae: &AetherisView) {
+    let Some(u) = &ae.usage else { return };
+    if !ae.usage_open {
+        return;
+    }
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    let lh = (small * 1.5).round();
+    let w = (anchor.w * 0.9).min(380.0);
+    let h = lh * (u.lines.len() as f32 + 2.5) + 16.0;
+    let r = Rect::new(anchor.right() - w - 8.0, anchor.bottom() - h - 8.0, w, h);
+    ctx.scene.panel(r, t.panel_bg, t.border, 1.0, 0.4);
+    ctx.hits.push(r, HitTarget::OverlayPanel);
+    ctx.scene.text_bold(Rect::new(r.x + 12.0, r.y + 8.0, r.w - 24.0, line), small, t.text_primary, Align::Left, "WEEKLY USAGE");
+    let close = Rect::new(r.right() - 28.0, r.y + 6.0, 22.0, line);
+    ctx.scene.text_aligned(close, ctx.font(), t.text_dim, Align::Center, "×");
+    ctx.hits.push(close, hit(AeHit::Usage));
+    let mut y = r.y + 8.0 + lh * 1.3;
+    let br = Rect::new(r.x + 12.0, y, r.w - 24.0, 6.0);
+    ctx.scene.fill(br, with_alpha(t.text_secondary, 0.2));
+    ctx.scene.fill(Rect::new(br.x, br.y, br.w * u.used.clamp(0.0, 1.0), 6.0), t.border);
+    ctx.scene.fill(Rect::new(br.x + br.w * u.pace.clamp(0.0, 1.0), br.y - 3.0, 2.0, 12.0), t.text_primary);
+    y += lh;
+    for l in &u.lines {
+        let s = ctx.fit_text(l, r.w - 24.0, small);
+        ctx.label_small(Rect::new(r.x + 12.0, y, r.w - 24.0, lh), &s, t.text_secondary);
+        y += lh;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------------------------
+
+fn settings_screen(ctx: &mut Ctx, body: Rect, ae: &AetherisView, narrow: bool) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let head_h = (line * 2.6).round();
+    let mut x = body.x;
+    if narrow {
+        let back = Rect::new(body.x, body.y, 80.0, line * 1.3);
+        ctx.label_small(Rect::new(back.x + 2.0, back.y, back.w, line), "‹ CHAT", t.text_secondary);
+        ctx.hits.push(back, hit(AeHit::Settings));
+        x = body.x + 2.0;
+    }
+    let ty = body.y + if narrow { line * 1.3 } else { 0.0 };
+    ctx.label_small(Rect::new(x, ty, body.w, line), "AETHERIS", t.text_dim);
+    ctx.scene.text_bold(
+        Rect::new(x, ty + line, body.w, line * 1.3),
+        (ctx.font() * 1.35).round(),
+        t.text_primary,
+        Align::Left,
+        "Settings",
+    );
+    let top = ty + head_h;
+    let forms = &ae.settings;
+    // tabs: a wrapped row of chips (the website's sections)
+    let small = ctx.small();
+    let chip_h = (line * 1.15).round();
+    let mut cx = body.x;
+    let mut cy = top;
+    for (i, name) in forms.tabs.iter().enumerate() {
+        let w = ctx.text_w(&name.to_ascii_uppercase(), small) + 18.0;
+        if cx + w > body.right() && cx > body.x {
+            cx = body.x;
+            cy += chip_h + 4.0;
+        }
+        ctx.chip_sized(
+            Rect::new(cx, cy, w, chip_h),
+            &name.to_ascii_uppercase(),
+            i == forms.active,
+            HitTarget::OverlayItem(super::form_view::HIT_TAB_BASE + i as u32),
+            small,
+        );
+        cx += w + 4.0;
+    }
+    let form_top = cy + chip_h + 12.0;
+    let status_h = if forms.status.is_some() { line * 1.4 } else { 0.0 };
+    let area = Rect::new(body.x, form_top, body.w, body.bottom() - form_top - status_h);
+    super::form_view::draw_form(ctx, area, forms);
+    if let Some(status) = &forms.status {
+        let r = Rect::new(body.x, body.bottom() - line * 1.2, body.w, line * 1.2);
+        ctx.scene.fill(r, with_alpha(t.border, 0.1));
+        let s = ctx.fit_text(status, r.w - 16.0, small);
+        ctx.label_small(Rect::new(r.x + 8.0, r.y + (r.h - line) / 2.0, r.w - 16.0, line), &s, t.text_secondary);
+    }
+}

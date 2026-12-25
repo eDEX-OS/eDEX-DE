@@ -1,6 +1,7 @@
 //! Shared interaction logic for the tabbed forms (settings and privacy overlays).
 
 pub mod aetheris;
+pub mod ae_settings;
 pub mod hotkeys;
 pub mod look;
 pub mod privacy;

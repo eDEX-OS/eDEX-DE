@@ -10,7 +10,7 @@ use crate::{
     layout::Metrics,
     look::Look,
     state::{
-        AeItem, AeThreadView, AetherisStatus, AetherisView, DiskDisplay, DockItemView, GpuDisplay,
+        AeBlock, AeRow, AeThreadView, AeUsage, AetherisStatus, AetherisView, DiskDisplay, DockItemView, GpuDisplay,
         LauncherResult, LauncherState, MediaView, NotificationRow, NotificationsView, ProcDisplay,
         ShellState, StatusInfo, SysInfo, TabbedForms, TerminalView, TrayView, WorkspaceInfo,
     },
@@ -109,63 +109,110 @@ pub fn state(look: Look, theme: Theme, metrics: Metrics) -> ShellState {
 }
 
 fn aetheris() -> AetherisView {
-    let thread = |id: &str, title: &str, state: &str, q: u32| AeThreadView {
+    let thread = |id: &str, kind: &str, title: &str, state: &str, q: u32, line: &str, live: bool, ago: &str| AeThreadView {
         id: id.into(),
+        kind: kind.into(),
         title: title.into(),
         state: state.into(),
+        state_word: if state == "background" { "waiting".into() } else { state.into() },
         pending_questions: q,
-        activity: String::new(),
-        preview: String::new(),
+        line: line.into(),
+        line_live: live,
+        ago: ago.into(),
+        has_worker: !state.is_empty() && state != "none",
+        ..Default::default()
     };
-    let msg = |role: &str, source: &str, text: &str| AeItem::Message {
-        role: role.into(),
-        source: source.into(),
-        text: text.into(),
-        attachments: Vec::new(),
-    };
+    let threads = vec![
+        thread("main", "main", "Aetheris", "", 0, "Two things left for 4.0.1: the side panels and the laptop test.", false, "now"),
+        thread("project:edex-de", "project", "edex-de", "running", 0, "Bash cargo test --workspace", true, "now"),
+        thread("project:slate", "project", "Slate Rain", "background", 0, "In background · waiting on sleep", true, "1h"),
+        thread("project:lapboard", "project", "lapboard", "idle", 1, "Tests pass; pushing v0.18.0", false, "3h"),
+        thread("group:andrew", "group", "Andrew", "", 0, "", false, ""),
+        thread("project:cei", "project", "cei", "suspended", 0, "I've read through the brief.", false, "1h"),
+        thread("project:andrew-aetheris", "project", "Andrew Aetheris", "suspended", 0, "That works, and I've set it up.", false, "5m"),
+    ];
+    let rows = vec![
+        AeRow::Thread { index: 0, depth: 0 },
+        AeRow::Label("Projects · 3".into()),
+        AeRow::Thread { index: 1, depth: 0 },
+        AeRow::Thread { index: 2, depth: 0 },
+        AeRow::Thread { index: 3, depth: 0 },
+        AeRow::Label("Groups · 1".into()),
+        AeRow::Group { gid: "andrew".into(), name: "Andrew".into(), depth: 0, collapsed: false },
+        AeRow::Thread { index: 5, depth: 1 },
+        AeRow::Thread { index: 6, depth: 1 },
+    ];
+    let blocks = vec![
+        AeBlock::User {
+            text: "What's still open for the 4.0.1 release?".into(),
+            time: "05:50 PM".into(),
+            pending: false,
+            failed: false,
+            sender: None,
+            attachments: Vec::new(),
+            seen: false,
+        },
+        AeBlock::TurnLine {
+            turn: "t1".into(),
+            summary: "Thought for 6 s, ran 3 tool calls".into(),
+            foot: String::new(),
+            mark: "✓".into(),
+            time: "05:50 PM".into(),
+            expanded: false,
+            failed: false,
+            has_steps: true,
+        },
+        AeBlock::Said {
+            who: "AETHERIS".into(),
+            time: "05:50 PM".into(),
+            text: "Two things: the classic side panels (a worker is on it) and the laptop test.\n\n- **Panels:** branch is green\n- **Laptop:** after the AUR release".into(),
+            attachments: Vec::new(),
+            streaming: false,
+        },
+        AeBlock::User {
+            text: "Check the edex-de build".into(),
+            time: "05:53 PM".into(),
+            pending: false,
+            failed: false,
+            sender: None,
+            attachments: Vec::new(),
+            seen: true,
+        },
+        AeBlock::Tool {
+            turn: "t2".into(),
+            call_id: "c1".into(),
+            name: "Bash".into(),
+            arg: "cargo test --workspace".into(),
+            state: "running".into(),
+            preview: Vec::new(),
+            more: 0,
+            depth: 0,
+            selected: false,
+        },
+        AeBlock::Spinner {
+            turn: "t2".into(),
+            since: 0.0,
+            last_ts: f64::MAX,
+            open_tool: true,
+            steps: 1,
+            label: "Aetheris".into(),
+            activity: String::new(),
+        },
+    ];
     AetherisView {
         paired: true,
         connected: true,
         instance: "https://aetheris.example".into(),
-        threads: vec![
-            thread("main", "main", "", 0),
-            thread("project:slate", "Slate Rain", "running", 0),
-            thread("project:lapboard", "lapboard", "", 1),
-            thread("project:ghost", "ghost-kit-app", "background", 0),
-            thread("project:edex", "edex-de", "", 0),
-        ],
+        instance_name: "Aetheris".into(),
+        threads,
+        rows,
         thread: "main".into(),
-        items: vec![
-            msg(
-                "user",
-                "desktop",
-                "What's still open for the 4.0.1 release?",
-            ),
-            AeItem::Turn {
-                summary: "Thought for 6s · read 3 files".into(),
-                details: Vec::new(),
-                expanded: false,
-                background: false,
-            },
-            msg(
-                "assistant",
-                "aetheris",
-                "Two things: the classic side panels (a worker is on it) and the laptop test. \
-                 I'll ping you when the panel branch is ready to try.",
-            ),
-            msg(
-                "assistant",
-                "worker",
-                "Two fixes coming:\n\n1. **Phone notifications:** skipped while you chat on the laptop.\n2. **Text box not wrapping:** the input now grows to *four* lines.\n\n- details in `CHANGELOG.md`",
-            ),
-            msg(
-                "user",
-                "desktop",
-                "if i'm chatting on the laptop it doesn't need to send a notification to my phone and things",
-            ),
-        ],
-        status_line: "connected · 0 working".into(),
-        usage_line: Some("week 78% (pace 78%)".into()),
+        blocks,
+        status_line: "connected · 1 working".into(),
+        usage: Some(AeUsage { used: 0.57, pace: 0.6, label: "week 57% · resets Sun 7:00 AM".into(), lines: Vec::new() }),
+        rail_open: true,
+        inspector_open: true,
+        counts: (1, 1, 1, 2, 1),
         ..Default::default()
     }
 }

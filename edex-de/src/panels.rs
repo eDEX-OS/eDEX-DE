@@ -267,6 +267,7 @@ pub fn sidebar_click(
             | SidebarItem::AeMic
             | SidebarItem::AeItem(_)
             | SidebarItem::AeOption(..)
+            | SidebarItem::Ae(_)
     ) {
         crate::aetheris::touch(app);
     }
@@ -307,7 +308,8 @@ pub fn sidebar_click(
         | SidebarItem::AeItem(_)
         | SidebarItem::AeOption(..)
         | SidebarItem::AeScrollUp
-        | SidebarItem::AeScrollDown => crate::aetheris_ui::sidebar_click(app, platform, item),
+        | SidebarItem::AeScrollDown
+        | SidebarItem::Ae(_) => crate::aetheris_ui::sidebar_click(app, platform, item),
         _ => crate::desktop::sidebar_click(app, platform, item, x, rect),
     }
     app.mark_canvas_dirty();
