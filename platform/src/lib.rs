@@ -1528,10 +1528,14 @@ impl<E: 'static> KeyboardHandler for Platform<E> {
         _: &[Keysym],
     ) {
         self.note_serial(serial);
-        if let Some(id) = self.surface_id(surface) {
-            self.keyboard_focus = Some(id);
-            self.events
-                .push_back(PlatformEvent::KeyboardEnter { surface: id });
+        match self.surface_id(surface) {
+            Some(id) => {
+                info!(surface = ?id, role = ?self.surface_role(id), "keyboard enter");
+                self.keyboard_focus = Some(id);
+                self.events
+                    .push_back(PlatformEvent::KeyboardEnter { surface: id });
+            }
+            None => warn!("keyboard enter on a surface eDEX no longer knows"),
         }
     }
 
@@ -1545,6 +1549,7 @@ impl<E: 'static> KeyboardHandler for Platform<E> {
     ) {
         self.note_serial(serial);
         if let Some(id) = self.surface_id(surface) {
+            info!(surface = ?id, role = ?self.surface_role(id), "keyboard leave");
             if self.keyboard_focus == Some(id) {
                 self.keyboard_focus = None;
             }
