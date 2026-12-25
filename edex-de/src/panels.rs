@@ -334,10 +334,11 @@ pub fn scroll(app: &mut App, left: bool, lines: i32, px: f32) -> bool {
     } else {
         PanelSide::Right
     };
-    let id = ["aetheris", "agents", "notifications"]
+    let id = ["aetheris", "agents", "notifications", "link"]
         .into_iter()
         .find(|id| showing(app, id) == Some(side));
     match id {
+        Some("link") => crate::link::scroll(app, lines),
         Some("aetheris") => crate::aetheris_ui::scroll_chat(&mut app.state.ae, px),
         Some("agents") => {
             let n = app.state.ae.threads.len() as i32;

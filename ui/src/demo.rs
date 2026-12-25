@@ -452,6 +452,7 @@ fn filesystem() -> FilesystemPanel {
         scroll_offset: 0,
         marked: Default::default(),
         drop_target: None,
+        menu: None,
         show_dotfiles: false,
         max_visible: 30,
         error: None,

@@ -121,7 +121,7 @@ pub struct Bar {
 }
 
 /// Every segment a bar can show, in the order the layout editor offers them.
-pub const BAR_SEGMENTS: [&str; 13] = [
+pub const BAR_SEGMENTS: [&str; 14] = [
     "launcher",
     "workspaces",
     "window",
@@ -134,6 +134,7 @@ pub const BAR_SEGMENTS: [&str; 13] = [
     "volume",
     "brightness",
     "battery",
+    "link",
     "aetheris",
 ];
 

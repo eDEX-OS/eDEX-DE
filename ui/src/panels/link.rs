@@ -205,12 +205,302 @@ pub fn draw_device(ctx: &mut Ctx, area: Rect, state: &ShellState) -> (f32, bool)
         );
         y += bh + 8.0;
     }
+    y = draw_bluetooth(ctx, Rect::new(x, y, w, area.bottom() - y), state);
+    y = draw_kde_prompt(ctx, Rect::new(x, y, w, area.bottom() - y), state);
     if !l.status.is_empty() {
         let s = ctx.fit_text(&l.status, w, ctx.small());
         ctx.label_small(Rect::new(x, y, w, line), &s, t.text_dim);
         y += line;
     }
     (y, false)
+}
+
+/// The laptop's Bluetooth adapter (PLAN §3.5): off → say so and offer to turn it on. Returns
+/// the y below.
+pub fn draw_bluetooth(ctx: &mut Ctx, area: Rect, state: &ShellState) -> f32 {
+    let t = ctx.theme;
+    let l = &state.link;
+    let line = ctx.line();
+    let (x, w, mut y) = (area.x, area.w, area.y);
+    if !l.daemon {
+        return y;
+    }
+    match l.bt_adapter {
+        Some(true) => {}
+        Some(false) => {
+            ctx.label_small(
+                Rect::new(x, y, w, line),
+                "Bluetooth is off: no BT link to the phone",
+                t.warning,
+            );
+            y += line;
+            ctx.button(
+                Rect::new(x, y, w, line + 6.0),
+                "TURN ON BLUETOOTH",
+                target(LinkAction::BluetoothOn),
+                false,
+                true,
+            );
+            y += line + 12.0;
+        }
+        None => {
+            ctx.label_small(
+                Rect::new(x, y, w, line),
+                "no Bluetooth adapter: Wi-Fi, Tailscale and relay only",
+                t.text_dim,
+            );
+            y += line + 4.0;
+        }
+    }
+    y
+}
+
+/// "KDE Connect is also running": the one-time question. Returns the y below.
+pub fn draw_kde_prompt(ctx: &mut Ctx, area: Rect, state: &ShellState) -> f32 {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let (x, w, mut y) = (area.x, area.w, area.y);
+    if !state.link.kde_prompt {
+        return y;
+    }
+    let lines = wrap(
+        ctx,
+        "KDE Connect is also running and will double-notify. Turn off its autostart?",
+        w - 12.0,
+        ctx.small(),
+    );
+    let h = lines.len() as f32 * line + line + 18.0;
+    ctx.scene.panel(
+        Rect::new(x, y, w, h),
+        ctx.tint(t.warning, 0.10),
+        crate::geometry::with_alpha(t.warning, 0.6),
+        1.0,
+        0.0,
+    );
+    let mut ty = y + 4.0;
+    for s in &lines {
+        ctx.label_small(Rect::new(x + 6.0, ty, w - 12.0, line), s, t.text_primary);
+        ty += line;
+    }
+    let bw = (w - 18.0) / 2.0;
+    ctx.button(
+        Rect::new(x + 6.0, ty + 4.0, bw, line + 4.0),
+        "TURN OFF",
+        target(LinkAction::KdeOff),
+        true,
+        true,
+    );
+    ctx.button(
+        Rect::new(x + 12.0 + bw, ty + 4.0, bw, line + 4.0),
+        "KEEP",
+        target(LinkAction::KdeKeep),
+        false,
+        true,
+    );
+    y += h + 8.0;
+    y
+}
+
+fn link_name(link: &str) -> &str {
+    match link {
+        "lan" => "Wi-Fi (same network)",
+        "bt" => "Bluetooth",
+        "tailnet" => "Tailscale",
+        "relay" => "eDEX relay",
+        "p2p" => "Wi-Fi Direct",
+        other => other,
+    }
+}
+
+/// Signal bars for 0-4.
+fn bars(n: u8) -> String {
+    (0..4)
+        .map(|i| if i < n { '▮' } else { '▯' })
+        .collect()
+}
+
+/// Device status rows for the app's right column: link, battery, network/signal, ringer.
+/// Returns the y below.
+pub fn draw_details(ctx: &mut Ctx, area: Rect, state: &ShellState) -> f32 {
+    let t = ctx.theme;
+    let l = &state.link;
+    let line = ctx.line();
+    let (x, w, mut y) = (area.x, area.w, area.y);
+    if l.paired.is_none() {
+        return y;
+    }
+    let mut rows: Vec<(&str, String)> = vec![(
+        "Link",
+        l.link
+            .as_deref()
+            .map(link_name)
+            .unwrap_or("offline")
+            .to_string(),
+    )];
+    if let Some((b, c)) = l.battery {
+        rows.push((
+            "Battery",
+            format!("{b}%{}", if c { " · charging" } else { "" }),
+        ));
+    }
+    if let Some(d) = &l.device {
+        let net = match d.network.as_str() {
+            "wifi" => "Wi-Fi".to_string(),
+            "cell" if d.carrier.is_empty() => "mobile".to_string(),
+            "cell" => d.carrier.clone(),
+            "none" | "" => "no network".to_string(),
+            other => other.to_string(),
+        };
+        let sig = d.signal.map(|n| format!("  {}", bars(n))).unwrap_or_default();
+        rows.push(("Network", format!("{net}{sig}")));
+        let mut ringer = if d.ringer.is_empty() {
+            "normal".to_string()
+        } else {
+            d.ringer.clone()
+        };
+        if d.dnd {
+            ringer.push_str(" · do not disturb");
+        }
+        rows.push(("Ringer", ringer));
+    }
+    let lw = (w * 0.34).min(90.0);
+    for (k, v) in rows {
+        ctx.label_small(Rect::new(x, y, lw, line), k, t.text_dim);
+        let v = ctx.fit_text(&v, w - lw, ctx.small());
+        ctx.label_small(Rect::new(x + lw, y, w - lw, line), &v, t.text_secondary);
+        y += line;
+    }
+    y + 6.0
+}
+
+/// Transfers in progress with a bar each. Returns the y below.
+pub fn draw_transfers(ctx: &mut Ctx, area: Rect, state: &ShellState) -> f32 {
+    let t = ctx.theme;
+    let l = &state.link;
+    let line = ctx.line();
+    let (x, w, mut y) = (area.x, area.w, area.y);
+    if l.transfers.is_empty() {
+        return y;
+    }
+    ctx.heading(Rect::new(x, y, w, line), "TRANSFERS");
+    y += line + 4.0;
+    for tr in &l.transfers {
+        if y + line * 1.6 > area.bottom() {
+            break;
+        }
+        let arrow = if tr.incoming { "↓" } else { "↑" };
+        let amount = format!(
+            "{} / {}",
+            crate::filesystem::format_size(tr.done),
+            crate::filesystem::format_size(tr.size)
+        );
+        let aw = ctx.text_w(&amount, ctx.small()) + 6.0;
+        let name = ctx.fit_text(&format!("{arrow} {}", tr.name), w - aw, ctx.small());
+        ctx.label_small(Rect::new(x, y, w - aw, line), &name, t.text_primary);
+        ctx.scene.text_aligned(
+            Rect::new(x + w - aw, y, aw, line),
+            ctx.small(),
+            t.text_dim,
+            crate::scene::Align::Right,
+            amount,
+        );
+        y += line;
+        ctx.scene.bar(
+            Rect::new(x, y, w, 4.0),
+            tr.frac(),
+            crate::geometry::with_alpha(t.accent, 0.18),
+            t.accent,
+        );
+        y += 10.0;
+    }
+    y + 4.0
+}
+
+/// Notifications mirrored from the phone: app, title, text, actions and dismiss.
+pub fn draw_notifications(ctx: &mut Ctx, area: Rect, state: &ShellState) {
+    let t = ctx.theme;
+    let l = &state.link;
+    let line = ctx.line();
+    let (x, w, mut y) = (area.x, area.w, area.y);
+    if l.paired.is_none() || y + line > area.bottom() {
+        return;
+    }
+    ctx.heading(Rect::new(x, y, w, line), "NOTIFICATIONS");
+    y += line + 4.0;
+    if l.notifications.is_empty() {
+        ctx.label_small(
+            Rect::new(x, y, w, line),
+            "nothing from the phone",
+            t.text_dim,
+        );
+        return;
+    }
+    let small = ctx.small();
+    for (i, n) in l.notifications.iter().enumerate() {
+        let body = wrap(ctx, &n.text, w - 12.0, small);
+        let body: Vec<String> = body.into_iter().take(2).collect();
+        let has_actions = !n.actions.is_empty();
+        let h = line * 2.0
+            + body.len() as f32 * line
+            + if has_actions { line + 8.0 } else { 0.0 }
+            + 8.0;
+        if y + h > area.bottom() {
+            let more = l.notifications.len() - i;
+            ctx.label_small(
+                Rect::new(x, y, w, line),
+                &format!("+{more} more"),
+                t.text_dim,
+            );
+            break;
+        }
+        let replying = l.notif_reply.as_deref() == Some(n.key.as_str());
+        let card = Rect::new(x, y, w, h);
+        ctx.scene.panel(
+            card,
+            ctx.tint(t.border, if replying { 0.14 } else { 0.06 }),
+            crate::geometry::with_alpha(t.border, if replying { 0.8 } else { 0.3 }),
+            1.0,
+            0.0,
+        );
+        let app = ctx.fit_text(&n.app, w - 40.0, small);
+        ctx.label_small(Rect::new(x + 6.0, y + 3.0, w - 40.0, line), &app, t.text_dim);
+        let close = Rect::new(x + w - 24.0, y + 2.0, 20.0, line);
+        ctx.scene.text_aligned(
+            close,
+            ctx.metrics.ui_font,
+            t.text_secondary,
+            crate::scene::Align::Center,
+            "×",
+        );
+        ctx.hits.push(close, target(LinkAction::NotifDismiss(i)));
+        let mut ty = y + 3.0 + line;
+        let title = ctx.fit_text(&n.title, w - 12.0, ctx.font());
+        ctx.label(Rect::new(x + 6.0, ty, w - 12.0, line), &title, t.text_primary);
+        ty += line;
+        for b in &body {
+            ctx.label_small(Rect::new(x + 6.0, ty, w - 12.0, line), b, t.text_secondary);
+            ty += line;
+        }
+        if has_actions {
+            let mut bx = x + 6.0;
+            for (j, a) in n.actions.iter().enumerate().take(3) {
+                let label = a.title.to_uppercase();
+                let bw = (ctx.text_w(&label, small) + 16.0).min(x + w - 6.0 - bx);
+                if bw < 30.0 {
+                    break;
+                }
+                ctx.chip_sized(
+                    Rect::new(bx, ty + 3.0, bw, line + 2.0),
+                    &label,
+                    replying && a.input,
+                    target(LinkAction::NotifAction(i, j)),
+                    small,
+                );
+                bx += bw + 6.0;
+            }
+        }
+        y += h + 6.0;
+    }
 }
 
 /// The conversation list.
@@ -262,8 +552,70 @@ pub fn draw_list(ctx: &mut Ctx, area: Rect, state: &ShellState) {
     }
 }
 
-/// The open conversation: wrapped bubbles above a reply box. `back` draws the ‹ BACK button
-/// (the panel; the app shows the list beside it).
+/// Height of an inline image: fits `max_w` × `max_h` at the image's aspect.
+fn image_size(img: Option<&crate::scene::ImageData>, max_w: f32, max_h: f32) -> (f32, f32) {
+    match img {
+        Some(i) if i.width() > 0 && i.height() > 0 => {
+            let (iw, ih) = (i.width() as f32, i.height() as f32);
+            let s = (max_w / iw).min(max_h / ih).min(1.0);
+            ((iw * s).max(24.0), (ih * s).max(24.0))
+        }
+        _ => (max_w.min(180.0), (max_h * 0.6).min(120.0)),
+    }
+}
+
+/// The reply box at the bottom of the thread (texts, or a notification reply).
+fn draw_reply_box(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool) {
+    let l = &state.link;
+    let line = ctx.line();
+    let input_h = line + 10.0;
+    let (x, w, bottom) = (area.x, area.w, area.bottom());
+    let notif = l
+        .notif_reply
+        .as_ref()
+        .and_then(|k| l.notifications.iter().find(|n| &n.key == k));
+    let placeholder = match notif {
+        Some(n) => format!("reply to {}: {}…", n.app, n.title),
+        None => "reply…".into(),
+    };
+    let cancel_w = if notif.is_some() { 30.0 } else { 0.0 };
+    ctx.text_input_at(
+        Rect::new(x, bottom - input_h, w - 64.0 - cancel_w, input_h),
+        &l.input,
+        &placeholder,
+        editing,
+        false,
+        l.caret,
+        None,
+        target(LinkAction::Input),
+    );
+    if notif.is_some() {
+        ctx.button(
+            Rect::new(x + w - 64.0 - cancel_w + 2.0, bottom - input_h, 26.0, input_h),
+            "×",
+            target(LinkAction::CancelReply),
+            false,
+            true,
+        );
+    }
+    let can_send = !l.input.trim().is_empty()
+        && if notif.is_some() {
+            l.link.is_some()
+        } else {
+            l.texts_connected
+        };
+    ctx.button(
+        Rect::new(x + w - 58.0, bottom - input_h, 58.0, input_h),
+        "SEND",
+        target(LinkAction::Send),
+        false,
+        can_send,
+    );
+}
+
+/// The open conversation: wrapped bubbles (with inline images and attachment chips) above a
+/// reply box. `back` draws the ‹ BACK button (the panel; the app shows the list beside it).
+/// The wheel over the messages scrolls back; at the top, older messages are asked for.
 pub fn draw_thread(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool, back: bool) {
     let t = ctx.theme;
     let l = &state.link;
@@ -276,6 +628,9 @@ pub fn draw_thread(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool,
             "choose a conversation",
             t.text_dim,
         );
+        if l.notif_reply.is_some() {
+            draw_reply_box(ctx, area, state, editing);
+        }
         return;
     };
     let name_x = if back {
@@ -299,21 +654,50 @@ pub fn draw_thread(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool,
     y += line + 10.0;
     let bottom = area.bottom();
     let input_h = line + 10.0;
-    let mut yy = bottom - input_h - 6.0;
+    let msgs_area = Rect::new(x, y, w, bottom - input_h - 6.0 - y);
+    ctx.hits.push(msgs_area, target(LinkAction::Thread));
+    let mut yy = msgs_area.bottom();
     let small = ctx.small();
     let max_w = (w * 0.85).min(560.0);
-    for m in l.messages.iter().rev() {
-        let lines = wrap(ctx, &m.text, max_w - 12.0, small);
+    let shown = l.messages.len().saturating_sub(l.scroll);
+    let mut all_drawn = true;
+    for (mi, m) in l.messages.iter().enumerate().take(shown).rev() {
+        let lines = if m.text.is_empty() {
+            Vec::new()
+        } else {
+            wrap(ctx, &m.text, max_w - 12.0, small)
+        };
         let lh = line * 0.9;
-        let h = lines.len() as f32 * lh + 6.0;
+        // Attachments: images inline, the rest as a name + OPEN chip.
+        let atts: Vec<(usize, &crate::state::LinkAttachment, Option<&std::sync::Arc<crate::scene::ImageData>>)> = m
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(ai, a)| (ai, a, a.image_key().and_then(|k| state.icons.get(&k))))
+            .collect();
+        let mut att_h = 0.0;
+        let mut att_w: f32 = 0.0;
+        for (_, a, img) in &atts {
+            if a.is_image() && a.path.is_some() {
+                let (iw, ih) = image_size(img.map(|i| i.as_ref()), max_w - 12.0, 240.0);
+                att_h += ih + 4.0;
+                att_w = att_w.max(iw);
+            } else {
+                att_h += line + 6.0;
+                att_w = att_w.max((ctx.text_w(&a.name, small) + 80.0).min(max_w - 12.0));
+            }
+        }
+        let text_h = lines.len() as f32 * lh;
+        let h = text_h + att_h + 6.0;
         yy -= h + 3.0;
-        if yy < y {
+        if yy < msgs_area.y {
+            all_drawn = false;
             break;
         }
         let tw = lines
             .iter()
             .map(|s| ctx.text_w(s, small))
-            .fold(0.0, f32::max)
+            .fold(att_w, f32::max)
             .min(max_w - 12.0)
             + 12.0;
         let bx = if m.from_me { x + w - tw } else { x };
@@ -323,31 +707,81 @@ pub fn draw_thread(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool,
             ctx.tint(t.border, 0.07)
         };
         ctx.scene.fill_rounded(Rect::new(bx, yy, tw, h), fill, 4.0);
+        let mut cy = yy + 3.0;
+        for (_, a, img) in &atts {
+            if a.is_image() && a.path.is_some() {
+                let (iw, ih) = image_size(img.map(|i| i.as_ref()), max_w - 12.0, 240.0);
+                let r = Rect::new(bx + 6.0, cy, iw, ih);
+                match img {
+                    Some(img) => ctx
+                        .scene
+                        .image(r, img, crate::scene::ImageOptions::icon().radius(3.0)),
+                    None => {
+                        ctx.scene.fill_rounded(r, ctx.tint(t.border, 0.12), 3.0);
+                        ctx.label_small(
+                            Rect::new(r.x + 6.0, r.y + (r.h - line) / 2.0, r.w - 12.0, line),
+                            "loading image…",
+                            t.text_dim,
+                        );
+                    }
+                }
+                cy += ih + 4.0;
+            }
+        }
+        for (ai, a, _) in &atts {
+            if a.is_image() && a.path.is_some() {
+                continue;
+            }
+            let chip_w = 52.0;
+            let label = if a.name.is_empty() { "attachment" } else { &a.name };
+            let name = ctx.fit_text(&format!("📎 {label}"), tw - 18.0 - chip_w, small);
+            ctx.label_small(
+                Rect::new(bx + 6.0, cy + 2.0, tw - 18.0 - chip_w, line),
+                &name,
+                t.text_primary,
+            );
+            if a.path.is_some() {
+                ctx.chip_sized(
+                    Rect::new(bx + tw - 6.0 - chip_w, cy + 1.0, chip_w, line + 2.0),
+                    "OPEN",
+                    false,
+                    target(LinkAction::OpenAttachment(mi, *ai)),
+                    small,
+                );
+            } else {
+                ctx.label_small(
+                    Rect::new(bx + tw - 6.0 - chip_w, cy + 2.0, chip_w, line),
+                    "…",
+                    t.text_dim,
+                );
+            }
+            cy += line + 6.0;
+        }
         for (i, s) in lines.iter().enumerate() {
             ctx.label_small(
-                Rect::new(bx + 6.0, yy + 3.0 + i as f32 * lh, tw - 12.0, lh),
+                Rect::new(bx + 6.0, cy + i as f32 * lh, tw - 12.0, lh),
                 s,
                 t.text_primary,
             );
         }
     }
-    ctx.text_input_at(
-        Rect::new(x, bottom - input_h, w - 64.0, input_h),
-        &l.input,
-        "reply…",
-        editing,
-        false,
-        l.caret,
-        None,
-        target(LinkAction::Input),
-    );
-    ctx.button(
-        Rect::new(x + w - 58.0, bottom - input_h, 58.0, input_h),
-        "SEND",
-        target(LinkAction::Send),
-        false,
-        !l.input.trim().is_empty() && l.texts_connected,
-    );
+    // At the top of what's loaded: older messages.
+    if all_drawn && (l.more || l.loading_older) && yy - line - 6.0 >= msgs_area.y {
+        let r = Rect::new(x + (w - 180.0) / 2.0, yy - line - 8.0, 180.0, line + 2.0);
+        if l.loading_older {
+            ctx.label_center(r, "loading older messages…", t.text_dim);
+        } else {
+            ctx.chip_sized(r, "↑ OLDER MESSAGES", false, target(LinkAction::Older), small);
+        }
+    }
+    if l.scroll > 0 {
+        ctx.label_small(
+            Rect::new(x + w - 140.0, msgs_area.bottom() - line, 140.0, line),
+            &format!("↓ {} newer", l.scroll),
+            t.text_dim,
+        );
+    }
+    draw_reply_box(ctx, area, state, editing);
 }
 
 /// Texts not paired yet: the pairing button, or the emoji to tap while pairing runs.
@@ -416,6 +850,7 @@ pub fn draw(ctx: &mut Ctx, inner: Rect, state: &ShellState, editing: bool) {
     if pairing {
         return;
     }
+    y = draw_transfers(ctx, Rect::new(area.x, y, area.w, area.bottom() - y), state);
     if !l.texts_paired {
         draw_texts_unpaired(ctx, Rect::new(area.x, y, area.w, area.bottom() - y), state);
         return;

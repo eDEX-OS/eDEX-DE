@@ -1,5 +1,6 @@
-//! The eDEX Link app: a full window with the phone (status, pairing, actions) on the left, the
-//! conversations in the middle and the open thread on the right.
+//! The eDEX Link app (PLAN §5): conversations on the left, the open thread in the middle, and on
+//! the right the phone (status, pairing, actions, device details), transfers in progress and the
+//! notifications mirrored from the phone.
 
 use crate::{
     geometry::Rect,
@@ -39,29 +40,58 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
         inner.w - pad * 2.0,
         inner.h - pad * 2.0,
     );
-    let left_w = (body.w * 0.26).clamp(240.0, 360.0);
-    let list_w = (body.w * 0.26).clamp(220.0, 340.0);
-    let left = Rect::new(body.x, body.y, left_w, body.h);
-    let list = Rect::new(left.right() + gap, body.y, list_w, body.h);
+    let list_w = (body.w * 0.24).clamp(220.0, 340.0);
+    let side_w = (body.w * 0.26).clamp(250.0, 380.0);
+    let list = Rect::new(body.x, body.y, list_w, body.h);
+    let side = Rect::new(body.right() - side_w, body.y, side_w, body.h);
     let thread = Rect::new(
         list.right() + gap,
         body.y,
-        body.right() - list.right() - gap,
+        side.x - gap - list.right() - gap,
         body.h,
     );
-    for sep in [left.right() + gap / 2.0, list.right() + gap / 2.0] {
+    for sep in [list.right() + gap / 2.0, side.x - gap / 2.0] {
         ctx.scene.fill(
             Rect::new(sep, body.y, 1.0, body.h),
             crate::geometry::with_alpha(t.border, 0.3),
         );
     }
-    let (_, pairing) = crate::panels::link::draw_device(ctx, left, state);
     let l = &state.link;
-    if pairing {
+    // Pairing a phone: the QR code and the check get the wide middle column.
+    if l.pairing_uri.is_some() {
+        ctx.heading(Rect::new(thread.x, thread.y, thread.w, line), "PAIR A PHONE");
+        let area = Rect::new(
+            thread.x,
+            thread.y + line + 8.0,
+            thread.w.min(460.0),
+            thread.h - line - 8.0,
+        );
+        crate::panels::link::draw_device(ctx, area, state);
         return;
     }
+    // Right: the phone, its details, transfers, notifications.
+    ctx.heading(Rect::new(side.x, side.y, side.w, line), "PHONE");
+    let (mut y, _) = crate::panels::link::draw_device(
+        ctx,
+        Rect::new(side.x, side.y + line + 6.0, side.w, side.h - line - 6.0),
+        state,
+    );
+    y = crate::panels::link::draw_details(ctx, Rect::new(side.x, y, side.w, side.bottom() - y), state);
+    y = crate::panels::link::draw_transfers(
+        ctx,
+        Rect::new(side.x, y, side.w, side.bottom() - y),
+        state,
+    );
+    crate::panels::link::draw_notifications(
+        ctx,
+        Rect::new(side.x, y, side.w, side.bottom() - y),
+        state,
+    );
+    let editing = state.shell_focused || state.overlay.is_some();
+    // Left: conversations.
     if !l.texts_paired {
         crate::panels::link::draw_texts_unpaired(ctx, list, state);
+        crate::panels::link::draw_thread(ctx, thread, state, editing, false);
         return;
     }
     ctx.heading(Rect::new(list.x, list.y, list.w, line), "TEXTS");
@@ -70,6 +100,6 @@ pub fn draw(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
         Rect::new(list.x, list.y + line + 6.0, list.w, list.h - line - 6.0),
         state,
     );
-    let editing = state.shell_focused || state.overlay.is_some();
+    // Middle: the thread.
     crate::panels::link::draw_thread(ctx, thread, state, editing, false);
 }

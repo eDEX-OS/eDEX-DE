@@ -321,6 +321,11 @@ pub fn sync_status(app: &mut App) {
     };
 }
 
+/// Pause what's playing (the phone rings; only called while something plays).
+pub fn pause_media(app: &App) {
+    media_cmd_on(app, "play-pause");
+}
+
 fn media_cmd_on(app: &App, cmd: &str) {
     if let Some(bus) = &app.bus {
         match cmd {
@@ -745,6 +750,16 @@ pub fn bar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: BarItem
                 app.state.left_tab = i;
             }
             app.toggle_overlay(platform, OverlayKind::LeftSidebar);
+        }
+        BarItem::Link => {
+            // Classic: the PHONE side panel (added on the right when missing); desktop mode
+            // has no side panels, so the full Link app.
+            if app.state.look.is_desktop() {
+                app.toggle_overlay(platform, OverlayKind::LinkApp);
+            } else {
+                crate::panels::edit_layout(app, platform, |l| l.show_panel("link", false).is_some());
+                crate::link::opened(app);
+            }
         }
         BarItem::Window => app.open_overlay(platform, OverlayKind::Launcher),
         BarItem::Exclusive => app.toggle_exclusive(platform),

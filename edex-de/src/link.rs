@@ -15,7 +15,10 @@ use tracing::{info, warn};
 
 use platform::Platform;
 use ui::hit::LinkAction;
-use ui::state::{LinkConversation, LinkMessage, PanelFocus};
+use ui::state::{
+    LinkAttachment, LinkConversation, LinkMessage, LinkNotif, LinkNotifAction, LinkTransfer,
+    PanelFocus,
+};
 
 use crate::{app::App, events::AppEvent};
 
@@ -27,9 +30,17 @@ pub enum LinkEvent {
     Event(Value),
     /// The answer to a command: (what it was for, the answer).
     Reply(&'static str, Value),
+    /// New laptop clipboard text (automatic clipboard).
+    Clipboard(String),
 }
 
 pub fn socket() -> PathBuf {
+    // The same override the daemon takes (tests, a second daemon).
+    if let Ok(p) = std::env::var("EDEX_LINK_SOCKET") {
+        if !p.is_empty() {
+            return p.into();
+        }
+    }
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(runtime).join("edex-link.sock")
 }
@@ -39,6 +50,9 @@ type Job = (&'static str, Value);
 #[derive(Default)]
 pub struct Link {
     jobs: Option<mpsc::Sender<Job>>,
+    /// The last clipboard text that crossed (either way), so the watcher doesn't echo it.
+    clip_last: Arc<Mutex<String>>,
+    clip_watch: bool,
 }
 
 fn send_app(tx: &Arc<Mutex<channel::Sender<AppEvent>>>, ev: LinkEvent) {
@@ -67,6 +81,13 @@ pub fn opened(app: &mut App) {
 
 /// Turn the daemon on or off (`systemctl --user enable|disable --now edex-linkd`).
 pub fn set_enabled(app: &mut App, on: bool) {
+    app.state.link.enabled = on;
+    if on {
+        write_daemon_env(&app.config.link);
+        check_kdeconnect(app);
+    } else {
+        app.state.link.kde_prompt = false;
+    }
     let verb = if on { "enable" } else { "disable" };
     match std::process::Command::new("systemctl")
         .args(["--user", verb, "--now", "edex-linkd.service"])
@@ -83,8 +104,179 @@ pub fn set_enabled(app: &mut App, on: bool) {
     }
 }
 
+/// Where the daemon's environment file goes (`EnvironmentFile=-%E/edex-link/daemon.env`).
+pub fn daemon_env_path() -> PathBuf {
+    let config = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| format!("{}/.config", std::env::var("HOME").unwrap_or_default()));
+    PathBuf::from(config).join("edex-link/daemon.env")
+}
+
+/// Write the daemon's settings (port, download folder, disabled links); true when the file
+/// changed.
+pub fn write_daemon_env(cfg: &settings::config::Link) -> bool {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let text = cfg.daemon_env(&home);
+    let path = daemon_env_path();
+    if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
+        return false;
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match std::fs::write(&path, text) {
+        Ok(()) => true,
+        Err(e) => {
+            warn!("link: cannot write {}: {e}", path.display());
+            false
+        }
+    }
+}
+
+/// Settings → eDEX Link changed: rewrite the daemon's environment, and restart it when that
+/// changed while it runs.
+pub fn settings_changed(app: &mut App) {
+    if write_daemon_env(&app.config.link) && app.config.link.enabled {
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "try-restart", "edex-linkd.service"])
+            .status();
+        info!("link: daemon settings changed, restarted edex-linkd");
+    }
+    clip_watch(app);
+}
+
+/// The KDE Connect daemon's autostart entry name.
+const KDE_AUTOSTART: &str = "org.kde.kdeconnect.daemon.desktop";
+
+/// KDE Connect starts with the session: its autostart entry exists in a system autostart dir
+/// (or the user's) and the user's copy doesn't hide it.
+pub fn kdeconnect_autostarts(system_dirs: &[PathBuf], user_dir: &std::path::Path) -> bool {
+    let hidden = |text: &str| {
+        text.lines().any(|l| {
+            let l = l.trim().replace(' ', "");
+            l.eq_ignore_ascii_case("Hidden=true") || l.eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false")
+        })
+    };
+    if let Ok(text) = std::fs::read_to_string(user_dir.join(KDE_AUTOSTART)) {
+        return !hidden(&text);
+    }
+    system_dirs.iter().any(|d| {
+        std::fs::read_to_string(d.join(KDE_AUTOSTART)).is_ok_and(|t| !hidden(&t))
+    })
+}
+
+fn user_autostart_dir() -> PathBuf {
+    daemon_env_path()
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|c| c.join("autostart"))
+        .unwrap_or_else(|| PathBuf::from("/nonexistent"))
+}
+
+fn system_autostart_dirs() -> Vec<PathBuf> {
+    std::env::var("XDG_CONFIG_DIRS")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/etc/xdg".into())
+        .split(':')
+        .map(|d| PathBuf::from(d).join("autostart"))
+        .collect()
+}
+
+fn kdeconnect_running() -> bool {
+    std::process::Command::new("pgrep")
+        .args(["-x", "kdeconnectd"])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Ask once whether to turn off KDE Connect when it runs or autostarts next to eDEX Link.
+pub fn check_kdeconnect(app: &mut App) {
+    if !app.config.link.kdeconnect.is_empty() || app.state.link.kde_prompt {
+        return;
+    }
+    if kdeconnect_running() || kdeconnect_autostarts(&system_autostart_dirs(), &user_autostart_dir())
+    {
+        info!("link: KDE Connect runs too; asking whether to turn it off");
+        app.state.link.kde_prompt = true;
+    }
+}
+
+/// Hide KDE Connect's autostart for this user (a `Hidden=true` override) and stop it.
+pub fn disable_kdeconnect(user_dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(user_dir)?;
+    std::fs::write(
+        user_dir.join(KDE_AUTOSTART),
+        "[Desktop Entry]\n# eDEX Link replaces KDE Connect (Settings → Bluetooth → eDEX Link).\nType=Application\nName=KDE Connect\nHidden=true\n",
+    )
+}
+
+/// Laptop clipboard → phone while `clipboard_auto` is on: `wl-paste --watch` hands each new
+/// text selection over (NUL-separated); the text that just came from the phone isn't echoed.
+fn clip_watch(app: &mut App) {
+    if app.link.clip_watch || !app.config.link.enabled || !app.config.link.clipboard_auto {
+        return;
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return;
+    }
+    app.link.clip_watch = true;
+    let last = app.link.clip_last.clone();
+    let tx = app.tx.clone();
+    std::thread::Builder::new()
+        .name("link-clip".into())
+        .spawn(move || {
+            let child = std::process::Command::new("wl-paste")
+                .args([
+                    "--type",
+                    "text",
+                    "--watch",
+                    "sh",
+                    "-c",
+                    "cat; printf '\\0'",
+                ])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            let Ok(mut child) = child else {
+                warn!("link: wl-paste --watch is not available; no automatic clipboard");
+                return;
+            };
+            let Some(out) = child.stdout.take() else {
+                return;
+            };
+            let mut r = BufReader::new(out);
+            let mut buf = Vec::new();
+            while r.read_until(0, &mut buf).is_ok_and(|n| n > 0) {
+                if buf.last() == Some(&0) {
+                    buf.pop();
+                }
+                let text = String::from_utf8_lossy(&buf).trim_end_matches('\n').to_string();
+                buf.clear();
+                let fresh = last.lock().is_ok_and(|mut l| {
+                    let fresh = !text.is_empty() && *l != text && text.len() <= 256 * 1024;
+                    if fresh {
+                        *l = text.clone();
+                    }
+                    fresh
+                });
+                if fresh {
+                    send_app(&tx, LinkEvent::Clipboard(text));
+                }
+            }
+        })
+        .ok();
+}
+
 /// Start following the daemon (once).
 pub fn start(app: &mut App) {
+    app.state.link.enabled = app.config.link.enabled;
+    if app.config.link.enabled {
+        write_daemon_env(&app.config.link);
+        check_kdeconnect(app);
+        clip_watch(app);
+    }
     if app.link.jobs.is_some() {
         return;
     }
@@ -176,6 +368,15 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: LinkEvent)
         }
         LinkEvent::Event(v) => on_daemon_event(app, platform, v),
         LinkEvent::Reply(what, v) => on_reply(app, what, v),
+        LinkEvent::Clipboard(text) => {
+            if app.config.link.clipboard_auto && app.state.link.link.is_some() {
+                job(
+                    app,
+                    "clip.auto",
+                    json!({"cmd": "send", "t": "clip.set", "b": {"text": text, "time": now_ms()}}),
+                );
+            }
+        }
     }
     app.mark_canvas_dirty();
     app.mark_overlay_dirty();
@@ -196,6 +397,14 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
         "paired" | "pair.closed" | "unpaired" => {
             app.state.link.pairing_uri = None;
             app.state.link.sas = None;
+            if ev == "paired" {
+                check_kdeconnect(app);
+            }
+            if ev == "unpaired" {
+                app.state.link.notifications.clear();
+                app.state.link.transfers.clear();
+                app.state.link.device = None;
+            }
             refresh(app);
         }
         "phone" => {
@@ -203,15 +412,72 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
             let b = &v["b"];
             match t {
                 "status.battery" => {
+                    let before = app.state.link.battery;
                     app.state.link.battery = b["level"]
                         .as_u64()
                         .map(|lv| (lv as u8, b["charging"] == true));
+                    if app.config.link.low_battery_toast
+                        && battery_went_low(before, app.state.link.battery)
+                    {
+                        let lv = app.state.link.battery.map(|b| b.0).unwrap_or(0);
+                        let name = app.state.link.paired.clone().unwrap_or_else(|| "Phone".into());
+                        notify(app, platform, "eDEX Link", &format!("{name} battery low"), &format!("{lv}% left"));
+                    }
                 }
-                "notif.posted" if b["silent"] != true && b["ongoing"] != true => {
-                    let source = b["app"].as_str().unwrap_or("Phone").to_string();
-                    let title = b["title"].as_str().unwrap_or_default().to_string();
-                    let text = b["text"].as_str().unwrap_or_default().to_string();
-                    notify(app, platform, &source, &title, &text);
+                "status.device" => {
+                    app.state.link.device = Some(ui::state::LinkDevice {
+                        network: b["network"].as_str().unwrap_or_default().into(),
+                        signal: b["signal"].as_u64().map(|n| n.min(4) as u8),
+                        carrier: b["carrier"].as_str().unwrap_or_default().into(),
+                        dnd: b["dnd"] == true,
+                        ringer: b["ringer"].as_str().unwrap_or_default().into(),
+                    });
+                }
+                "notif.posted" => {
+                    let n = parse_notif(b);
+                    if app.config.link.notif_blocked(&n.pkg, &n.app) {
+                        return;
+                    }
+                    let fresh = !app.state.link.notifications.iter().any(|x| x.key == n.key);
+                    let toast = fresh && b["silent"] != true && b["ongoing"] != true;
+                    if b["ongoing"] != true {
+                        let list = &mut app.state.link.notifications;
+                        list.retain(|x| x.key != n.key);
+                        list.insert(0, n.clone());
+                        list.truncate(50);
+                    }
+                    if toast {
+                        let source = if n.app.is_empty() { "Phone".to_string() } else { n.app.clone() };
+                        notify(app, platform, &source, &n.title, &n.text);
+                    }
+                }
+                "notif.removed" => {
+                    let key = b["key"].as_str().unwrap_or_default();
+                    app.state.link.notifications.retain(|n| n.key != key);
+                    if app.state.link.notif_reply.as_deref() == Some(key) {
+                        app.state.link.notif_reply = None;
+                    }
+                }
+                "media.state" => {
+                    app.state.link.media = b["sessions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|m| ui::state::LinkMedia {
+                            id: m["id"].as_str().unwrap_or_default().into(),
+                            app: m["app"].as_str().unwrap_or_default().into(),
+                            title: m["title"].as_str().unwrap_or_default().into(),
+                            artist: m["artist"].as_str().unwrap_or_default().into(),
+                            playing: m["playing"] == true,
+                        })
+                        .collect();
+                }
+                "find.state" => app.state.link.ringing = b["ringing"] == true,
+                "clip.set" => {
+                    // From the phone (the daemon put it on the clipboard): don't send it back.
+                    if let (Some(t), Ok(mut last)) = (b["text"].as_str(), app.link.clip_last.lock()) {
+                        *last = t.to_string();
+                    }
                 }
                 "find.ring" => {
                     app.state.link.status = "the phone is looking for this laptop".into()
@@ -223,18 +489,52 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
                         .unwrap_or("Unknown caller")
                         .to_string();
                     notify(app, platform, "Phone", "Incoming call", &who);
+                    if app.config.link.call_pause_media
+                        && app.state.media.as_ref().is_some_and(|m| m.playing)
+                    {
+                        crate::desktop::pause_media(app);
+                    }
                 }
                 _ => {}
             }
         }
+        "file.incoming" | "file.sending" | "file.progress" => {
+            let id = v["xfer_id"].as_str().unwrap_or_default().to_string();
+            let size = v["size"].as_u64().unwrap_or(0);
+            let done = v["received"].as_u64().or(v["offset"].as_u64()).unwrap_or(0);
+            let list = &mut app.state.link.transfers;
+            match list.iter_mut().find(|t| t.id == id) {
+                Some(t) => {
+                    t.done = done.max(t.done);
+                    if size > 0 {
+                        t.size = size;
+                    }
+                }
+                None => list.push(LinkTransfer {
+                    id,
+                    name: v["name"]
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| "file".into()),
+                    size,
+                    done,
+                    incoming: ev == "file.incoming",
+                }),
+            }
+        }
         "file.received" => {
+            end_transfer(app, &v);
             let path = v["path"].as_str().unwrap_or_default().to_string();
             app.state.link.status =
                 format!("received {}", path.rsplit('/').next().unwrap_or(&path));
             notify(app, platform, "eDEX Link", "File from the phone", &path);
         }
-        "file.sent" => app.state.link.status = "file sent to the phone".into(),
-        "file.failed" | "file.rejected" => {
+        "file.sent" => {
+            end_transfer(app, &v);
+            app.state.link.status = "file sent to the phone".into()
+        }
+        "file.failed" | "file.rejected" | "file.cancelled" => {
+            end_transfer(app, &v);
             app.state.link.status = "the file transfer failed".into()
         }
         "texts.state" => {
@@ -275,13 +575,8 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
                 .map(|c| c.id.clone());
             // Google sends a message again on every status change (sending, sent, delivered,
             // read), and a message sent from here first under a temporary id: one entry each.
-            let msg = LinkMessage {
-                id: m["id"].as_str().unwrap_or_default().into(),
-                tmp_id: m["tmp_id"].as_str().unwrap_or_default().into(),
-                text: text.clone(),
-                from_me,
-                time: m["time"].as_i64().unwrap_or(0),
-            };
+            let msg = parse_message(m);
+            load_images(app, std::slice::from_ref(&msg));
             let seen = app
                 .state
                 .link
@@ -369,21 +664,30 @@ fn on_reply(app: &mut App, what: &str, v: Value) {
                 .collect();
             l.selected = selected_id.and_then(|id| l.conversations.iter().position(|c| c.id == id));
         }
-        "texts.messages" => {
-            let mut msgs: Vec<LinkMessage> = v["items"]
+        "texts.messages" | "texts.older" => {
+            let msgs: Vec<LinkMessage> = v["items"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|m| LinkMessage {
-                    id: m["id"].as_str().unwrap_or_default().into(),
-                    tmp_id: m["tmp_id"].as_str().unwrap_or_default().into(),
-                    text: m["text"].as_str().unwrap_or_default().into(),
-                    from_me: m["from_me"] == true,
-                    time: m["time"].as_i64().unwrap_or(0),
-                })
+                .map(parse_message)
                 .collect();
-            msgs.sort_by_key(|m| m.time);
-            l.messages = msgs;
+            l.more = v["more"] == true;
+            l.cursor = v["cursor"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| v["cursor"].as_i64().map(|c| c.to_string()));
+            if what == "texts.older" {
+                l.loading_older = false;
+                let added = merge_older(&mut l.messages, msgs.clone());
+                // Keep the view where it was: the new rows are above.
+                l.scroll += added;
+            } else {
+                let mut msgs = msgs.clone();
+                msgs.sort_by_key(|m| m.time);
+                l.messages = msgs;
+                l.scroll = 0;
+            }
+            load_images(app, &msgs);
         }
         "texts.pair" => {
             if v["ok"] != true {
@@ -403,6 +707,8 @@ fn on_reply(app: &mut App, what: &str, v: Value) {
         }
         "find.ring" => {}
         "clip" => l.status = "clipboard sent to the phone".into(),
+        "clip.auto" | "notif.dismiss" => {}
+        "notif.action" => l.status = "sent to the phone".into(),
         "file" => l.status = "sending the file…".into(),
         _ => {}
     }
@@ -439,6 +745,10 @@ pub fn click(app: &mut App, platform: &mut Platform<AppEvent>, a: LinkAction) {
         LinkAction::Conversation(i) => {
             app.state.link.selected = Some(i);
             app.state.link.messages.clear();
+            app.state.link.scroll = 0;
+            app.state.link.more = false;
+            app.state.link.cursor = None;
+            app.state.link.loading_older = false;
             if let Some(c) = app.state.link.conversations.get(i) {
                 job(
                     app,
@@ -456,8 +766,78 @@ pub fn click(app: &mut App, platform: &mut Platform<AppEvent>, a: LinkAction) {
             app.focus_canvas(platform);
         }
         LinkAction::Send => send_reply(app),
-        LinkAction::Area => {}
+        LinkAction::Area | LinkAction::Thread => {}
         LinkAction::PairTexts => pair_texts(app),
+        LinkAction::Older => older(app),
+        LinkAction::OpenAttachment(mi, ai) => {
+            if let Some(p) = app
+                .state
+                .link
+                .messages
+                .get(mi)
+                .and_then(|m| m.attachments.get(ai))
+                .and_then(|a| a.path.clone())
+            {
+                ui::filesystem::open_external(std::path::Path::new(&p));
+            }
+        }
+        LinkAction::NotifDismiss(i) => {
+            if i < app.state.link.notifications.len() {
+                let n = app.state.link.notifications.remove(i);
+                if app.state.link.notif_reply.as_deref() == Some(n.key.as_str()) {
+                    app.state.link.notif_reply = None;
+                }
+                job(
+                    app,
+                    "notif.dismiss",
+                    json!({"cmd": "send", "t": "notif.dismiss", "b": {"key": n.key}}),
+                );
+            }
+        }
+        LinkAction::NotifAction(i, j) => {
+            let Some(n) = app.state.link.notifications.get(i).cloned() else {
+                return;
+            };
+            let Some(a) = n.actions.get(j) else {
+                return;
+            };
+            if a.input {
+                app.state.link.notif_reply = Some(n.key.clone());
+                app.state.focus = PanelFocus::Link;
+                app.focus_canvas(platform);
+            } else {
+                job(
+                    app,
+                    "notif.action",
+                    json!({"cmd": "send", "t": "notif.action", "b": {"key": n.key, "action": a.id, "text": null}}),
+                );
+            }
+        }
+        LinkAction::CancelReply => app.state.link.notif_reply = None,
+        LinkAction::BluetoothOn => {
+            app.system.send(system::SysRequest::BluetoothPower(true));
+            app.state.status.bluetooth_on = true;
+            app.state.link.bt_adapter = Some(true);
+        }
+        LinkAction::KdeOff => {
+            app.state.link.kde_prompt = false;
+            app.config.link.kdeconnect = "off".into();
+            app.commit_config(platform, false);
+            match disable_kdeconnect(&user_autostart_dir()) {
+                Ok(()) => {
+                    let _ = std::process::Command::new("pkill")
+                        .args(["-x", "kdeconnectd"])
+                        .status();
+                    app.state.link.status = "KDE Connect turned off".into();
+                }
+                Err(e) => app.state.link.status = format!("KDE Connect: {e}"),
+            }
+        }
+        LinkAction::KdeKeep => {
+            app.state.link.kde_prompt = false;
+            app.config.link.kdeconnect = "keep".into();
+            app.commit_config(platform, false);
+        }
     }
     app.mark_canvas_dirty();
     app.mark_overlay_dirty();
@@ -516,6 +896,29 @@ fn same_message(a: &LinkMessage, b: &LinkMessage) -> bool {
 fn send_reply(app: &mut App) {
     let l = &mut app.state.link;
     let text = l.input.trim().to_string();
+    // Replying to a phone notification (its RemoteInput action).
+    if let Some(key) = l.notif_reply.clone() {
+        let action = l
+            .notifications
+            .iter()
+            .find(|n| n.key == key)
+            .and_then(|n| n.actions.iter().find(|a| a.input))
+            .map(|a| a.id.clone());
+        if text.is_empty() {
+            return;
+        }
+        l.notif_reply = None;
+        l.input.clear();
+        l.caret = 0;
+        if let Some(action) = action {
+            job(
+                app,
+                "notif.action",
+                json!({"cmd": "send", "t": "notif.action", "b": {"key": key, "action": action, "text": text}}),
+            );
+        }
+        return;
+    }
     let Some(conv) = l
         .selected
         .and_then(|i| l.conversations.get(i))
@@ -580,6 +983,134 @@ pub fn send_files(app: &mut App, paths: &[PathBuf]) {
     }
 }
 
+/// One message from the daemon (texts.message / texts.messages items).
+fn parse_message(m: &Value) -> LinkMessage {
+    LinkMessage {
+        id: m["id"].as_str().unwrap_or_default().into(),
+        tmp_id: m["tmp_id"].as_str().unwrap_or_default().into(),
+        text: m["text"].as_str().unwrap_or_default().into(),
+        from_me: m["from_me"] == true,
+        time: m["time"].as_i64().unwrap_or(0),
+        attachments: m["attachments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| LinkAttachment {
+                name: a["name"].as_str().unwrap_or_default().into(),
+                mime: a["mime"].as_str().unwrap_or_default().into(),
+                size: a["size"].as_u64().unwrap_or(0),
+                path: a["path"]
+                    .as_str()
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string),
+            })
+            .collect(),
+    }
+}
+
+fn parse_notif(b: &Value) -> LinkNotif {
+    LinkNotif {
+        key: b["key"].as_str().unwrap_or_default().into(),
+        pkg: b["pkg"].as_str().unwrap_or_default().into(),
+        app: b["app"].as_str().unwrap_or_default().into(),
+        title: b["title"].as_str().unwrap_or_default().into(),
+        text: b["text"].as_str().unwrap_or_default().into(),
+        time: b["time"].as_i64().unwrap_or(0),
+        actions: b["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| LinkNotifAction {
+                id: a["id"].as_str().unwrap_or_default().into(),
+                title: a["title"].as_str().unwrap_or_default().into(),
+                input: a["input"] == true,
+            })
+            .collect(),
+    }
+}
+
+/// Decode the image attachments (by their local copies) into `ShellState::icons`.
+fn load_images(app: &mut App, msgs: &[LinkMessage]) {
+    for a in msgs.iter().flat_map(|m| &m.attachments) {
+        if let (Some(key), Some(path)) = (a.image_key(), &a.path) {
+            app.icons.request(
+                &key,
+                crate::icons::IconSource::File(PathBuf::from(path)),
+                720,
+            );
+        }
+    }
+}
+
+/// Put older messages in front, skipping ones already held; returns how many were added.
+fn merge_older(have: &mut Vec<LinkMessage>, mut older: Vec<LinkMessage>) -> usize {
+    older.retain(|m| !have.iter().any(|h| same_message(h, m)));
+    older.sort_by_key(|m| m.time);
+    let n = older.len();
+    older.append(have);
+    *have = older;
+    n
+}
+
+/// Ask for the messages before the oldest one shown.
+fn older(app: &mut App) {
+    let l = &mut app.state.link;
+    if l.loading_older || !l.more {
+        return;
+    }
+    let Some(conv) = l
+        .selected
+        .and_then(|i| l.conversations.get(i))
+        .map(|c| c.id.clone())
+    else {
+        return;
+    };
+    l.loading_older = true;
+    let before = l.messages.first().map(|m| m.time);
+    let cursor = l.cursor.clone();
+    job(
+        app,
+        "texts.older",
+        json!({"cmd": "texts.messages", "conversation": conv, "limit": 40, "cursor": cursor, "before": before}),
+    );
+}
+
+/// The wheel over the thread: back through the messages; near the top, ask for older ones.
+pub fn scroll(app: &mut App, lines: i32) {
+    let l = &mut app.state.link;
+    if l.selected.is_none() {
+        return;
+    }
+    let max = l.messages.len().saturating_sub(1);
+    // Wheel up (negative) goes back in time.
+    l.scroll = (l.scroll as i64 - lines as i64).clamp(0, max as i64) as usize;
+    if l.scroll + 3 >= l.messages.len() && l.more {
+        older(app);
+    }
+    app.mark_canvas_dirty();
+    app.mark_overlay_dirty();
+}
+
+/// A transfer ended (sent, received, failed): drop it from the list.
+fn end_transfer(app: &mut App, v: &Value) {
+    let id = v["xfer_id"].as_str().unwrap_or_default();
+    let list = &mut app.state.link.transfers;
+    if id.is_empty() {
+        // Old daemons don't name the transfer: the oldest one ended.
+        if !list.is_empty() {
+            list.remove(0);
+        }
+    } else {
+        list.retain(|t| t.id != id);
+    }
+}
+
+/// The battery crossed into "low" (≤ 15 %, not charging).
+fn battery_went_low(before: Option<(u8, bool)>, now: Option<(u8, bool)>) -> bool {
+    let low = |b: Option<(u8, bool)>| b.is_some_and(|(lv, c)| lv <= 15 && !c);
+    low(now) && !low(before)
+}
+
 fn clipboard_text() -> Result<String, String> {
     let out = std::process::Command::new("wl-paste")
         .args(["--no-newline", "--type", "text"])
@@ -617,5 +1148,69 @@ mod tests {
         assert!(same_message(&m("tmp_5", "tmp_5"), &m("9", "tmp_5")));
         assert!(!same_message(&m("1", ""), &m("2", "")));
         assert!(!same_message(&m("", ""), &m("", "")));
+    }
+
+    fn msg(id: &str, time: i64) -> LinkMessage {
+        LinkMessage {
+            id: id.into(),
+            time,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn older_messages_go_in_front_once() {
+        let mut have = vec![msg("3", 30), msg("4", 40)];
+        let added = merge_older(&mut have, vec![msg("2", 20), msg("3", 30), msg("1", 10)]);
+        assert_eq!(added, 2);
+        let ids: Vec<&str> = have.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["1", "2", "3", "4"]);
+    }
+
+    #[test]
+    fn messages_with_attachments_parse() {
+        let m = parse_message(&json!({"id": "9", "text": "look", "from_me": false, "time": 5,
+            "attachments": [{"name": "cat.jpg", "mime": "image/jpeg", "size": 1200, "path": "/tmp/cat.jpg"},
+                            {"name": "doc.pdf", "mime": "application/pdf", "size": 9, "path": null}]}));
+        assert_eq!(m.attachments.len(), 2);
+        assert!(m.attachments[0].is_image());
+        assert_eq!(m.attachments[0].image_key().as_deref(), Some("link-att:/tmp/cat.jpg"));
+        assert_eq!(m.attachments[1].path, None);
+        assert_eq!(m.attachments[1].image_key(), None);
+    }
+
+    #[test]
+    fn low_battery_only_on_the_way_down() {
+        assert!(battery_went_low(Some((16, false)), Some((15, false))));
+        assert!(battery_went_low(None, Some((10, false))));
+        assert!(!battery_went_low(Some((14, false)), Some((13, false))));
+        assert!(!battery_went_low(Some((16, false)), Some((15, true))));
+        assert!(!battery_went_low(Some((40, false)), Some((39, false))));
+    }
+
+    #[test]
+    fn kdeconnect_detection() {
+        let dir = tempfile::tempdir().unwrap();
+        let sys = dir.path().join("xdg/autostart");
+        let user = dir.path().join("config/autostart");
+        std::fs::create_dir_all(&sys).unwrap();
+        let dirs = vec![sys.clone()];
+        // Not installed.
+        assert!(!kdeconnect_autostarts(&dirs, &user));
+        // The system entry: it autostarts.
+        std::fs::write(
+            sys.join(KDE_AUTOSTART),
+            "[Desktop Entry]\nType=Application\nExec=/usr/bin/kdeconnectd\n",
+        )
+        .unwrap();
+        assert!(kdeconnect_autostarts(&dirs, &user));
+        // "Turn off": the user override hides it.
+        disable_kdeconnect(&user).unwrap();
+        assert!(!kdeconnect_autostarts(&dirs, &user));
+        let text = std::fs::read_to_string(user.join(KDE_AUTOSTART)).unwrap();
+        assert!(text.contains("Hidden=true"));
+        // A user copy without Hidden still autostarts.
+        std::fs::write(user.join(KDE_AUTOSTART), "[Desktop Entry]\nType=Application\n").unwrap();
+        assert!(kdeconnect_autostarts(&dirs, &user));
     }
 }
