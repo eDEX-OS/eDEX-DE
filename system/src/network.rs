@@ -106,7 +106,7 @@ pub fn query(r: &dyn CommandRunner, rescan: bool) -> NetworkState {
             if c.kind == "vpn" || c.kind == "wireguard" {
                 let mut c = c;
                 if c.kind == "wireguard" {
-                    c.wg_public_key = wireguard_public_key(r, &c.name).unwrap_or_default();
+                    c.wg_public_key = wireguard_public_key(r, &c.key()).unwrap_or_default();
                 }
                 st.vpn_connections.push(c);
             } else {
@@ -170,7 +170,13 @@ pub fn wifi_connect(r: &dyn CommandRunner, ssid: &str, password: Option<&str>) -
     if let Some(p) = password {
         args.extend(["password", p]);
     }
-    r.run_ok("nmcli", &args).map(|_| ())
+    // The error quotes the command line, which is shown on screen: keep the password out of it.
+    r.run_ok("nmcli", &args)
+        .map(|_| ())
+        .map_err(|e| match password {
+            Some(p) if !p.is_empty() => anyhow!("{}", format!("{e:#}").replace(p, "********")),
+            _ => e,
+        })
 }
 
 impl Connection {
@@ -224,7 +230,9 @@ pub fn airplane(r: &dyn CommandRunner, on: bool) -> Result<()> {
 }
 
 /// Public key of a WireGuard connection (derived from its private key, which stays in NM).
-pub fn wireguard_public_key(r: &dyn CommandRunner, name: &str) -> Option<String> {
+/// `key` is the profile's UUID or name: by name, two tunnels with one name printed both private
+/// keys and the public key came out empty.
+pub fn wireguard_public_key(r: &dyn CommandRunner, key: &str) -> Option<String> {
     let private = r
         .run_ok(
             "nmcli",
@@ -234,7 +242,8 @@ pub fn wireguard_public_key(r: &dyn CommandRunner, name: &str) -> Option<String>
                 "wireguard.private-key",
                 "connection",
                 "show",
-                name,
+                selector(key),
+                key,
             ],
         )
         .ok()?;
@@ -443,7 +452,7 @@ pub fn vpn_import(r: &dyn CommandRunner, path: &str) -> Result<String> {
     } else {
         let taken: Vec<String> = r
             .run("nmcli", &["-t", "-f", "NAME", "connection", "show"])
-            .map(|o| o.stdout.lines().map(|l| l.replace("\\:", ":")).collect())
+            .map(|o| o.stdout.lines().map(|l| split_terse(l).join(":")).collect())
             .unwrap_or_default();
         let iface = interface_name(&display, &taken);
         let conf = std::fs::read_to_string(src)?;
@@ -602,6 +611,39 @@ mod tests {
         assert!(s.networks[0].in_use);
         assert_eq!(s.networks[0].bssid, "AA:02");
         assert_eq!(s.active_ssid.as_deref(), Some("Home"));
+    }
+
+    #[test]
+    fn wrong_wifi_password_is_not_shown_in_the_error() {
+        let r = FakeRunner::default().with_status("nmcli", 4, "");
+        let e = wifi_connect(&r, "Home", Some("s3cr:t\\pw")).unwrap_err();
+        let text = format!("{e:#}");
+        assert!(!text.contains("s3cr"), "{text}");
+        assert!(text.contains("connect Home password ********"), "{text}");
+        // The real password still reaches nmcli.
+        assert_eq!(
+            r.calls(),
+            ["nmcli device wifi connect Home password s3cr:t\\pw"]
+        );
+    }
+
+    #[test]
+    fn wireguard_public_key_is_read_by_uuid() {
+        let uuid = "11111111-2222-3333-4444-555555555555";
+        let r = FakeRunner::default()
+            .with(
+                &format!("nmcli -s -g wireguard.private-key connection show uuid {uuid}"),
+                "PRIVATE=\n",
+            )
+            .with("wg pubkey", "PUBLIC=\n");
+        assert_eq!(wireguard_public_key(&r, uuid).as_deref(), Some("PUBLIC="));
+        let r = FakeRunner::default()
+            .with(
+                "nmcli -s -g wireguard.private-key connection show id wg0",
+                "PRIVATE=\n",
+            )
+            .with("wg pubkey", "PUBLIC=\n");
+        assert_eq!(wireguard_public_key(&r, "wg0").as_deref(), Some("PUBLIC="));
     }
 
     #[test]
