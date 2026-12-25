@@ -3,6 +3,7 @@
 use platform::{KeyInput, Platform};
 use ui::{
     hit::{AeHit, HitTarget, SidebarItem, AE_CONTROLS},
+    overlays::ae_layout::SPLIT_RAIL,
     state::{AeBlock, AeRow, AeScreen},
 };
 use xkbcommon::xkb::keysyms as ks;
@@ -32,6 +33,45 @@ pub fn sidebar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: Sid
     }
     app.mark_overlay_dirty();
     app.mark_canvas_dirty();
+}
+
+/// Char index of the message box under (`x`, `y`) when the box was drawn at `rect` (same wrapping
+/// and scrolling as the drawing, so the caret lands where the click was).
+pub fn caret_at(
+    ae: &ui::state::AetherisView,
+    metrics: &ui::layout::Metrics,
+    rect: ui::geometry::Rect,
+    x: f64,
+    y: f64,
+) -> usize {
+    let cw = ui::widgets::char_w(metrics);
+    let comp = ui::overlays::aetheris::composer_layout(&ae.input, ae.caret, rect.w, cw);
+    ui::overlays::aetheris::composer_index_at(
+        &comp,
+        x as f32 - rect.x,
+        y as f32 - rect.y,
+        metrics.line,
+        cw,
+    )
+}
+
+/// A click in the message box of the Aetheris window or the left sidebar's Aetheris tab: focus it
+/// with the caret under the pointer (the box is on an overlay surface, found in its hit map).
+pub fn overlay_input_click(app: &mut App, platform: &mut Platform<AppEvent>, x: f64, y: f64) {
+    let target = HitTarget::Sidebar(SidebarItem::AeInput);
+    let rect = app
+        .outputs
+        .iter()
+        .filter_map(|o| o.overlay)
+        .filter_map(|s| app.hits.get(&s))
+        .filter_map(|h| h.rect_of(target))
+        .find(|r| r.contains(x as f32, y as f32));
+    // Before `sidebar_click` moves the caret: the layout's scroll follows the current caret.
+    let at = rect.map(|r| caret_at(&app.state.ae, &app.state.metrics, r, x, y));
+    sidebar_click(app, platform, SidebarItem::AeInput);
+    if let Some(i) = at {
+        app.state.ae.caret = i;
+    }
 }
 
 /// A click on transcript block `i`: a turn line expands or collapses its turn, a thinking block
@@ -107,9 +147,20 @@ fn ae_click(app: &mut App, platform: &mut Platform<AppEvent>, h: AeHit) {
         AeHit::Control(i) => {
             if let Some(action) = AE_CONTROLS.get(i as usize) {
                 let thread = app.state.ae.thread.clone();
-                crate::aetheris::control(app, &thread, action);
+                if *action == "stop" {
+                    // A hard kill of the worker's process tree: asks first.
+                    crate::aetheris_control::ask_stop_agent(app, &thread);
+                } else {
+                    crate::aetheris::control(app, &thread, action);
+                }
             }
         }
+        AeHit::StopAetheris => crate::aetheris_control::run(app, "hold:stop"),
+        AeHit::ResumeAetheris => crate::aetheris_control::run(app, "hold:resume"),
+        AeHit::StopAllAgents => crate::aetheris_control::ask_stop_all(app),
+        AeHit::ReadNow => crate::aetheris_control::run(app, "read-now"),
+        AeHit::ConfirmYes => crate::aetheris_control::confirm(app),
+        AeHit::ConfirmNo => app.state.ae.confirm = None,
         AeHit::Usage => app.state.ae.usage_open = !app.state.ae.usage_open,
         AeHit::Worker(i) => crate::aetheris::select_thread(app, i),
         AeHit::InspectorOption(q, j) => {
@@ -124,9 +175,8 @@ fn ae_click(app: &mut App, platform: &mut Platform<AppEvent>, h: AeHit) {
             crate::aetheris::rebuild(app);
         }
         AeHit::ShowInTranscript => {
-            // Bring the selected call into view: scroll so its block sits mid-screen next time.
+            // Bring the selected call into view: scroll so its block sits mid-screen.
             if let Some(sel) = app.ae.toggles.selected.clone() {
-                let n = app.state.ae.blocks.len();
                 if let Some(pos) = app
                     .state
                     .ae
@@ -134,9 +184,9 @@ fn ae_click(app: &mut App, platform: &mut Platform<AppEvent>, h: AeHit) {
                     .iter()
                     .position(|b| matches!(b, AeBlock::Tool { call_id, .. } if *call_id == sel))
                 {
-                    // A rough estimate: blocks after it times a typical height.
-                    app.state.ae.scroll = ((n - pos) as f32 * app.state.metrics.line * 2.0)
-                        .min(app.state.ae.scroll_max.get());
+                    if let Some(s) = ui::overlays::ae::scroll_to_block(&app.state.ae, pos) {
+                        app.state.ae.scroll = s;
+                    }
                 }
             }
         }
@@ -148,6 +198,104 @@ fn ae_click(app: &mut App, platform: &mut Platform<AppEvent>, h: AeHit) {
         }
         AeHit::Jump => toggle_jump(app),
         AeHit::RailArea | AeHit::InspectorArea => {}
+        // Handled on press with the pointer position (`splitter_press`).
+        AeHit::Splitter(_) => {}
+    }
+}
+
+/// A column drag of the wide window: where it started, and the last press on a handle (for the
+/// double-click that resets a width, like the web app's splitter).
+#[derive(Default)]
+pub struct SplitDrag {
+    start_x: f32,
+    start_w: f32,
+    last_press: Option<(u8, std::time::Instant)>,
+}
+
+const SPLIT_DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// A press on column handle `id` at window x `x`: starts a drag, or (a second press within the
+/// double-click time) resets that column to its default width.
+pub fn splitter_press(app: &mut App, id: u8, x: f64) {
+    let now = std::time::Instant::now();
+    let double = app
+        .ae
+        .split
+        .last_press
+        .is_some_and(|(i, t)| i == id && now.duration_since(t) < SPLIT_DOUBLE_CLICK);
+    if double {
+        app.ae.split.last_press = None;
+        app.state.ae.split_drag = None;
+        if id == SPLIT_RAIL {
+            app.state.ae.rail_w = None;
+        } else {
+            app.state.ae.insp_w = None;
+        }
+        save_widths(app);
+    } else {
+        app.ae.split.last_press = Some((id, now));
+        let (_, rail, insp) = app.state.ae.wide_cols.get();
+        app.ae.split.start_x = x as f32;
+        app.ae.split.start_w = if id == SPLIT_RAIL { rail } else { insp };
+        app.state.ae.split_drag = Some(id);
+    }
+    app.mark_overlay_dirty();
+}
+
+/// Pointer motion over the Aetheris window: drags a column, or tracks the handle under the
+/// pointer. Returns the cursor to show when a handle is involved.
+pub fn splitter_motion(app: &mut App, target: HitTarget, x: f64) -> Option<platform::Cursor> {
+    let ae = &mut app.state.ae;
+    if let Some(id) = ae.split_drag {
+        let (total, rail, insp) = ae.wide_cols.get();
+        let s = &app.ae.split;
+        let other = if id == SPLIT_RAIL { insp } else { rail };
+        let w = ui::overlays::ae_layout::dragged_width(
+            id, s.start_w, s.start_x, x as f32, total, other,
+        );
+        let slot = if id == SPLIT_RAIL {
+            &mut ae.rail_w
+        } else {
+            &mut ae.insp_w
+        };
+        if *slot != Some(w) {
+            *slot = Some(w);
+            app.mark_overlay_dirty();
+        }
+        return Some(platform::Cursor::ColResize);
+    }
+    let hover = match target {
+        HitTarget::Sidebar(SidebarItem::Ae(AeHit::Splitter(id))) => Some(id),
+        _ => None,
+    };
+    if ae.split_hover != hover {
+        ae.split_hover = hover;
+        app.mark_overlay_dirty();
+    }
+    hover.map(|_| platform::Cursor::ColResize)
+}
+
+/// The button went up: ends a column drag and remembers the widths. True when one was dragged.
+pub fn splitter_release(app: &mut App) -> bool {
+    if app.state.ae.split_drag.take().is_none() {
+        return false;
+    }
+    save_widths(app);
+    app.mark_overlay_dirty();
+    true
+}
+
+/// Store the dragged widths in the config (`[aetheris]`), so they survive a restart.
+fn save_widths(app: &mut App) {
+    let (rail, insp) = (app.state.ae.rail_w, app.state.ae.insp_w);
+    let a = &mut app.config.aetheris;
+    if a.rail_width == rail && a.inspector_width == insp {
+        return;
+    }
+    a.rail_width = rail;
+    a.inspector_width = insp;
+    if let Err(e) = settings::save(&app.opts.config_path, &app.config) {
+        tracing::warn!("cannot save config: {e:#}");
     }
 }
 
@@ -272,14 +420,59 @@ fn jump_key(app: &mut App, key: &KeyInput) -> bool {
 /// on its list). `false` when nothing can take it (the settings screen), so the caller puts it on
 /// the clipboard instead of claiming it was typed.
 pub fn paste(app: &mut App, text: &str) -> bool {
-    let ae = &mut app.state.ae;
+    let pasted = paste_into(&mut app.state.ae, text);
+    finish_paste(app, pasted)
+}
+
+/// Text pasted or dictated while the Aetheris app or the SUPER+A sidebar overlay is open (see
+/// [`overlay_paste_into`]).
+pub fn paste_overlay(app: &mut App, text: &str) -> bool {
+    let pasted = overlay_paste_into(&mut app.state, text);
+    finish_paste(app, pasted)
+}
+
+fn finish_paste(app: &mut App, pasted: Pasted) -> bool {
+    match pasted {
+        Pasted::Jump => {
+            crate::aetheris::rebuild(app);
+            true
+        }
+        Pasted::Composer => true,
+        Pasted::Refused => false,
+    }
+}
+
+/// The state part of [`paste_overlay`]: the full Aetheris app always takes text; the sidebar
+/// only on its Aetheris tab (its other tabs have no text field).
+pub fn overlay_paste_into(state: &mut ui::state::ShellState, text: &str) -> Pasted {
+    match state.overlay {
+        Some(ui::state::OverlayKind::AetherisApp) => paste_into(&mut state.ae, text),
+        Some(ui::state::OverlayKind::LeftSidebar) if sidebar_chat_tab(state) => {
+            paste_into(&mut state.ae, text)
+        }
+        _ => Pasted::Refused,
+    }
+}
+
+/// Where [`paste_into`] put the text.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Pasted {
+    /// The "Jump to…" query (the thread list needs a rebuild).
+    Jump,
+    /// The message box, at the caret.
+    Composer,
+    /// Nothing takes text (Settings screen, or not paired).
+    Refused,
+}
+
+/// The state part of [`paste`].
+pub fn paste_into(ae: &mut ui::state::AetherisView, text: &str) -> Pasted {
     if let Some(q) = ae.jump.as_mut() {
         q.push_str(text);
-        crate::aetheris::rebuild(app);
-        return true;
+        return Pasted::Jump;
     }
     if ae.screen == AeScreen::Settings || !ae.paired {
-        return false;
+        return Pasted::Refused;
     }
     ae.screen = AeScreen::Thread;
     let mut cur = crate::textedit::Cursor {
@@ -291,13 +484,16 @@ pub fn paste(app: &mut App, text: &str) -> bool {
     ae.anchor = cur.anchor;
     ae.editing = true;
     ae.scroll = 0.0;
-    true
+    Pasted::Composer
 }
 
 /// Escape inside the Aetheris app: closes "Jump to…", the usage panel or Settings first. True when
 /// used.
 pub fn escape(app: &mut App) -> bool {
     let ae = &mut app.state.ae;
+    if ae.confirm.take().is_some() {
+        return true;
+    }
     if ae.jump.is_some() {
         ae.jump = None;
         crate::aetheris::rebuild(app);
@@ -325,7 +521,8 @@ pub const WHEEL_PX: f32 = 36.0;
 /// Scroll the chat by `dy` pixels (positive = towards newer messages), linearly.
 pub fn scroll_chat(ae: &mut ui::state::AetherisView, dy: f32) {
     let max = ae.scroll_max.get().max(0.0);
-    ae.scroll = (ae.scroll - dy).clamp(0.0, max);
+    // From where it is drawn: after the transcript shrank, `scroll` may be past the end.
+    ae.scroll = (ae.scroll.min(max) - dy).clamp(0.0, max);
 }
 
 /// The wheel over the Aetheris app: the list, the settings form or the transcript, whichever
@@ -336,7 +533,8 @@ pub fn wheel(app: &mut App, platform: &mut Platform<AppEvent>, over: HitTarget, 
         HitTarget::Sidebar(S::Ae(AeHit::RailArea | AeHit::Row(_)))
         | HitTarget::Sidebar(S::AeThread(_)) => {
             let ae = &mut app.state.ae;
-            ae.rail_scroll = (ae.rail_scroll + px).clamp(0.0, ae.rail_scroll_max.get().max(0.0));
+            let max = ae.rail_scroll_max.get().max(0.0);
+            ae.rail_scroll = (ae.rail_scroll.min(max) + px).clamp(0.0, max);
         }
         HitTarget::Sidebar(S::Ae(AeHit::InspectorArea)) => {}
         HitTarget::FormArea | HitTarget::OverlayItem(_)
@@ -357,11 +555,144 @@ pub fn wheel(app: &mut App, platform: &mut Platform<AppEvent>, over: HitTarget, 
 
 /// Whether the left sidebar overlay is open on its Aetheris tab.
 pub fn sidebar_on_chat(app: &App) -> bool {
-    app.state.overlay == Some(ui::state::OverlayKind::LeftSidebar)
-        && app
-            .state
-            .look
-            .left_sidebar
-            .get(app.state.left_tab)
-            .is_some_and(|w| w == "aetheris")
+    app.state.overlay == Some(ui::state::OverlayKind::LeftSidebar) && sidebar_chat_tab(&app.state)
+}
+
+/// Whether the left sidebar's selected tab is the Aetheris chat.
+fn sidebar_chat_tab(state: &ui::state::ShellState) -> bool {
+    state
+        .look
+        .left_sidebar
+        .get(state.left_tab)
+        .is_some_and(|w| w == "aetheris")
+}
+
+#[cfg(test)]
+pub(crate) mod paste_tests {
+    use super::*;
+    use ui::state::{AetherisView, OverlayKind, ShellState};
+
+    fn paired() -> AetherisView {
+        AetherisView {
+            paired: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dictation_lands_in_the_message_box() {
+        // The full app or the sidebar's chat on its thread: at the caret, the box in focus.
+        let mut ae = paired();
+        ae.input = "Hi ".into();
+        ae.caret = 3;
+        assert_eq!(paste_into(&mut ae, "there."), Pasted::Composer);
+        assert_eq!((ae.input.as_str(), ae.caret), ("Hi there.", 9));
+        assert!(ae.editing);
+
+        // A narrow layout on its thread list: the conversation comes back on screen.
+        let mut ae = paired();
+        ae.screen = AeScreen::List;
+        assert_eq!(paste_into(&mut ae, "hello"), Pasted::Composer);
+        assert_eq!((ae.screen, ae.input.as_str()), (AeScreen::Thread, "hello"));
+
+        // "Jump to…" open: the query takes it.
+        let mut ae = paired();
+        ae.jump = Some("ma".into());
+        assert_eq!(paste_into(&mut ae, "in"), Pasted::Jump);
+        assert_eq!((ae.jump.as_deref(), ae.input.as_str()), (Some("main"), ""));
+
+        // Nothing to type into: refused, so the caller copies it to the clipboard.
+        let mut ae = paired();
+        ae.screen = AeScreen::Settings;
+        assert_eq!(paste_into(&mut ae, "x"), Pasted::Refused);
+        let mut ae = AetherisView::default();
+        assert_eq!(paste_into(&mut ae, "x"), Pasted::Refused);
+        assert!(ae.input.is_empty());
+    }
+
+    pub(crate) fn shell(overlay: OverlayKind) -> ShellState {
+        let mut s = ShellState::new(ui::theme::builtin_edex(), ui::layout::Metrics::default());
+        s.overlay = Some(overlay);
+        s.ae.paired = true;
+        s.look.left_sidebar = vec!["sysmon".into(), "aetheris".into(), "files".into()];
+        s
+    }
+
+    #[test]
+    fn dictation_into_the_full_app_lands_in_its_message_box() {
+        for wide in [true, false] {
+            let mut s = shell(OverlayKind::AetherisApp);
+            // A narrow window shows the thread list or the conversation, a wide one both.
+            if !wide {
+                s.ae.screen = AeScreen::List;
+            }
+            assert_eq!(
+                overlay_paste_into(&mut s, "Dictated words."),
+                Pasted::Composer
+            );
+            assert_eq!(s.ae.input, "Dictated words.");
+            assert_eq!(s.ae.screen, AeScreen::Thread);
+            assert!(s.ae.editing);
+        }
+    }
+
+    #[test]
+    fn dictation_into_the_sidebar_lands_in_its_message_box_on_the_chat_tab_only() {
+        let mut s = shell(OverlayKind::LeftSidebar);
+        s.left_tab = 1;
+        assert_eq!(overlay_paste_into(&mut s, "Hello."), Pasted::Composer);
+        assert_eq!((s.ae.input.as_str(), s.ae.caret), ("Hello.", 6));
+
+        // Another tab: no text field, so nothing is claimed as typed.
+        let mut s = shell(OverlayKind::LeftSidebar);
+        s.left_tab = 0;
+        assert_eq!(overlay_paste_into(&mut s, "Hello."), Pasted::Refused);
+        assert!(s.ae.input.is_empty());
+
+        // Any other overlay never writes into the Aetheris message box.
+        let mut s = shell(OverlayKind::Launcher);
+        assert_eq!(overlay_paste_into(&mut s, "Hello."), Pasted::Refused);
+        assert!(s.ae.input.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn click_in_message_box_puts_caret_under_pointer() {
+        let metrics = ui::layout::Metrics {
+            cell_w: 10.0,
+            term_font: 14.0,
+            ..Default::default()
+        };
+        let cw = ui::widgets::char_w(&metrics);
+        let ae = ui::state::AetherisView {
+            input: "hello world".into(),
+            caret: 11,
+            ..Default::default()
+        };
+        let r = ui::geometry::Rect::new(100.0, 500.0, 400.0, 40.0);
+        let y = 500.0 + metrics.line * 0.5;
+        // Between "hell" and "o": index 4, not the end of the text.
+        let x = 100.0 + 8.0 + 4.0 * cw;
+        assert_eq!(caret_at(&ae, &metrics, r, x as f64, y as f64), 4);
+        assert_eq!(caret_at(&ae, &metrics, r, 90.0, y as f64), 0);
+        assert_eq!(caret_at(&ae, &metrics, r, 499.0, y as f64), 11);
+    }
+
+    #[test]
+    fn scrolling_back_after_the_transcript_shrank_moves_at_once() {
+        let mut ae = ui::state::AetherisView {
+            scroll: 900.0,
+            ..Default::default()
+        };
+        // The transcript got shorter (a turn collapsed): it is drawn at 200 px.
+        ae.scroll_max.set(200.0);
+        scroll_chat(&mut ae, 36.0);
+        assert_eq!(ae.scroll, 164.0);
+        scroll_chat(&mut ae, -1000.0);
+        assert_eq!(ae.scroll, 200.0);
+    }
 }

@@ -6,6 +6,7 @@
 
 pub mod admin;
 mod client;
+pub mod control;
 pub mod secret;
 pub mod sse;
 pub mod timeline;

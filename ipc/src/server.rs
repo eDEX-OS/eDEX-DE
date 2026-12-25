@@ -25,6 +25,11 @@ impl Pending {
         let mut line = serde_json::to_string(response).unwrap_or_else(|_| "{\"ok\":false}".into());
         line.push('\n');
         let _ = self.stream.set_nonblocking(false);
+        // The reply is written on the shell's event loop: a client that never reads must not
+        // freeze the desktop once the reply outgrows the socket buffer.
+        let _ = self
+            .stream
+            .set_write_timeout(Some(std::time::Duration::from_secs(1)));
         let _ = self.stream.write_all(line.as_bytes());
         let _ = self.stream.flush();
     }

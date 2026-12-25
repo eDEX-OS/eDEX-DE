@@ -53,6 +53,11 @@ pub enum AeEvent {
     Presence(aetheris_client::Presence),
     /// The answer to the check before held-back toasts (`None`: unreachable or unreadable).
     PresenceChecked(Option<aetheris_client::Presence>),
+    /// `GET control`: the owner controls' state (`None`: the backend has no control routes).
+    Control(Option<aetheris_client::control::ControlState>),
+    /// An owner control finished (`hold:stop`, `hold:resume`, `stop-agents`, `read-now`): its
+    /// result line and whether it failed.
+    ControlDone(String, bool),
 }
 
 /// A toast waiting for the presence check.
@@ -77,6 +82,8 @@ pub struct AeState {
     pub states: HashMap<String, ThreadState>,
     /// The owner's view toggles (expanded turns, open thinking, folded groups, …).
     pub toggles: crate::aetheris_view::Toggles,
+    /// The wide window's column drag in progress (see `aetheris_ui::splitter_press`).
+    pub split: crate::aetheris_ui::SplitDrag,
     /// The newest event id the owner has seen per thread (unread marks).
     read_marks: Option<HashMap<String, u64>>,
     /// Event ids applied to notifications (live and history overlap).
@@ -104,6 +111,62 @@ pub struct AeState {
     /// A `GET /api/device/presence` is in flight; toasts wait for it here.
     presence_checking: bool,
     held_back: Vec<PendingToast>,
+    /// The owner controls (`GET control`, `control` events), when the backend has them; the
+    /// last poll; the control request in flight.
+    pub control: Option<aetheris_client::control::ControlState>,
+    pub control_polled: Option<std::time::Instant>,
+    pub control_working: Option<String>,
+}
+
+impl AeState {
+    /// Unpaired: forget everything learned from the instance (timelines, the stream position,
+    /// unread marks, open questions, pending requests). Kept, the next pairing (another instance,
+    /// or the same one again) resumed the stream from a stale id, deduped its events against the
+    /// old ids, and the bar could stay on "waiting" for questions that no longer exist.
+    fn forget_instance(&mut self) {
+        let allow = std::mem::take(&mut self.allow);
+        let recorder = self.recorder.take();
+        *self = AeState {
+            allow,
+            recorder,
+            ..Default::default()
+        };
+    }
+}
+
+/// Unread marks after a thread list: the first list counts as everything read (as the website
+/// does); a thread that shows up later, or had no events yet, starts at 0 so its first messages
+/// count as unread (it used to be marked read at whatever it had, so they never did).
+fn update_read_marks(marks: &mut Option<HashMap<String, u64>>, threads: &[Thread]) {
+    let first = marks.is_none();
+    let marks = marks.get_or_insert_with(HashMap::new);
+    for t in threads {
+        let start = if first {
+            t.last_event_id.unwrap_or(0)
+        } else {
+            0
+        };
+        marks.entry(t.id.clone()).or_insert(start);
+    }
+}
+
+/// The stream said "reset" (the events since our last id are gone): cached timelines have a hole.
+/// Drop them; the open thread starts over (keeping messages still on their way) and reloads.
+fn resync_states(states: &mut HashMap<String, ThreadState>, current: &str) {
+    let pending: Vec<aetheris_client::timeline::Item> = states
+        .get(current)
+        .map(|ts| {
+            ts.items
+                .iter()
+                .filter(|i| matches!(i, aetheris_client::timeline::Item::Message(m) if m.pending))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    states.clear();
+    let mut fresh = ThreadState::new();
+    fresh.items = pending;
+    states.insert(current.to_string(), fresh);
 }
 
 /// A presence answer is trusted this long; after that a toast asks the server again first.
@@ -143,6 +206,7 @@ pub fn touch(app: &mut App) {
 /// Once a second: retry the thread list and history after a network error.
 pub fn retry_tick(app: &mut App) {
     crate::forms::ae_settings::tick(app);
+    crate::aetheris_control::tick(app);
     if app
         .ae
         .retry_at
@@ -244,6 +308,8 @@ pub fn start(app: &mut App) {
     // The wide window opens like the website's workspace: rail and inspector shown.
     app.state.ae.rail_open = true;
     app.state.ae.inspector_open = true;
+    app.state.ae.rail_w = app.config.aetheris.rail_width;
+    app.state.ae.insp_w = app.config.aetheris.inspector_width;
     app.ae.allow = std::fs::read_to_string(allow_path())
         .map(|s| {
             s.lines()
@@ -395,7 +461,7 @@ fn disconnect(app: &mut App) {
     app.state.ae.connected = false;
 }
 
-fn job(app: &App, f: impl FnOnce(&Client) -> Option<AeEvent> + Send + 'static) {
+pub(crate) fn job(app: &App, f: impl FnOnce(&Client) -> Option<AeEvent> + Send + 'static) {
     if let Some(j) = &app.ae.jobs {
         let _ = j.send(Box::new(f));
     }
@@ -459,7 +525,8 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
             warn!("aetheris: the token was rejected (device removed on the website?)");
             disconnect(app);
             app.state.ae.paired = false;
-            app.ae.token = None;
+            app.ae.forget_instance();
+            rebuild(app);
             let url = app.config.aetheris.url.clone();
             std::thread::spawn(move || {
                 let _ = aetheris_client::secret::delete(&url);
@@ -482,18 +549,7 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
         },
         AeEvent::Threads(threads) => {
             app.ae.retry_backoff_s = 3;
-            // Unread marks start at "everything read" on the first list (as the website does).
-            let marks = app.ae.read_marks.get_or_insert_with(|| {
-                threads
-                    .iter()
-                    .filter_map(|t| t.last_event_id.map(|i| (t.id.clone(), i)))
-                    .collect()
-            });
-            for t in &threads {
-                if let Some(i) = t.last_event_id {
-                    marks.entry(t.id.clone()).or_insert(i);
-                }
-            }
+            update_read_marks(&mut app.ae.read_marks, &threads);
             app.ae.raw_threads = threads;
             // main is always there (first), even if the server left it out: indices of the list
             // and the sidebar's rows refer to this one vector.
@@ -595,6 +651,8 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
                 deliver(app, platform, t, hold);
             }
         }
+        AeEvent::Control(c) => crate::aetheris_control::on_state(app, c),
+        AeEvent::ControlDone(text, err) => crate::aetheris_control::on_done(app, text, err),
         AeEvent::Status(s) => app.state.ae.status_line = s,
         AeEvent::Usage(u) => {
             if let Some(m) = app.ae.raw_threads.iter_mut().find(|t| t.kind == "main") {
@@ -650,8 +708,13 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
         }
     }
     bookkeeping(app, &e);
+    if live && e.kind == "reset" {
+        resync_states(&mut app.ae.states, &app.state.ae.thread.clone());
+        load_history(app);
+    }
     if live {
         app.state.ae.last_event = crate::aetheris_view::clock_s(e.ts);
+        crate::aetheris_control::on_event(app, &e);
     }
     // Notifications once per event id (history and replays overlap).
     let fresh = e.id.is_none_or(|id| app.ae.seen.insert(id));
@@ -823,6 +886,7 @@ pub fn rebuild(app: &mut App) {
     }
     ae.counts = aetheris_client::tree::worker_counts(&app.ae.raw_threads);
     ae.usage = v::usage(&app.ae.raw_threads);
+    crate::aetheris_control::rebuild(app);
 }
 
 fn unix_now() -> u64 {
@@ -908,7 +972,7 @@ fn deliver(app: &mut App, platform: &mut Platform<AppEvent>, t: PendingToast, ho
             actions.push((format!("ae:answer:{qid}:{}", i + 1), o.clone()));
         }
     }
-    let id = 0x7e00_0000 + (app.store.history.len() as u32 % 0x00ff_ffff);
+    let id = app.store.local_id(0x7e00_0000);
     let n = notifications::Notification {
         id,
         app: "Aetheris".into(),
@@ -1744,7 +1808,7 @@ pub fn pair(app: &mut App, url: &str, code: &str) {
 pub fn unpair(app: &mut App) {
     disconnect(app);
     let url = app.config.aetheris.url.clone();
-    app.ae.token = None;
+    app.ae.forget_instance();
     app.state.ae = Default::default();
     std::thread::spawn(move || {
         let _ = aetheris_client::secret::delete(&url);
@@ -1816,6 +1880,80 @@ mod tests {
         };
         assert!(ok("toggle settings") && ok("preset modern") && ok("state"));
         assert!(!ok("quit") && !ok("action install") && !ok("action lid-close") && !ok("files /"));
+    }
+
+    fn thread(id: &str, last: Option<u64>) -> Thread {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "kind": "project", "title": id, "last": {"event_id": last}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn unpairing_forgets_the_instance_but_not_local_settings() {
+        let mut ae = AeState {
+            token: Some("t".into()),
+            last_event: Some(42),
+            allow: vec!["exec".into()],
+            ..Default::default()
+        };
+        ae.open_questions.insert("q1".into(), "main".into());
+        ae.seen.insert(7);
+        ae.forget_instance();
+        assert!(ae.token.is_none() && ae.last_event.is_none());
+        assert!(ae.open_questions.is_empty() && ae.seen.is_empty());
+        assert_eq!(ae.allow, vec!["exec".to_string()]);
+    }
+
+    #[test]
+    fn threads_without_history_or_new_later_get_unread_marks() {
+        let mut marks = None;
+        update_read_marks(&mut marks, &[thread("a", Some(10)), thread("b", None)]);
+        let m = marks.as_ref().unwrap();
+        // The first list is all read; an empty thread starts at 0 (its first message is unread).
+        assert_eq!((m["a"], m["b"]), (10, 0));
+        update_read_marks(
+            &mut marks,
+            &[
+                thread("a", Some(12)),
+                thread("b", Some(3)),
+                thread("c", Some(5)),
+            ],
+        );
+        let m = marks.as_ref().unwrap();
+        // Existing marks stay; a thread created since starts unread.
+        assert_eq!((m["a"], m["b"], m["c"]), (10, 0, 0));
+    }
+
+    #[test]
+    fn a_stream_reset_drops_cached_timelines_but_keeps_messages_on_their_way() {
+        let ev = |id: u64, thread: &str| Event {
+            id: Some(id),
+            ts: id as f64,
+            thread: thread.into(),
+            kind: "message".into(),
+            turn: None,
+            data: serde_json::json!({"role": "user", "text": "hi"}),
+        };
+        let mut states = HashMap::new();
+        let mut cur = ThreadState::new();
+        cur.apply(&ev(1, "main"));
+        cur.add_pending("on its way", "edex-1", 2.0, Vec::new());
+        states.insert("main".to_string(), cur);
+        let mut other = ThreadState::new();
+        other.apply(&ev(2, "project:x"));
+        states.insert("project:x".to_string(), other);
+        resync_states(&mut states, "main");
+        assert_eq!(states.len(), 1);
+        let ts = &states["main"];
+        assert!(ts.seen.is_empty() && ts.oldest_id.is_none() && ts.more);
+        assert_eq!(ts.items.len(), 1);
+        assert!(matches!(&ts.items[0],
+            aetheris_client::timeline::Item::Message(m) if m.pending && m.text == "on its way"));
+        // The reloaded history fills it again (nothing deduped away).
+        let mut ts = states.remove("main").unwrap();
+        ts.apply(&ev(1, "main"));
+        assert_eq!(ts.items.len(), 2);
     }
 
     #[test]

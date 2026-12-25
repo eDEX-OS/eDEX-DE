@@ -78,8 +78,12 @@ pub fn scan_applications() -> Vec<AppEntry> {
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .collect();
+    let locale = messages_locale();
     let mut by_id: HashMap<String, AppEntry> = HashMap::new();
-    let mut hidden_ids: Vec<String> = Vec::new();
+    // Ids already decided by a higher-priority file that is not shown (Hidden, NoDisplay,
+    // OnlyShowIn, ...). Per the spec the highest-priority file wins outright, so a user copy
+    // with `NoDisplay=true` hides the system entry instead of letting it show through.
+    let mut hidden_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     for dir in application_dirs() {
         let mut files = Vec::new();
         collect_desktop_files(&dir, &dir, &mut files);
@@ -87,11 +91,13 @@ pub fn scan_applications() -> Vec<AppEntry> {
             if by_id.contains_key(&id) || hidden_ids.contains(&id) {
                 continue;
             }
-            match parse_desktop_file(&path, &id, &current_desktop) {
+            match parse_desktop_file(&path, &id, &current_desktop, &locale) {
                 Parsed::Entry(app) => {
                     by_id.insert(id, app);
                 }
-                Parsed::Hidden => hidden_ids.push(id),
+                Parsed::Hidden => {
+                    hidden_ids.insert(id);
+                }
                 Parsed::Skip => {}
             }
         }
@@ -120,8 +126,10 @@ fn collect_desktop_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf
 #[allow(clippy::large_enum_variant)]
 enum Parsed {
     Entry(AppEntry),
-    /// `Hidden=true` shadows lower-priority entries with the same id.
+    /// A valid file that is not shown (`Hidden`, `NoDisplay`, `OnlyShowIn`, `TryExec`, not an
+    /// application...). It still shadows lower-priority entries with the same id.
     Hidden,
+    /// The file could not be read; lower-priority entries with the same id may be used.
     Skip,
 }
 
@@ -137,14 +145,54 @@ fn parse_list(v: &str) -> Vec<String> {
         .collect()
 }
 
-fn parse_desktop_file(path: &Path, id: &str, current_desktop: &[String]) -> Parsed {
+/// The locale used for messages (`LC_ALL`, then `LC_MESSAGES`, then `LANG`).
+fn messages_locale() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .find(|v| !v.is_empty())
+        .unwrap_or_default()
+}
+
+/// How well a `Key[loc]` suffix matches `locale` (e.g. `sr_RS.UTF-8@latin`), per the spec's
+/// order: `lang_COUNTRY@MODIFIER` (4), `lang_COUNTRY` (3), `lang@MODIFIER` (2), `lang` (1);
+/// 0 means no match.
+fn locale_rank(loc: &str, locale: &str) -> u8 {
+    let (base, modifier) = match locale.split_once('@') {
+        Some((b, m)) => (b, Some(m)),
+        None => (locale, None),
+    };
+    let base = base.split('.').next().unwrap_or("");
+    let (lang, country) = match base.split_once('_') {
+        Some((l, c)) => (l, Some(c)),
+        None => (base, None),
+    };
+    if lang.is_empty() {
+        return 0;
+    }
+    let mut candidates: Vec<(String, u8)> = Vec::new();
+    if let (Some(c), Some(m)) = (country, modifier) {
+        candidates.push((format!("{lang}_{c}@{m}"), 4));
+    }
+    if let Some(c) = country {
+        candidates.push((format!("{lang}_{c}"), 3));
+    }
+    if let Some(m) = modifier {
+        candidates.push((format!("{lang}@{m}"), 2));
+    }
+    candidates.push((lang.to_string(), 1));
+    candidates
+        .into_iter()
+        .find(|(c, _)| c == loc)
+        .map_or(0, |(_, r)| r)
+}
+
+fn parse_desktop_file(path: &Path, id: &str, current_desktop: &[String], locale: &str) -> Parsed {
     let Ok(content) = std::fs::read_to_string(path) else {
         return Parsed::Skip;
     };
     let mut fields: HashMap<String, String> = HashMap::new();
     let mut in_entry = false;
-    let lang = std::env::var("LANG").unwrap_or_default();
-    let lang_short: String = lang.split(['_', '.']).next().unwrap_or("").to_string();
     for line in content.lines() {
         let line = line.trim();
         if line.starts_with('[') {
@@ -162,13 +210,7 @@ fn parse_desktop_file(path: &Path, id: &str, current_desktop: &[String]) -> Pars
         // Localised keys: prefer exact locale, then language only.
         if let Some((base, loc)) = k.split_once('[') {
             let loc = loc.trim_end_matches(']');
-            let prio = if !lang.is_empty() && lang.starts_with(loc) {
-                2
-            } else if loc == lang_short {
-                1
-            } else {
-                0
-            };
+            let prio = locale_rank(loc, locale);
             if prio > 0 {
                 let key = format!("{base}\u{0}{prio}");
                 fields.insert(key, v.to_string());
@@ -178,20 +220,20 @@ fn parse_desktop_file(path: &Path, id: &str, current_desktop: &[String]) -> Pars
         fields.insert(k.to_string(), v.to_string());
     }
     let get = |key: &str| -> Option<String> {
-        fields
-            .get(&format!("{key}\u{0}2"))
-            .or_else(|| fields.get(&format!("{key}\u{0}1")))
+        (1..=4)
+            .rev()
+            .find_map(|p| fields.get(&format!("{key}\u{0}{p}")))
             .or_else(|| fields.get(key))
             .cloned()
     };
-    if fields.get("Type").map(String::as_str) != Some("Application") {
-        return Parsed::Skip;
-    }
     if fields.get("Hidden").is_some_and(|v| parse_bool(v)) {
         return Parsed::Hidden;
     }
+    if fields.get("Type").map(String::as_str) != Some("Application") {
+        return Parsed::Hidden;
+    }
     if fields.get("NoDisplay").is_some_and(|v| parse_bool(v)) {
-        return Parsed::Skip;
+        return Parsed::Hidden;
     }
     if let Some(only) = fields.get("OnlyShowIn") {
         let list = parse_list(only);
@@ -199,7 +241,7 @@ fn parse_desktop_file(path: &Path, id: &str, current_desktop: &[String]) -> Pars
             .iter()
             .any(|d| current_desktop.iter().any(|c| c.eq_ignore_ascii_case(d)))
         {
-            return Parsed::Skip;
+            return Parsed::Hidden;
         }
     }
     if let Some(not) = fields.get("NotShowIn") {
@@ -208,19 +250,19 @@ fn parse_desktop_file(path: &Path, id: &str, current_desktop: &[String]) -> Pars
             .iter()
             .any(|d| current_desktop.iter().any(|c| c.eq_ignore_ascii_case(d)))
         {
-            return Parsed::Skip;
+            return Parsed::Hidden;
         }
     }
     if let Some(try_exec) = fields.get("TryExec") {
         if !executable_exists(try_exec) {
-            return Parsed::Skip;
+            return Parsed::Hidden;
         }
     }
     let Some(exec) = fields.get("Exec").cloned() else {
-        return Parsed::Skip;
+        return Parsed::Hidden;
     };
     let Some(name) = get("Name") else {
-        return Parsed::Skip;
+        return Parsed::Hidden;
     };
     Parsed::Entry(AppEntry {
         id: id.to_string(),
@@ -251,18 +293,51 @@ pub fn executable_exists(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Expand the `Exec=` line into a shell-ready command: strips field codes, expands `%c`
-/// (name) and `%k` (file path), and unescapes per the spec.
+/// Undo the escapes of a desktop-file `string` value (`\s`, `\n`, `\t`, `\r`, `\\`). The
+/// `Exec` key gets this first; what remains uses shell-compatible quoting.
+fn unescape_string(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    let mut chars = v.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => out.push(' '),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Expand the `Exec=` line into a shell-ready command: unescapes per the spec, strips field
+/// codes and expands `%c` (name), `%k` (file path) and `%i` (`--icon <Icon>`).
 pub fn expand_exec(app: &AppEntry) -> String {
     let mut out = String::new();
-    let mut chars = app.exec.chars().peekable();
+    let exec = unescape_string(&app.exec);
+    let mut chars = exec.chars();
     while let Some(c) = chars.next() {
         if c == '%' {
             match chars.next() {
                 Some('%') => out.push('%'),
                 Some('c') => out.push_str(&shell_quote(&app.name)),
                 Some('k') => out.push_str(&shell_quote(&app.file.to_string_lossy())),
-                // %f %F %u %U %d %D %n %N %i %v %m: no argument to substitute when launched from a menu.
+                Some('i') => {
+                    if let Some(icon) = app.icon.as_deref().filter(|i| !i.is_empty()) {
+                        out.push_str("--icon ");
+                        out.push_str(&shell_quote(icon));
+                    }
+                }
+                // %f %F %u %U %d %D %n %N %v %m: no argument to substitute when launched from a menu.
                 Some(_) => {}
                 None => {}
             }
@@ -308,7 +383,7 @@ mod tests {
         let desktop = vec!["eDEX-DE".to_string()];
         let parsed: Vec<(String, Parsed)> = files
             .into_iter()
-            .map(|(id, p)| (id.clone(), parse_desktop_file(&p, &id, &desktop)))
+            .map(|(id, p)| (id.clone(), parse_desktop_file(&p, &id, &desktop, "")))
             .collect();
         let entries: Vec<&AppEntry> = parsed
             .iter()
@@ -335,5 +410,55 @@ mod tests {
         assert_eq!(expand_exec(alpha), "alpha --flag");
         let eps = entries.iter().find(|e| e.name == "Epsilon").unwrap();
         assert_eq!(expand_exec(eps), "eps 'Epsilon'");
+    }
+
+    fn parse(content: &str, locale: &str) -> Parsed {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.desktop");
+        std::fs::write(&path, content).unwrap();
+        parse_desktop_file(&path, "x", &["Hyprland".to_string()], locale)
+    }
+
+    fn entry(content: &str, locale: &str) -> AppEntry {
+        match parse(content, locale) {
+            Parsed::Entry(e) => e,
+            _ => panic!("expected an entry"),
+        }
+    }
+
+    #[test]
+    fn non_displayed_entries_shadow_lower_priority_ones() {
+        // A user copy with NoDisplay/OnlyShowIn must hide the system entry of the same id.
+        for extra in ["NoDisplay=true", "OnlyShowIn=GNOME;", "NotShowIn=Hyprland;"] {
+            let c = format!("[Desktop Entry]\nType=Application\nName=A\nExec=a\n{extra}\n");
+            assert!(matches!(parse(&c, ""), Parsed::Hidden), "{extra}");
+        }
+        assert!(matches!(
+            parse("[Desktop Entry]\nType=Link\nName=A\nURL=x\n", ""),
+            Parsed::Hidden
+        ));
+    }
+
+    #[test]
+    fn most_specific_locale_wins_regardless_of_order() {
+        let c = "[Desktop Entry]\nType=Application\nName=Base\nName[pt_BR]=Brasil\nName[pt]=Portugal\nExec=a\n";
+        assert_eq!(entry(c, "pt_BR.UTF-8").name, "Brasil");
+        assert_eq!(entry(c, "pt_PT.UTF-8").name, "Portugal");
+        assert_eq!(entry(c, "en_US.UTF-8").name, "Base");
+        let c = "[Desktop Entry]\nType=Application\nName=Base\nName[sr]=Cyr\nName[sr@latin]=Lat\nExec=a\n";
+        assert_eq!(entry(c, "sr_RS.UTF-8@latin").name, "Lat");
+        assert_eq!(entry(c, "sr_RS.UTF-8").name, "Cyr");
+        // `Name[e]` is not a prefix match for `en_US`.
+        let c = "[Desktop Entry]\nType=Application\nName=Base\nName[e]=Nope\nExec=a\n";
+        assert_eq!(entry(c, "en_US.UTF-8").name, "Base");
+    }
+
+    #[test]
+    fn exec_string_escapes_and_icon_code() {
+        // Wine writes Windows paths with escaped backslashes.
+        let c = "[Desktop Entry]\nType=Application\nName=W\nIcon=wine-app\nExec=wine C:\\\\\\\\x.lnk %i\n";
+        let e = entry(c, "");
+        // The shell then turns `C:\\x.lnk` into `C:\x.lnk`, as glib would.
+        assert_eq!(expand_exec(&e), "wine C:\\\\x.lnk --icon 'wine-app'");
     }
 }

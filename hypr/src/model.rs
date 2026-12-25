@@ -173,7 +173,16 @@ impl HyprState {
                 false
             }
             HyprEvent::CreateWorkspace { id, name } => {
-                if !self.workspaces.iter().any(|w| &w.name == name) {
+                // Hyprland sends `createworkspace>>NAME` and then `createworkspacev2>>ID,NAME`:
+                // the first only guesses the id of a named workspace, the second corrects it.
+                if let Some(w) = self.workspaces.iter_mut().find(|w| &w.name == name) {
+                    if let Some(id) = id {
+                        if w.id != *id {
+                            w.id = *id;
+                            self.normalize();
+                        }
+                    }
+                } else {
                     let monitor = self
                         .monitors
                         .iter()
@@ -181,7 +190,7 @@ impl HyprState {
                         .map(|m| m.name.clone())
                         .unwrap_or_default();
                     self.workspaces.push(WorkspaceInfo {
-                        id: id.unwrap_or_else(|| name.parse().unwrap_or(0)),
+                        id: id.unwrap_or_else(|| crate::socket::ws_id(None, name)),
                         name: name.clone(),
                         monitor,
                         windows: 0,
@@ -435,6 +444,23 @@ mod tests {
             name: "2".into()
         }));
         assert_eq!(st.monitors[0].active_workspace, 2);
+        // A named workspace: the v1 event comes first without an id, then v2 with it.
+        assert!(!st.apply(&HyprEvent::CreateWorkspace {
+            id: None,
+            name: "web".into()
+        }));
+        assert!(!st.apply(&HyprEvent::CreateWorkspace {
+            id: Some(7),
+            name: "web".into()
+        }));
+        assert!(st
+            .workspace_strip(Some("DP-1"))
+            .iter()
+            .any(|w| w.id == 7 && w.name == "web"));
+        st.apply(&HyprEvent::DestroyWorkspace {
+            id: Some(7),
+            name: "web".into(),
+        });
         // New windows need the full client record: resync.
         assert!(st.apply(&HyprEvent::OpenWindow {
             address: "a".into(),

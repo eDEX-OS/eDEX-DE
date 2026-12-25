@@ -194,12 +194,20 @@ fn draw_toast(ctx: &mut Ctx, toast: &crate::state::ToastView, x: f32, y: f32) ->
     }
     if !toast.actions.is_empty() {
         let mut ax = r.x + 12.0;
+        let right = r.right() - 12.0;
         for (i, (_key, label)) in toast.actions.iter().enumerate().take(3) {
-            let w = (label.chars().count() as f32 * ctx.metrics.cell_w * 0.9).round() + 20.0;
+            // Keep every button inside the toast: long labels are cut with an ellipsis and
+            // buttons that no longer fit are left out (they would be clickable off the card).
+            let want = (label.chars().count() as f32 * ctx.metrics.cell_w * 0.9).round() + 20.0;
+            let w = want.min(right - ax);
+            if w < 40.0 {
+                break;
+            }
+            let label = ctx.fit_text(label, w - 12.0, ctx.font());
             let ar = Rect::new(ax, by + 6.0, w, line * 1.4);
             ctx.button(
                 ar,
-                label,
+                &label,
                 HitTarget::ToastAction(toast.id, i as u8),
                 false,
                 true,
@@ -290,5 +298,79 @@ fn draw_wispr(ctx: &mut Ctx, r: Rect, w: &crate::state::WisprView, now: std::tim
         let body = Rect::new(r.x + 14.0, r.y + line + 14.0, r.w - 28.0, line * 2.2);
         ctx.scene
             .paragraph(body, small, t.text_secondary, w.text.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        hit::HitMap, layout::Metrics, scene::Scene, state::ToastView, theme::builtin_tron,
+    };
+
+    fn toast(id: u32, actions: Vec<(String, String)>) -> ToastView {
+        ToastView {
+            id,
+            app: "app".into(),
+            summary: "summary".into(),
+            body: "body text".into(),
+            urgency: 1,
+            progress: 0.0,
+            actions,
+        }
+    }
+
+    #[test]
+    fn action_buttons_stay_inside_the_toast() {
+        let mut state = ShellState::new(builtin_tron(), Metrics::default());
+        state.animations = false;
+        let long = "a very long action label that cannot possibly fit".to_string();
+        state.toasts = vec![toast(
+            7,
+            vec![
+                ("a".into(), long.clone()),
+                ("b".into(), long.clone()),
+                ("c".into(), long),
+            ],
+        )];
+        let mut scene = Scene::new(800.0, 600.0, [0.0; 4]);
+        let mut hits = HitMap::default();
+        let theme = state.theme.clone();
+        let metrics = state.metrics;
+        let mut ctx = Ctx {
+            scene: &mut scene,
+            hits: &mut hits,
+            theme: &theme,
+            metrics: &metrics,
+            pulse: 0.5,
+        };
+        draw(&mut ctx, Rect::new(0.0, 0.0, 800.0, 600.0), &state);
+        let card = hits.rect_of(HitTarget::Toast(7)).unwrap();
+        let first = hits.rect_of(HitTarget::ToastAction(7, 0)).unwrap();
+        assert!(first.right() <= card.right());
+        for i in 0..3 {
+            if let Some(b) = hits.rect_of(HitTarget::ToastAction(7, i)) {
+                assert!(b.x >= card.x && b.right() <= card.right(), "button {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn last_toast_leaving_is_still_drawn() {
+        let mut state = ShellState::new(builtin_tron(), Metrics::default());
+        let now = state.now;
+        state.motion.toasts_out.push((
+            0,
+            toast(3, Vec::new()),
+            crate::motion::Anim::leave(now, crate::motion::NORMAL),
+        ));
+        let r = crate::shell::render_toasts(&state, 400.0, 300.0).expect("drawn");
+        assert!(r
+            .scene
+            .texts
+            .iter()
+            .any(|t| t.spans.iter().any(|s| s.text == "summary")));
+        // Leaving toasts are not clickable.
+        assert!(r.hits.rect_of(HitTarget::Toast(3)).is_none());
     }
 }

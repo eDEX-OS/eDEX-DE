@@ -160,13 +160,14 @@ impl Hotkeys {
         })
     }
 
-    /// The shell action bound to `combo` (normalised), if any.
+    /// The shell action bound to `combo` (normalised), if any. Key names compare without case:
+    /// a typed "ctrl+shift+tab" or "ctrl+return" must match the keysyms "Tab" and "Return".
     pub fn shell_action_for(&self, combo: &str) -> Option<&'static str> {
         let combo = normalize(combo);
         SHELL_ACTIONS
             .iter()
             .map(|(id, _, _)| *id)
-            .find(|id| normalize(&self.shell_keys(id)) == combo)
+            .find(|id| normalize(&self.shell_keys(id)).eq_ignore_ascii_case(&combo))
     }
 }
 
@@ -212,9 +213,7 @@ pub fn hypr_keys(keys: &str) -> String {
     normalize(keys).replace('+', " + ")
 }
 
-fn lua_str(s: &str) -> String {
-    format!("{s:?}")
-}
+use crate::hypr_export::lua_str;
 
 /// The generated.lua section for the user's shortcuts.
 pub fn render_lua(h: &Hotkeys) -> String {
@@ -323,5 +322,34 @@ mod tests {
         h.shell.insert("copy".into(), "CTRL+C".into());
         assert_eq!(h.shell_action_for("CTRL+C"), Some("copy"));
         assert_eq!(h.shell_action_for("CTRL+SHIFT+C"), None);
+        // Typed in lower case in Settings, matched against the keysym names of real presses.
+        h.shell.insert("next-tab".into(), "ctrl+shift+tab".into());
+        h.shell.insert("keyboard".into(), "ctrl+return".into());
+        assert_eq!(h.shell_action_for("CTRL+SHIFT+Tab"), Some("next-tab"));
+        assert_eq!(h.shell_action_for("CTRL+Return"), Some("keyboard"));
+    }
+
+    #[test]
+    fn lua_strings_stay_valid() {
+        let h = Hotkeys {
+            binds: vec![HotkeyBind {
+                keys: "SUPER+F9".into(),
+                action: "run".into(),
+                command: "notify-send \"a\\b\"\nrm".into(),
+                description: "caf\u{e9} \u{200d}".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let lua = render_lua(&h);
+        assert!(
+            lua.contains(r#"hl.dsp.exec_cmd("notify-send \"a\\b\"\nrm")"#),
+            "{lua}"
+        );
+        // No Rust-only escapes such as \u{200d}: UTF-8 goes through as is.
+        assert!(
+            lua.contains("description = \"caf\u{e9} \u{200d}\""),
+            "{lua}"
+        );
     }
 }

@@ -239,6 +239,10 @@ pub struct AetherisView {
     pub scroll: f32,
     /// The largest useful `scroll`, as of the last layout (set by the renderer).
     pub scroll_max: std::cell::Cell<f32>,
+    /// Per transcript block, as of the last layout (renderer): the distance from the bottom of
+    /// the content to the block's bottom, and its height; with the transcript's height.
+    pub block_spans: std::cell::RefCell<Vec<(f32, f32)>>,
+    pub transcript_h: std::cell::Cell<f32>,
     /// Rows scrolled in the sidebar list, and its largest useful value (renderer).
     pub rail_scroll: f32,
     pub rail_scroll_max: std::cell::Cell<f32>,
@@ -252,6 +256,15 @@ pub struct AetherisView {
     /// Wide layout: the left rail and the inspector are shown.
     pub rail_open: bool,
     pub inspector_open: bool,
+    /// Wide layout: the dragged rail and inspector widths (logical px; `None`: the default).
+    pub rail_w: Option<f32>,
+    pub insp_w: Option<f32>,
+    /// The column drag handle under the pointer, and the one being dragged (`AeHit::Splitter`).
+    pub split_hover: Option<u8>,
+    pub split_drag: Option<u8>,
+    /// The wide layout's width and its rail and inspector widths, as of the last layout (set by
+    /// the renderer; a drag clamps against them).
+    pub wide_cols: std::cell::Cell<(f32, f32, f32)>,
     /// The inspector's tab and what it shows.
     pub inspector: AeInspector,
     /// Project threads: the composer writes to Aetheris (`true`) instead of the worker.
@@ -267,6 +280,53 @@ pub struct AetherisView {
     /// "Jump to…" (the website's Ctrl+K picker): the query while it is open; the list shows the
     /// matching threads.
     pub jump: Option<String>,
+    /// The owner's controls over Aetheris (`GET control`); `None` while the backend has none.
+    pub control: Option<AeControl>,
+    /// The confirmation shown before a destructive control.
+    pub confirm: Option<AeConfirm>,
+}
+
+/// The owner's controls over Aetheris itself, as the web app's inspector shows them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AeControl {
+    /// On hold: "Aetheris is on hold — <reason>", and who put it on hold.
+    pub held: bool,
+    pub hold_text: String,
+    pub hold_reason: String,
+    pub hold_by: String,
+    /// Aetheris is in a turn, and what it is doing.
+    pub busy: bool,
+    pub activity: String,
+    /// "3 messages waiting" while messages wait for Aetheris ("Read now" answers them at once).
+    pub waiting: Option<String>,
+    /// Running agents (titles, from the thread list) and the live count (the larger of that list
+    /// and the server's count), and the cap.
+    pub agents: Vec<String>,
+    pub live: u32,
+    pub cap: u32,
+    /// A control request in flight (`hold:stop`, `hold:resume`, `stop-agents`, `read-now`): its
+    /// buttons are disabled meanwhile.
+    pub working: Option<String>,
+}
+
+/// The confirmation before a destructive control: what it does and its wording.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AeConfirm {
+    pub kind: AeConfirmKind,
+    pub title: String,
+    pub body: String,
+    /// Names listed under the body (the agents "Stop all agents" ends).
+    pub list: Vec<String>,
+    /// The confirm button's label.
+    pub yes: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AeConfirmKind {
+    /// "Stop all agents".
+    StopAll,
+    /// A project thread's "Stop" (hard-kills its worker): the thread id.
+    StopAgent(String),
 }
 
 /// Which screen a narrow Aetheris layout shows (the web app's phone layout).

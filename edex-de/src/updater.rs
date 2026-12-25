@@ -34,12 +34,18 @@ pub fn running() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Whether version `a` is newer than `b` (dotted numbers; anything unparsable compares as 0).
+/// Whether version `a` is newer than `b` (dotted numbers; anything unparsable compares as 0;
+/// missing trailing parts count as 0, so `4.15` and `4.15.0` are the same version).
 pub fn newer(a: &str, b: &str) -> bool {
     let parse = |v: &str| -> Vec<u64> {
-        v.split(['.', '-'])
-            .map(|p| p.parse().unwrap_or(0))
-            .collect()
+        let mut n: Vec<u64> = v
+            .split(['.', '-'])
+            .map(|p| p.trim().parse().unwrap_or(0))
+            .collect();
+        while n.last() == Some(&0) {
+            n.pop();
+        }
+        n
     };
     parse(a) > parse(b)
 }
@@ -221,5 +227,11 @@ mod tests {
         assert!(newer("4.8.0", "4.7.4"));
         assert!(!newer("4.7.4", "4.7.4"));
         assert!(!newer("4.7.3", "4.7.4"));
+        assert!(newer("4.10.0", "4.9.12"));
+        assert!(!newer("4.9.12", "4.10.0"));
+        assert!(newer("4.14.1", "4.14"));
+        // Same version written with or without a trailing ".0": no update offered.
+        assert!(!newer("4.15.0", "4.15"));
+        assert!(!newer("4.15", "4.15.0"));
     }
 }

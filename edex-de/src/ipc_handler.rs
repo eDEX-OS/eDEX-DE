@@ -35,6 +35,18 @@ fn desktop_kind(app: &App, kind: OverlayKind) -> OverlayKind {
     }
 }
 
+/// Whether `hide <target>` closes the open overlay: the same overlay `show <target>` opens
+/// (in desktop mode `notifications` opens the right sidebar, so hiding it closes that).
+fn hides(open: Option<OverlayKind>, desktop: bool, target: &Target) -> bool {
+    let kind = target_kind(target);
+    let shown = if desktop && kind == OverlayKind::Notifications {
+        OverlayKind::RightSidebar
+    } else {
+        kind
+    };
+    open.is_some_and(|o| o == shown || o == kind)
+}
+
 pub fn drain(app: &mut App, platform: &mut Platform<AppEvent>) {
     let Some(server) = app.ipc.as_ref() else {
         return;
@@ -104,7 +116,7 @@ pub(crate) fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Requ
             }
         }
         Request::Hide { target } => {
-            if app.state.overlay == Some(target_kind(&target)) {
+            if hides(app.state.overlay, app.state.look.is_desktop(), &target) {
                 app.close_overlay(platform);
             }
             Response::ok()
@@ -251,8 +263,10 @@ pub(crate) fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Requ
                 Response::ok()
             }
             "install" => {
-                let _ = launcher::runner::spawn_detached("edex-install", app.hypr.is_some());
-                Response::ok()
+                match launcher::runner::spawn_detached("edex-install", app.hypr.is_some()) {
+                    Ok(()) => Response::ok(),
+                    Err(e) => Response::err(format!("cannot start the installer: {e:#}")),
+                }
             }
             "clipboard" | "emoji" => {
                 app.open_overlay(platform, OverlayKind::Launcher);
@@ -299,17 +313,21 @@ pub(crate) fn handle(app: &mut App, platform: &mut Platform<AppEvent>, req: Requ
                 Response::ok()
             }
             "lock" => {
-                let _ = launcher::runner::spawn_detached(
+                match launcher::runner::spawn_detached(
                     &settings::paths::lock_command(),
                     app.hypr.is_some(),
-                );
-                Response::ok()
+                ) {
+                    Ok(()) => Response::ok(),
+                    Err(e) => Response::err(format!("cannot lock the screen: {e:#}")),
+                }
             }
-            "new-tab" => {
-                let _ = app.terminal.new_tab();
-                app.mark_canvas_dirty();
-                Response::ok()
-            }
+            "new-tab" => match app.terminal.new_tab() {
+                Ok(_) => {
+                    app.mark_canvas_dirty();
+                    Response::ok()
+                }
+                Err(e) => Response::err(format!("cannot open a terminal tab: {e:#}")),
+            },
             // Self-test of the Aetheris "Open" button: post a notification like a reply would,
             // then press its Open action the way a click does.
             "aetheris-test-notify" => {
@@ -413,4 +431,33 @@ pub fn state_json(app: &App, platform: &Platform<AppEvent>) -> serde_json::Value
         "live_iso": app.state.live_iso,
         "status": {"volume": app.state.status.volume, "battery": app.state.status.battery_pct, "tor_mode": app.state.status.tor_mode, "wifi": app.state.status.wifi_ssid},
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hide_closes_what_show_opened() {
+        // Desktop mode: `show notifications` opens the right sidebar; `hide notifications`
+        // must close it.
+        assert!(hides(
+            Some(OverlayKind::RightSidebar),
+            true,
+            &Target::Notifications
+        ));
+        assert!(hides(
+            Some(OverlayKind::Notifications),
+            false,
+            &Target::Notifications
+        ));
+        assert!(!hides(
+            Some(OverlayKind::RightSidebar),
+            false,
+            &Target::Notifications
+        ));
+        assert!(hides(Some(OverlayKind::Launcher), true, &Target::Launcher));
+        assert!(!hides(Some(OverlayKind::Launcher), true, &Target::Settings));
+        assert!(!hides(None, true, &Target::Notifications));
+    }
 }

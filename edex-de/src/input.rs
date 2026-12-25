@@ -494,6 +494,13 @@ pub fn pointer_motion(
     }
     if role != Some(SurfaceRole::Canvas) {
         let t = hit(app, surface, x, y);
+        if role == Some(SurfaceRole::Overlay) && app.state.overlay == Some(OverlayKind::AetherisApp)
+        {
+            if let Some(c) = crate::aetheris_ui::splitter_motion(app, t, x) {
+                platform.set_cursor(c);
+                return;
+            }
+        }
         platform.set_cursor(if matches!(t, HitTarget::None | HitTarget::OverlayPanel) {
             Cursor::Default
         } else {
@@ -558,6 +565,9 @@ pub fn pointer_button(
         if btn == button::LEFT {
             app.button_held = false;
             crate::dnd::release(app);
+            if crate::aetheris_ui::splitter_release(app) {
+                return;
+            }
             if let Some(h) = app.state.resize.dragging.take() {
                 // Apply the last position, then let the handle surfaces follow.
                 if let Some((handle, gx)) = app.pending_split.take() {

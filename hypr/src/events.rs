@@ -151,11 +151,12 @@ pub fn parse_line(line: &str) -> Option<HyprEvent> {
             id: None,
             name: data.to_string(),
         },
+        // `WORKSPACENAME,MONNAME`: a workspace name may contain commas, a monitor name not.
         "moveworkspace" => {
-            let f = fields(2);
+            let (name, monitor) = data.rsplit_once(',').unwrap_or((data, ""));
             HyprEvent::MoveWorkspace {
-                name: f.first().cloned().unwrap_or_default(),
-                monitor: f.get(1).cloned().unwrap_or_default(),
+                name: name.to_string(),
+                monitor: monitor.to_string(),
             }
         }
         "renameworkspace" => {
@@ -247,6 +248,9 @@ pub fn parse_line(line: &str) -> Option<HyprEvent> {
 /// Buffered reader over the event socket.
 pub struct EventStream {
     reader: BufReader<UnixStream>,
+    /// Bytes of a line whose end has not arrived yet (the socket is non-blocking, so a read
+    /// can stop in the middle of an event).
+    pending: Vec<u8>,
 }
 
 impl EventStream {
@@ -257,6 +261,7 @@ impl EventStream {
         stream.set_nonblocking(true)?;
         Ok(Self {
             reader: BufReader::new(stream),
+            pending: Vec::new(),
         })
     }
 
@@ -267,21 +272,41 @@ impl EventStream {
 
     /// Read every complete line currently available. Returns `Ok(false)` on EOF.
     pub fn drain(&mut self, out: &mut Vec<HyprEvent>) -> Result<bool> {
-        loop {
-            let mut line = String::new();
-            match self.reader.read_line(&mut line) {
-                Ok(0) => return Ok(false),
-                Ok(_) => {
-                    if let Some(ev) = parse_line(&line) {
-                        out.push(ev);
-                    }
+        drain_lines(&mut self.reader, &mut self.pending, out)
+    }
+}
+
+/// Parse every complete line `reader` has ready; a trailing partial line stays in `pending`
+/// until the rest of it arrives. Returns `Ok(false)` on EOF.
+fn drain_lines(
+    reader: &mut impl BufRead,
+    pending: &mut Vec<u8>,
+    out: &mut Vec<HyprEvent>,
+) -> Result<bool> {
+    loop {
+        match reader.read_until(b'\n', pending) {
+            Ok(0) => {
+                if !pending.is_empty() {
+                    flush_line(pending, out);
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(true),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e.into()),
+                return Ok(false);
             }
+            // Without a newline the line is incomplete: keep it (EOF flushes it next round).
+            Ok(_) if pending.last() != Some(&b'\n') => {}
+            Ok(_) => flush_line(pending, out),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
         }
     }
+}
+
+fn flush_line(pending: &mut Vec<u8>, out: &mut Vec<HyprEvent>) {
+    // Titles are not guaranteed to be valid UTF-8; never drop the whole event for that.
+    if let Some(ev) = parse_line(&String::from_utf8_lossy(pending)) {
+        out.push(ev);
+    }
+    pending.clear();
 }
 
 #[cfg(test)]
@@ -335,6 +360,68 @@ mod tests {
                 address: "5f0a".into(),
                 floating: true
             })
+        );
+        assert_eq!(
+            parse_line("moveworkspace>>web, mail,HDMI-A-1"),
+            Some(HyprEvent::MoveWorkspace {
+                name: "web, mail".into(),
+                monitor: "HDMI-A-1".into()
+            })
+        );
+    }
+
+    /// Hands out its chunks one per read, then `WouldBlock` (a non-blocking socket).
+    struct Chunks(std::collections::VecDeque<Vec<u8>>, bool);
+
+    impl std::io::Read for Chunks {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.pop_front() {
+                Some(c) => {
+                    buf[..c.len()].copy_from_slice(&c);
+                    Ok(c.len())
+                }
+                None if self.1 => Ok(0),
+                None => Err(std::io::ErrorKind::WouldBlock.into()),
+            }
+        }
+    }
+
+    #[test]
+    fn an_event_split_across_reads_is_not_lost() {
+        let mut reader = BufReader::new(Chunks(
+            [&b"workspacev2>>3,three\nopenwindow>>5f0a,2,fire"[..]]
+                .iter()
+                .map(|c| c.to_vec())
+                .collect(),
+            false,
+        ));
+        let mut pending = Vec::new();
+        let mut out = Vec::new();
+        assert!(drain_lines(&mut reader, &mut pending, &mut out).unwrap());
+        assert_eq!(out.len(), 1);
+        reader
+            .get_mut()
+            .0
+            .push_back(b"fox,Mozilla Firefox\n".to_vec());
+        assert!(drain_lines(&mut reader, &mut pending, &mut out).unwrap());
+        assert_eq!(
+            out[1],
+            HyprEvent::OpenWindow {
+                address: "5f0a".into(),
+                workspace: "2".into(),
+                class: "firefox".into(),
+                title: "Mozilla Firefox".into()
+            }
+        );
+        // Invalid UTF-8 in a title still yields the event; EOF is reported.
+        reader
+            .get_mut()
+            .0
+            .push_back(b"windowtitlev2>>5f0a,caf\xe9\n".to_vec());
+        reader.get_mut().1 = true;
+        assert!(!drain_lines(&mut reader, &mut pending, &mut out).unwrap());
+        assert!(
+            matches!(&out[2], HyprEvent::WindowTitle { title: Some(t), .. } if t.starts_with("caf"))
         );
     }
 }

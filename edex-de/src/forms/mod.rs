@@ -190,6 +190,18 @@ fn start_editing(app: &mut App, which: Which, id: u32, caret: Option<usize>) {
     f.form_state.anchor = None;
 }
 
+/// A slider value on its step grid, inside its range. Arrow keys used to add the step to the
+/// current value as is, so a value off the grid stayed off it and float error piled up
+/// (0.1 steps reached 0.70000005).
+fn snap(v: f32, min: f32, max: f32, step: f32) -> f32 {
+    let v = if step > 0.0 {
+        (v / step).round() * step
+    } else {
+        v
+    };
+    v.clamp(min, max)
+}
+
 fn adjust(form: &Form, id: u32, dir: i32) -> Option<Change> {
     let c = form.control(id)?;
     match &c.kind {
@@ -199,10 +211,12 @@ fn adjust(form: &Form, id: u32, dir: i32) -> Option<Change> {
             max,
             step,
             ..
-        } => {
-            let v = (value + dir as f32 * step).clamp(*min, *max);
-            Some(Change::Slider(v))
-        }
+        } => Some(Change::Slider(snap(
+            value + dir as f32 * step,
+            *min,
+            *max,
+            *step,
+        ))),
         ControlKind::Choice { options, selected } => {
             if options.is_empty() {
                 return None;
@@ -278,12 +292,17 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, which: Which, key: 
             let line = app.state.metrics.line;
             let f = forms_mut(app, which);
             f.form_state.scroll = (f.form_state.scroll - line * 10.0).max(0.0);
+            f.form_state.scroll_target = None;
             return;
         }
         ks::KEY_Page_Down => {
+            // Stop at the end of the form (it used to scroll on into empty space, and Page Up
+            // then needed as many presses to come back).
             let line = app.state.metrics.line;
+            let max = max_scroll(app, which);
             let f = forms_mut(app, which);
-            f.form_state.scroll += line * 10.0;
+            f.form_state.scroll = (f.form_state.scroll + line * 10.0).min(max);
+            f.form_state.scroll_target = None;
             return;
         }
         ks::KEY_Tab | ks::KEY_Down | ks::KEY_j if !key.modifiers.shift => {
@@ -404,10 +423,25 @@ pub fn click(
     let kind = forms(app, which)
         .form
         .control(id)
-        .map(|c| (c.kind.clone(), c.enabled));
-    let Some((kind, enabled)) = kind else { return };
-    if forms(app, which).form_state.editing != Some(id) {
+        .map(|c| (c.kind.clone(), c.enabled, c.label.clone()));
+    let Some((kind, enabled, label)) = kind else {
+        return;
+    };
+    if forms(app, which)
+        .form_state
+        .editing
+        .is_some_and(|e| e != id)
+    {
         commit_editing(app, platform, which);
+        // Applying the edit can change what was under the pointer (a filter shortens a list, a
+        // label names another row): the click was aimed at the old content, so drop it.
+        let now = forms(app, which)
+            .form
+            .control(id)
+            .map(|c| (&c.kind, c.enabled, &c.label));
+        if now != Some((&kind, enabled, &label)) {
+            return;
+        }
     }
     forms_mut(app, which).form_state.focused = Some(id);
     if !enabled {
@@ -434,12 +468,7 @@ pub fn click(
             let rect = app.hits.values().find_map(|h| h.rect_of(target));
             let Some(rect) = rect else { return };
             let frac = ((x as f32 - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
-            let raw_v = min + frac * (max - min);
-            let v = if step > 0.0 {
-                ((raw_v / step).round() * step).clamp(min, max)
-            } else {
-                raw_v
-            };
+            let v = snap(min + frac * (max - min), min, max, step);
             dispatch(app, platform, which, id, Change::Slider(v));
         }
         (p, ControlKind::Choice { options, .. }) if p >= 1 && (p as usize) <= options.len() => {
@@ -581,5 +610,37 @@ pub mod build {
         } else {
             format!("{v} s")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(value: f32, min: f32, max: f32, step: f32) -> Form {
+        Form::default().section("s", vec![build::slider(1, "x", value, min, max, step, "")])
+    }
+
+    fn adjusted(f: &Form, dir: i32) -> f32 {
+        match adjust(f, 1, dir) {
+            Some(Change::Slider(v)) => v,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn arrow_keys_keep_sliders_on_their_step() {
+        // Ten presses from -1 by 0.1 land on 0 (not a float crumb next to it).
+        let mut v = -1.0;
+        for _ in 0..10 {
+            v = adjusted(&form(v, -1.0, 1.0, 0.1), 1);
+        }
+        assert!(v.abs() < 1e-6, "{v}");
+        // An off-grid value moves onto the grid.
+        assert_eq!(adjusted(&form(1.3, 0.25, 3.0, 0.25), 1), 1.5);
+        assert_eq!(adjusted(&form(1.3, 0.25, 3.0, 0.25), -1), 1.0);
+        // The range still bounds it.
+        assert_eq!(adjusted(&form(1.0, 1.0, 100.0, 5.0), -1), 1.0);
+        assert_eq!(adjusted(&form(100.0, 1.0, 100.0, 5.0), 1), 100.0);
     }
 }

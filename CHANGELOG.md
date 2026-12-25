@@ -1,5 +1,55 @@
 # Changelog
 
+## 4.15.0 — 2026-12-25
+
+* **Wispr Flow dictation works in the Aetheris window and the SUPER+A sidebar.** The transcript
+  lands in the visible message box (eDEX types it itself; Wispr's own paste can't reach eDEX's
+  overlays). Where an open overlay has no text field, it goes to the clipboard with a notice.
+* **Aetheris owner controls, as in the web app:** Stop Aetheris, Resume (with an "on hold" banner),
+  Stop all agents (asks first), a per-project **Stop agent**, and "N messages waiting · Read now"
+  above the composer. Hidden when the Aetheris instance doesn't offer them yet.
+* **Resizable Aetheris panels:** drag the edges of the thread list and the inspector; double-click
+  an edge to reset it. The widths are remembered.
+* Aetheris: clicking in the message box puts the caret where you clicked; wide characters (CJK,
+  emoji) no longer throw the caret off; "Show in transcript" scrolls to the right step; new
+  conversations show as unread; the chat reloads cleanly after a long disconnect; unpairing fully
+  forgets the old instance; tool output no longer goes missing when scrolling back through long
+  turns, and one unreadable event no longer blanks a whole thread.
+* Text boxes: Home/End in Notes and the Aetheris composer move within the current line
+  (Ctrl+Home/End for the whole text).
+* Terminal: mouse clicks past column 95 work in apps using old-style mouse reports; selecting wide
+  characters highlights them fully; a crafted paste can no longer end bracketed paste early and
+  run as typed commands.
+* Notifications: updating notifications (progress, now playing) no longer flood the history;
+  eDEX's own notifications no longer replace each other; deleting one history entry no longer
+  deletes others; long button labels stay inside the notification; the last one slides away
+  smoothly; odd album-art file names no longer crash the shell.
+* Tray icons from apps that start slowly now appear, re-created icons update, and withdrawn ones
+  disappear.
+* Launcher: hiding an app with your own .desktop copy hides it; app names use the right
+  translation for your language and region; Wine shortcuts with Windows paths launch; uninstalled
+  apps no longer push recent ones off the list.
+* Settings: sliders stay on their step and show the right decimals (1.25x); Page Down stops at the
+  end of the page; saving a full name in Users saves the right account's name; Audio greys out
+  volume and mute when PipeWire isn't running; the Services filter keeps a valid highlight; the
+  Privacy VPN row says it covers WireGuard and OpenVPN; shortcuts typed in lower case
+  (ctrl+shift+tab) work; a line break in keyboard options can't break the Hyprland config.
+* System: the connected Wi-Fi network shows DISCONNECT even when a stronger access point of the
+  same network is nearby; audio devices keep their full names (two HDMI outputs are told apart);
+  fingerprint enrolment no longer hangs.
+* Hyprland: window and workspace events split across reads are no longer lost under bursts; named
+  workspaces stay on the workspace strip.
+* `edex-de ipc`: `hide notifications` closes what `show` opened; failed actions report an error; a
+  script that never reads the reply can no longer freeze the desktop. The updater treats 4.15 and
+  4.15.0 as the same version.
+* Login screen: logging in starts your session once and exits cleanly; X11 sessions start the
+  chosen desktop; session commands with quotes work.
+* eDEX Link: large transfers over the relay no longer break the connection; a phone changing
+  networks keeps its relay session; relay pairing survives brief drops; confirming a pairing after
+  the phone gave up no longer replaces your paired phone.
+* Dragging some files no longer crashes the desktop on scaled displays; unplugging a monitor no
+  longer leaves a stray overlay on another screen; network speed no longer counts loopback traffic.
+
 ## 4.14.1 — 2026-12-25
 
 * The full Aetheris window opens like the website's workspace, with the thread list (rail) and the

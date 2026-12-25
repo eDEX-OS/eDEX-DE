@@ -79,8 +79,10 @@ pub fn enroll(user: &str, finger: &str, progress: &dyn Fn(String)) -> Result<()>
     let dev = device(&conn)?;
     dev.call::<_, _, ()>("Claim", &(user,))?;
     let result = (|| -> Result<()> {
-        dev.call::<_, _, ()>("EnrollStart", &(finger,))?;
+        // Subscribe before starting: a status sent between EnrollStart's reply and the match
+        // rule being added would be lost, and a lost final status hangs the system worker.
         let signals = dev.receive_signal("EnrollStatus")?;
+        dev.call::<_, _, ()>("EnrollStart", &(finger,))?;
         for msg in signals {
             let (status, done): (String, bool) = msg.body().deserialize()?;
             progress(status.clone());

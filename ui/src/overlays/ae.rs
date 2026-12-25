@@ -13,7 +13,7 @@ use crate::{
     hit::{AeHit, HitTarget, SidebarItem, AE_CONTROLS},
     rich,
     scene::{Align, TextSpan},
-    state::{AeBlock, AeRow, AeScreen, AeThreadView, AetherisView, ShellState},
+    state::{AeBlock, AeControl, AeRow, AeScreen, AeThreadView, AetherisView, ShellState},
     widgets::Ctx,
 };
 
@@ -105,6 +105,7 @@ pub fn draw_narrow(ctx: &mut Ctx, body: Rect, state: &ShellState, editing: bool)
         AeScreen::Thread => narrow_thread(ctx, body, state, editing),
         AeScreen::Settings => settings_screen(ctx, body, ae, true),
     }
+    confirm_card(ctx, body, ae);
 }
 
 /// The wide workspace in `area` (the full Aetheris window).
@@ -118,16 +119,10 @@ pub fn draw_wide(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool) {
     }
     let status_h = (line * 1.4).round();
     let main = Rect::new(area.x, area.y, area.w, area.h - status_h);
-    let rail_w = if ae.rail_open {
-        (area.w * 0.18).clamp(230.0, 300.0)
-    } else {
-        44.0
-    };
-    let insp_w = if ae.inspector_open && ae.screen != AeScreen::Settings {
-        (area.w * 0.24).clamp(260.0, 420.0)
-    } else {
-        0.0
-    };
+    let insp_open = ae.inspector_open && ae.screen != AeScreen::Settings;
+    let (rail_w, insp_w) =
+        super::ae_layout::columns(area.w, ae.rail_open, insp_open, ae.rail_w, ae.insp_w);
+    ae.wide_cols.set((area.w, rail_w, insp_w));
     let rail = Rect::new(main.x, main.y, rail_w, main.h);
     let insp = Rect::new(main.right() - insp_w, main.y, insp_w, main.h);
     let center = Rect::new(rail.right(), main.y, main.w - rail_w - insp_w, main.h);
@@ -151,6 +146,37 @@ pub fn draw_wide(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool) {
         Rect::new(area.x, main.bottom() + 1.0, area.w, status_h - 1.0),
         ae,
     );
+    splitters(ctx, main, ae, rail_w, insp_w);
+    confirm_card(ctx, area, ae);
+}
+
+/// The column drag handles: a small grip always, the edge lit while hovered or dragged (the web's
+/// `.dk-split`). Pushed after the panes so they win over them; an open confirmation covers them.
+fn splitters(ctx: &mut Ctx, main: Rect, ae: &AetherisView, rail_w: f32, insp_w: f32) {
+    let t = ctx.theme;
+    for (id, r) in super::ae_layout::splitters(main, ae.rail_open, rail_w, insp_w) {
+        let edge = if id == super::ae_layout::SPLIT_RAIL {
+            main.x + rail_w
+        } else {
+            main.right() - insp_w
+        };
+        let active =
+            ae.split_drag == Some(id) || (ae.split_drag.is_none() && ae.split_hover == Some(id));
+        if active {
+            ctx.scene.fill(r, with_alpha(t.border, 0.10));
+            ctx.scene.vline(edge, main.y, main.h, t.border);
+        }
+        // Grip: three short dashes mid-height.
+        let c = with_alpha(t.border, if active { 0.9 } else { 0.35 });
+        let mid = main.y + main.h / 2.0;
+        for k in -1..=1 {
+            ctx.scene.fill(
+                Rect::new(edge - 1.0, mid + k as f32 * 6.0 - 1.5, 3.0, 3.0),
+                c,
+            );
+        }
+        ctx.hits.push(r, hit(AeHit::Splitter(id)));
+    }
 }
 
 fn unpaired(ctx: &mut Ctx, body: Rect) {
@@ -290,12 +316,8 @@ fn narrow_list(ctx: &mut Ctx, body: Rect, ae: &AetherisView) {
     ctx.hits.push(gear, hit(AeHit::Settings));
     let jb = Rect::new(body.x, body.y + head_h + 6.0, body.w, (line * 1.35).round());
     jump_box(ctx, jb, ae);
-    let list = Rect::new(
-        body.x,
-        jb.bottom() + 4.0,
-        body.w,
-        foot.y - jb.bottom() - 8.0,
-    );
+    let list_top = owner_bar(ctx, body, jb.bottom() + 6.0, ae);
+    let list = Rect::new(body.x, list_top + 4.0, body.w, foot.y - list_top - 8.0);
     if ae.threads.is_empty() {
         ctx.label_small(
             Rect::new(list.x + 6.0, list.y + 6.0, list.w, line),
@@ -766,13 +788,29 @@ fn narrow_thread(ctx: &mut Ctx, body: Rect, state: &ShellState, editing: bool) {
     } else {
         "offline: reconnecting…".into()
     };
-    let sub = ctx.fit_text(&sub, body.right() - tx, ctx.small());
+    live_word(ctx, body.right(), body.y + 3.0, ae);
+    // The main thread's header has "Stop Aetheris" (the web's phone header).
+    let mut sub_w = body.right() - tx;
+    if let Some(c) = ae.control.as_ref().filter(|_| ae.thread == "main") {
+        let label = stop_label(c);
+        let bw = btn_w(ctx, label);
+        let r = Rect::new(body.right() - bw, body.y + 3.0 + line, bw, line);
+        ctl_button(
+            ctx,
+            r,
+            label,
+            true,
+            c.working.is_none(),
+            AeHit::StopAetheris,
+        );
+        sub_w -= bw + 8.0;
+    }
+    let sub = ctx.fit_text(&sub, sub_w, ctx.small());
     ctx.label_small(
-        Rect::new(tx, body.y + 3.0 + line, body.right() - tx, line),
+        Rect::new(tx, body.y + 3.0 + line, sub_w, line),
         &sub,
         if ae.connected { t.text_dim } else { t.warning },
     );
-    live_word(ctx, body.right(), body.y + 3.0, ae);
     ctx.scene
         .hline(body.x, body.y + head_h, body.w, with_alpha(t.border, 0.3));
     let conv = Rect::new(body.x, body.y + head_h + 4.0, body.w, body.h - head_h - 4.0);
@@ -837,7 +875,9 @@ fn wide_center(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool) {
 /// The transcript and the composer under it.
 pub fn conversation(ctx: &mut Ctx, body: Rect, state: &ShellState, editing: bool, wide: bool) {
     let ae = &state.ae;
+    let body = hold_banner(ctx, body, ae);
     let comp_top = composer(ctx, body, ae, editing, wide);
+    let comp_top = inbox_bars(ctx, body, comp_top, ae);
     let area = Rect::new(body.x, body.y, body.w, (comp_top - 8.0 - body.y).max(0.0));
     transcript(ctx, area, ae, wide);
 }
@@ -1488,6 +1528,18 @@ fn transcript(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
             .sum::<f32>();
     let max = (total - area.h).max(0.0);
     ae.scroll_max.set(max);
+    let mut spans = vec![(0.0, 0.0); laid.len()];
+    let mut acc = 0.0;
+    for i in (0..laid.len()).rev() {
+        if i + 1 < laid.len() {
+            acc += gap_after(i);
+        }
+        let h = laid[i].h(lh);
+        spans[i] = (acc, h);
+        acc += h;
+    }
+    *ae.block_spans.borrow_mut() = spans;
+    ae.transcript_h.set(area.h);
     let offset = ae.scroll.clamp(0.0, max);
     let mut y = area.bottom() + offset;
     let visible = |ly: f32, h: f32| ly >= area.y - 0.5 && ly + h <= area.bottom() + 0.5;
@@ -1646,6 +1698,13 @@ fn transcript(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
             "▼ newer below (scroll, or End)",
         );
     }
+}
+
+/// The `scroll` that centres transcript block `i` (from the last layout), when it was laid out.
+pub fn scroll_to_block(ae: &AetherisView, i: usize) -> Option<f32> {
+    let (below, h) = *ae.block_spans.borrow().get(i)?;
+    let view = ae.transcript_h.get();
+    Some((below + h / 2.0 - view / 2.0).clamp(0.0, ae.scroll_max.get().max(0.0)))
 }
 
 /// Cut a line of spans to `w` with an ellipsis.
@@ -1865,9 +1924,6 @@ fn thread_detail(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
                 controls.push((1, "Pause"));
             }
             controls.push((3, "Archive"));
-            if th.has_worker {
-                controls.push((5, "Stop"));
-            }
         }
         let mut x = area.x;
         let bh = (line * 1.3).round();
@@ -1897,7 +1953,13 @@ fn thread_detail(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
             x += w + 6.0;
         }
         y += bh + 14.0;
+        if !th.archived {
+            agent_stop(ctx, area, &mut y, th);
+        }
     } else if th.is_main() {
+        if let Some(c) = &ae.control {
+            owner_panel(ctx, area, &mut y, c);
+        }
         section_head(ctx, area, &mut y, "Workers");
         for (i, w) in ae.threads.iter().enumerate() {
             if w.kind != "project" || w.archived {
@@ -2342,5 +2404,642 @@ fn settings_screen(ctx: &mut Ctx, body: Rect, ae: &AetherisView, narrow: bool) {
             &s,
             t.text_secondary,
         );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Owner controls (the web app's Controls.tsx)
+// ---------------------------------------------------------------------------------------------
+
+const STOP_HINT: &str =
+    "Kills the current turn. Agents keep running; your next message starts it fresh.";
+
+/// A bordered control button; danger ones in the error colour, disabled ones dim and not
+/// clickable.
+fn ctl_button(ctx: &mut Ctx, r: Rect, label: &str, danger: bool, enabled: bool, h: AeHit) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let base = if danger { t.error } else { t.border };
+    let a = if enabled { 0.6 } else { 0.25 };
+    ctx.scene
+        .panel(r, tint(ctx, base, 0.06), with_alpha(base, a), 1.0, 0.0);
+    let fg = match (enabled, danger) {
+        (false, _) => t.text_dim,
+        (true, true) => t.error,
+        (true, false) => t.text_primary,
+    };
+    ctx.scene.text_aligned(
+        Rect::new(r.x, r.y + (r.h - line) / 2.0, r.w, line),
+        ctx.small(),
+        fg,
+        Align::Center,
+        label,
+    );
+    if enabled {
+        ctx.hits.push(r, hit(h));
+    }
+}
+
+fn btn_w(ctx: &Ctx, label: &str) -> f32 {
+    ctx.text_w(label, ctx.small()) + 20.0
+}
+
+/// "Stop all agents (3)".
+fn stop_all_label(c: &AeControl) -> String {
+    if c.working.as_deref() == Some("stop-agents") {
+        "Stopping…".into()
+    } else if c.live > 0 {
+        format!("Stop all agents ({})", c.live)
+    } else {
+        "Stop all agents".into()
+    }
+}
+
+fn stop_label(c: &AeControl) -> &'static str {
+    if c.working.as_deref() == Some("hold:stop") {
+        "Stopping…"
+    } else {
+        "Stop Aetheris"
+    }
+}
+
+/// The inspector's Aetheris section (main's Thread tab): its state, Stop Aetheris, Resume while
+/// on hold, Stop all agents.
+fn owner_panel(ctx: &mut Ctx, area: Rect, y: &mut f32, c: &AeControl) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    let lh = (small * 1.5).round();
+    let head_y = *y + 8.0;
+    section_head(ctx, area, y, "Controls");
+    let (word, color) = if c.held {
+        ("on hold", t.warning)
+    } else if c.busy {
+        ("working", state_color(ctx, "running"))
+    } else {
+        ("idle", t.text_dim)
+    };
+    ctx.scene.text_aligned(
+        Rect::new(area.x, head_y, area.w, line),
+        small,
+        color,
+        Align::Right,
+        word,
+    );
+    let kw = 76.0;
+    let kv = |ctx: &mut Ctx, y: &mut f32, k: &str, v: String| {
+        ctx.label_small(Rect::new(area.x, *y, kw, lh), k, t.text_dim);
+        let v = ctx.fit_text(&v, area.w - kw, small);
+        ctx.label_small(
+            Rect::new(area.x + kw, *y, area.w - kw, lh),
+            &v,
+            t.text_secondary,
+        );
+        *y += lh;
+    };
+    if c.busy && !c.activity.is_empty() {
+        kv(ctx, y, "Doing", c.activity.clone());
+    }
+    if c.held {
+        let mut v = if c.hold_reason.trim().is_empty() {
+            "on".to_string()
+        } else {
+            c.hold_reason.trim().to_string()
+        };
+        if !c.hold_by.is_empty() {
+            v.push_str(&format!(" · by {}", c.hold_by));
+        }
+        kv(ctx, y, "Hold", v);
+    }
+    let mut agents = format!("{} running", c.live);
+    if c.cap > 0 {
+        agents.push_str(&format!(" · cap {}", c.cap));
+    }
+    kv(ctx, y, "Agents", agents);
+    if let Some(w) = &c.waiting {
+        kv(ctx, y, "Waiting", w.clone());
+    }
+    *y += 6.0;
+    let bh = (line * 1.3).round();
+    let idle = c.working.is_none();
+    let act = |ctx: &mut Ctx, y: &mut f32, label: &str, danger, enabled, h, hint: &str| {
+        let r = Rect::new(area.x, *y, btn_w(ctx, label).min(area.w), bh);
+        ctl_button(ctx, r, label, danger, enabled, h);
+        *y += bh + 3.0;
+        let hint = ctx.fit_text(hint, area.w, small);
+        ctx.label_small(Rect::new(area.x, *y, area.w, lh), &hint, t.text_dim);
+        *y += lh + 6.0;
+    };
+    act(
+        ctx,
+        y,
+        stop_label(c),
+        true,
+        idle,
+        AeHit::StopAetheris,
+        STOP_HINT,
+    );
+    if c.held {
+        act(
+            ctx,
+            y,
+            "Resume",
+            false,
+            idle,
+            AeHit::ResumeAetheris,
+            "Clear the hold now instead of on your next message.",
+        );
+    }
+    act(
+        ctx,
+        y,
+        &stop_all_label(c),
+        true,
+        idle && c.live > 0,
+        AeHit::StopAllAgents,
+        if c.live > 0 {
+            "Ends every running agent. Asks first."
+        } else {
+            "No agent is running."
+        },
+    );
+    *y += 4.0;
+}
+
+/// A project's worker has a live process (the web's `stoppable`: running, background or idle).
+fn agent_live(th: &AeThreadView) -> bool {
+    th.has_worker && matches!(th.state.as_str(), "running" | "background" | "idle")
+}
+
+/// The inspector's "Agent" section for a project thread (the web's `AgentStop`): its live state
+/// and "Stop agent", a hard kill of its process tree (asks first).
+fn agent_stop(ctx: &mut Ctx, area: Rect, y: &mut f32, th: &AeThreadView) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    let lh = (small * 1.5).round();
+    let live = agent_live(th);
+    let head_y = *y + 8.0;
+    section_head(ctx, area, y, "Agent");
+    let (word, color) = if th.has_worker && !th.state_word.is_empty() {
+        let c = if live {
+            state_color(ctx, &th.state)
+        } else {
+            t.text_dim
+        };
+        (th.state_word.as_str(), c)
+    } else {
+        ("not running", t.text_dim)
+    };
+    ctx.scene.text_aligned(
+        Rect::new(area.x, head_y, area.w, line),
+        small,
+        color,
+        Align::Right,
+        word,
+    );
+    let bh = (line * 1.3).round();
+    let label = "Stop agent";
+    let r = Rect::new(area.x, *y, btn_w(ctx, label).min(area.w), bh);
+    ctl_button(ctx, r, label, true, live, AeHit::Control(5));
+    *y += bh + 3.0;
+    let hint = if live {
+        "Kills its process tree now. A new message resumes it."
+    } else {
+        "Nothing to stop: a message here starts it."
+    };
+    let hint = ctx.fit_text(hint, area.w, small);
+    ctx.label_small(Rect::new(area.x, *y, area.w, lh), &hint, t.text_dim);
+    *y += lh + 10.0;
+}
+
+/// The phone layout's "Stop Aetheris" and "Stop all agents (N)" at the top of the thread list,
+/// and the hold line. Returns the bottom.
+fn owner_bar(ctx: &mut Ctx, body: Rect, top: f32, ae: &AetherisView) -> f32 {
+    let Some(c) = &ae.control else {
+        return top;
+    };
+    let t = ctx.theme;
+    let line = ctx.line();
+    let bh = (line * 1.3).round();
+    let idle = c.working.is_none();
+    let mut x = body.x;
+    let mut y = top;
+    for (label, enabled, h) in [
+        (stop_label(c).to_string(), idle, AeHit::StopAetheris),
+        (stop_all_label(c), idle && c.live > 0, AeHit::StopAllAgents),
+    ] {
+        let w = btn_w(ctx, &label).min(body.w);
+        if x > body.x && x + w > body.right() {
+            x = body.x;
+            y += bh + 4.0;
+        }
+        ctl_button(ctx, Rect::new(x, y, w, bh), &label, true, enabled, h);
+        x += w + 6.0;
+    }
+    y += bh;
+    if c.held {
+        y += 4.0;
+        y = hold_line(ctx, Rect::new(body.x, y, body.w, bh), c, t.warning);
+    }
+    y
+}
+
+/// "Aetheris is on hold — <reason> · by X  [Resume]" in `r`; returns its bottom.
+fn hold_line(ctx: &mut Ctx, r: Rect, c: &AeControl, color: Color) -> f32 {
+    let line = ctx.line();
+    let mut text = c.hold_text.clone();
+    if !c.hold_by.is_empty() {
+        text.push_str(&format!(" · by {}", c.hold_by));
+    }
+    let bw = btn_w(ctx, "Resume");
+    ctl_button(
+        ctx,
+        Rect::new(r.right() - bw, r.y, bw, r.h),
+        "Resume",
+        false,
+        c.working.is_none(),
+        AeHit::ResumeAetheris,
+    );
+    let text = ctx.fit_text(&format!("■ {text}"), r.w - bw - 8.0, ctx.small());
+    ctx.label_small(
+        Rect::new(r.x, r.y + (r.h - line) / 2.0, r.w - bw - 8.0, line),
+        &text,
+        color,
+    );
+    r.bottom()
+}
+
+/// Above the main conversation's composer: "N messages waiting · Read now" (the web's
+/// `InboxBar`). Returns the new top of the composer area.
+fn inbox_bars(ctx: &mut Ctx, body: Rect, top: f32, ae: &AetherisView) -> f32 {
+    let Some(c) = ae.control.as_ref().filter(|_| ae.thread == "main") else {
+        return top;
+    };
+    let t = ctx.theme;
+    let line = ctx.line();
+    let bh = (line * 1.3).round();
+    let mut y = top;
+    if let Some(waiting) = c.waiting.clone() {
+        y -= bh + 6.0;
+        let label = if c.working.as_deref() == Some("read-now") {
+            "Reading…"
+        } else {
+            "Read now"
+        };
+        let bw = btn_w(ctx, label);
+        ctl_button(
+            ctx,
+            Rect::new(body.right() - bw, y, bw, bh),
+            label,
+            false,
+            c.working.is_none(),
+            AeHit::ReadNow,
+        );
+        let text = if c.busy {
+            format!("{waiting} · Aetheris is busy")
+        } else {
+            waiting
+        };
+        let text = ctx.fit_text(&text, body.w - bw - 8.0, ctx.small());
+        ctx.label_small(
+            Rect::new(body.x, y + (bh - line) / 2.0, body.w - bw - 8.0, line),
+            &text,
+            t.accent,
+        );
+    }
+    y
+}
+
+/// At the top of the main conversation while Aetheris is on hold: "Aetheris is on hold — …"
+/// with Resume (the web's `HoldBanner`). Returns what is left of `body` under it.
+fn hold_banner(ctx: &mut Ctx, body: Rect, ae: &AetherisView) -> Rect {
+    let Some(c) = ae
+        .control
+        .as_ref()
+        .filter(|c| c.held && ae.thread == "main")
+    else {
+        return body;
+    };
+    let bh = (ctx.line() * 1.3).round();
+    let warning = ctx.theme.warning;
+    let bottom = hold_line(ctx, Rect::new(body.x, body.y, body.w, bh), c, warning) + 6.0;
+    Rect::new(body.x, bottom, body.w, (body.bottom() - bottom).max(0.0))
+}
+
+/// The confirmation before "Stop all agents" or a project's "Stop", centred over `area`; it
+/// takes every click until answered (Escape or Cancel closes it).
+fn confirm_card(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
+    let Some(confirm) = &ae.confirm else {
+        return;
+    };
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    let lh = (small * 1.5).round();
+    let (title, list, yes) = (&confirm.title, &confirm.list, confirm.yes.as_str());
+    let w = area.w.clamp(200.0, 460.0);
+    let cols = ((w - 32.0) / ctx.text_w("M", small)).max(10.0) as usize;
+    let lines = wrap_plain(&confirm.body, cols);
+    let shown = list.len().min(8);
+    let bh = (line * 1.3).round();
+    let h = 16.0 + line * 1.4 + lines.len() as f32 * lh + shown as f32 * lh + 14.0 + bh + 16.0;
+    let card = Rect::new(
+        area.x + (area.w - w) / 2.0,
+        area.y + (area.h - h).max(0.0) / 3.0,
+        w,
+        h,
+    )
+    .round();
+    // Everything under the card ignores clicks while it is open.
+    ctx.hits.push(area, HitTarget::OverlayPanel);
+    ctx.scene.fill(area, with_alpha(t.background, 0.55));
+    ctx.scene.panel(
+        card,
+        tint(ctx, t.error, 0.08),
+        with_alpha(t.error, 0.8),
+        1.0,
+        0.0,
+    );
+    let x = card.x + 16.0;
+    let iw = card.w - 32.0;
+    let mut y = card.y + 16.0;
+    ctx.scene.text_bold(
+        Rect::new(x, y, iw, line),
+        ctx.font(),
+        t.text_primary,
+        Align::Left,
+        ctx.fit_text(title, iw, ctx.font()),
+    );
+    y += line * 1.4;
+    for l in &lines {
+        ctx.label_small(Rect::new(x, y, iw, lh), l, t.text_secondary);
+        y += lh;
+    }
+    for n in list.iter().take(shown) {
+        let n = ctx.fit_text(&format!("· {n}"), iw, small);
+        ctx.label_small(Rect::new(x, y, iw, lh), &n, t.text_primary);
+        y += lh;
+    }
+    y += 14.0;
+    let busy = ae.control.as_ref().is_some_and(|c| c.working.is_some());
+    let yes_label = if busy { "Working…" } else { yes };
+    let yw = btn_w(ctx, yes_label);
+    let cw = btn_w(ctx, "Cancel");
+    let yr = Rect::new(card.right() - 16.0 - yw, y, yw, bh);
+    ctl_button(ctx, yr, yes_label, true, !busy, AeHit::ConfirmYes);
+    ctl_button(
+        ctx,
+        Rect::new(yr.x - 8.0 - cw, y, cw, bh),
+        "Cancel",
+        false,
+        true,
+        AeHit::ConfirmNo,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        hit::HitMap,
+        layout::Metrics,
+        scene::Scene,
+        state::{AeConfirm, AeConfirmKind},
+        theme,
+    };
+
+    #[test]
+    fn scroll_to_block_centres_it_and_clamps() {
+        let ae = AetherisView::default();
+        // Three blocks, the last at the bottom; a 100 px view over 400 px of content.
+        *ae.block_spans.borrow_mut() = vec![(320.0, 80.0), (60.0, 180.0), (0.0, 50.0)];
+        ae.transcript_h.set(100.0);
+        ae.scroll_max.set(300.0);
+        assert_eq!(scroll_to_block(&ae, 1), Some(60.0 + 90.0 - 50.0));
+        assert_eq!(scroll_to_block(&ae, 2), Some(0.0));
+        // Centring the top block would need 310: clamped to the end.
+        assert_eq!(scroll_to_block(&ae, 0), Some(300.0));
+        assert_eq!(scroll_to_block(&ae, 3), None);
+    }
+
+    fn state() -> ShellState {
+        let mut s = ShellState::new(theme::builtin_edex(), Metrics::default());
+        let ae = &mut s.ae;
+        ae.paired = true;
+        ae.connected = true;
+        ae.screen = AeScreen::Thread;
+        ae.inspector_open = true;
+        ae.rail_open = true;
+        ae.thread = "main".into();
+        ae.threads = vec![
+            AeThreadView {
+                id: "main".into(),
+                kind: "main".into(),
+                title: "Aetheris".into(),
+                ..Default::default()
+            },
+            AeThreadView {
+                id: "project:edex".into(),
+                kind: "project".into(),
+                title: "edex-de".into(),
+                state: "running".into(),
+                has_worker: true,
+                ..Default::default()
+            },
+        ];
+        ae.control = Some(AeControl {
+            held: true,
+            hold_text: "Aetheris is on hold — looping".into(),
+            hold_reason: "looping".into(),
+            waiting: Some("3 messages waiting".into()),
+            agents: vec!["edex-de".into()],
+            live: 1,
+            cap: 6,
+            ..Default::default()
+        });
+        s
+    }
+
+    /// Draws the wide workspace; returns the hits and every drawn text.
+    fn draw(s: &ShellState, wide: bool) -> (HitMap, Vec<String>) {
+        let mut scene = Scene::new(1920.0, 1080.0, s.theme.background);
+        let mut hits = HitMap::default();
+        {
+            let mut ctx = Ctx {
+                scene: &mut scene,
+                hits: &mut hits,
+                theme: &s.theme,
+                metrics: &s.metrics,
+                pulse: 0.0,
+            };
+            if wide {
+                draw_wide(&mut ctx, Rect::new(0.0, 0.0, 1900.0, 1050.0), s, false);
+            } else {
+                draw_narrow(&mut ctx, Rect::new(0.0, 0.0, 420.0, 1000.0), s, false);
+            }
+        }
+        let texts = scene
+            .texts
+            .iter()
+            .map(|t| t.spans.iter().map(|s| s.text.as_str()).collect())
+            .collect();
+        (hits, texts)
+    }
+
+    fn clickable(hits: &HitMap, h: AeHit) -> bool {
+        hits.rect_of(hit(h))
+            .is_some_and(|r| hits.resolve(r.x + r.w / 2.0, r.y + r.h / 2.0) == hit(h))
+    }
+
+    #[test]
+    fn main_thread_shows_the_owner_controls() {
+        let s = state();
+        let (hits, texts) = draw(&s, true);
+        for h in [
+            AeHit::StopAetheris,
+            AeHit::ResumeAetheris,
+            AeHit::StopAllAgents,
+            AeHit::ReadNow,
+        ] {
+            assert!(clickable(&hits, h), "{h:?} not clickable");
+        }
+        for want in [
+            "Stop Aetheris",
+            "Stop all agents (1)",
+            "Read now",
+            "3 messages waiting",
+        ] {
+            assert!(texts.iter().any(|t| t.contains(want)), "{want} not drawn");
+        }
+        assert!(texts
+            .iter()
+            .any(|t| t.contains("Aetheris is on hold — looping")));
+    }
+
+    #[test]
+    fn controls_disable_while_working_and_without_agents() {
+        let mut s = state();
+        if let Some(c) = s.ae.control.as_mut() {
+            c.live = 0;
+            c.agents.clear();
+            c.waiting = None;
+        }
+        let (hits, _) = draw(&s, true);
+        assert!(clickable(&hits, AeHit::StopAetheris));
+        assert!(!clickable(&hits, AeHit::StopAllAgents));
+        assert!(!clickable(&hits, AeHit::ReadNow));
+        if let Some(c) = s.ae.control.as_mut() {
+            c.working = Some("hold:stop".into());
+        }
+        let (hits, texts) = draw(&s, true);
+        assert!(!clickable(&hits, AeHit::StopAetheris));
+        assert!(texts.iter().any(|t| t == "Stopping…"));
+        // No control routes on the backend: nothing shows.
+        s.ae.control = None;
+        let (hits, _) = draw(&s, true);
+        assert!(hits.rect_of(hit(AeHit::StopAetheris)).is_none());
+    }
+
+    #[test]
+    fn read_now_only_on_main() {
+        let mut s = state();
+        s.ae.thread = "project:edex".into();
+        let (hits, _) = draw(&s, true);
+        assert!(hits.rect_of(hit(AeHit::ReadNow)).is_none());
+        // The project's own Stop is in its controls.
+        assert!(clickable(&hits, AeHit::Control(5)));
+    }
+
+    #[test]
+    fn agent_stop_only_for_a_live_worker() {
+        let mut s = state();
+        s.ae.thread = "project:edex".into();
+        let (_, texts) = draw(&s, true);
+        assert!(texts.iter().any(|t| t == "Stop agent"));
+        for (state, has_worker) in [("suspended", true), ("none", false)] {
+            s.ae.threads[1].state = state.into();
+            s.ae.threads[1].has_worker = has_worker;
+            let (hits, texts) = draw(&s, true);
+            assert!(!clickable(&hits, AeHit::Control(5)), "{state}");
+            assert!(texts
+                .iter()
+                .any(|t| t == "Nothing to stop: a message here starts it."));
+        }
+        // Archived: no Agent section at all.
+        s.ae.threads[1].archived = true;
+        let (_, texts) = draw(&s, true);
+        assert!(!texts.iter().any(|t| t == "Stop agent"));
+    }
+
+    #[test]
+    fn hold_banner_tops_the_main_conversation() {
+        let s = state();
+        let (hits, _) = draw(&s, false);
+        // The narrow main thread: Stop Aetheris in the header, Resume under it, Read now low.
+        let stop = hits.rect_of(hit(AeHit::StopAetheris)).unwrap();
+        let resume = hits.rect_of(hit(AeHit::ResumeAetheris)).unwrap();
+        let read = hits.rect_of(hit(AeHit::ReadNow)).unwrap();
+        assert!(stop.y < resume.y && resume.y < read.y);
+        assert!(resume.y < 200.0, "the hold banner is at the top");
+        assert!(!clickable(&hits, AeHit::StopAllAgents));
+    }
+
+    #[test]
+    fn splitters_follow_the_dragged_widths() {
+        use super::super::ae_layout::{SPLIT_INSPECTOR, SPLIT_RAIL};
+        let mut s = state();
+        s.ae.rail_w = Some(320.0);
+        s.ae.insp_w = Some(500.0);
+        let (hits, _) = draw(&s, true);
+        let rail = hits.rect_of(hit(AeHit::Splitter(SPLIT_RAIL))).unwrap();
+        let insp = hits.rect_of(hit(AeHit::Splitter(SPLIT_INSPECTOR))).unwrap();
+        assert!((rail.x + rail.w / 2.0 - 320.0).abs() <= 1.0);
+        assert!((insp.x + insp.w / 2.0 - (1900.0 - 500.0)).abs() <= 1.0);
+        assert!(clickable(&hits, AeHit::Splitter(SPLIT_RAIL)));
+        assert_eq!(s.ae.wide_cols.get(), (1900.0, 320.0, 500.0));
+        // A hidden inspector has no handle; an open confirmation covers the rest.
+        s.ae.inspector_open = false;
+        s.ae.confirm = Some(AeConfirm {
+            kind: AeConfirmKind::StopAll,
+            title: "Stop all agents?".into(),
+            body: String::new(),
+            list: Vec::new(),
+            yes: "Stop them".into(),
+        });
+        let (hits, _) = draw(&s, true);
+        assert!(hits
+            .rect_of(hit(AeHit::Splitter(SPLIT_INSPECTOR)))
+            .is_none());
+        assert!(!clickable(&hits, AeHit::Splitter(SPLIT_RAIL)));
+    }
+
+    #[test]
+    fn narrow_list_has_the_stops() {
+        let mut s = state();
+        s.ae.screen = AeScreen::List;
+        let (hits, _) = draw(&s, false);
+        assert!(clickable(&hits, AeHit::StopAetheris));
+        assert!(clickable(&hits, AeHit::StopAllAgents));
+        assert!(clickable(&hits, AeHit::ResumeAetheris));
+    }
+
+    #[test]
+    fn confirmation_takes_every_click() {
+        let mut s = state();
+        s.ae.confirm = Some(AeConfirm {
+            kind: AeConfirmKind::StopAll,
+            title: "Stop 1 agent?".into(),
+            body: "This ends 1 agent now: edex-de.".into(),
+            list: vec!["edex-de".into()],
+            yes: "Stop them".into(),
+        });
+        let (hits, texts) = draw(&s, true);
+        assert!(clickable(&hits, AeHit::ConfirmYes));
+        assert!(clickable(&hits, AeHit::ConfirmNo));
+        assert!(texts.iter().any(|t| t == "Stop 1 agent?"));
+        // The buttons under it are covered.
+        assert!(!clickable(&hits, AeHit::StopAetheris));
+        assert!(!clickable(&hits, AeHit::ReadNow));
     }
 }

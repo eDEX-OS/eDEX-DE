@@ -73,7 +73,15 @@ fn parse_status(text: &str) -> (Vec<AudioDevice>, Vec<AudioDevice>) {
         let Ok(id) = id.trim().parse::<u32>() else {
             continue;
         };
-        let name = rest.split('[').next().unwrap_or("").trim().to_string();
+        // Drop only the trailing "[vol: …]" (or "[Audio/Sink]"-style tag): a bracket inside the
+        // name ("… (HDMI) [LG ULTRAGEAR]") is what tells two outputs of one card apart.
+        let rest = rest.trim();
+        let name = match rest.rfind(" [vol:") {
+            Some(i) => &rest[..i],
+            None => rest.split(" [").next().unwrap_or(""),
+        }
+        .trim()
+        .to_string();
         let dev = AudioDevice { id, name, default };
         if section == "sinks" {
             sinks.push(dev);
@@ -177,6 +185,10 @@ mod tests {
         assert_eq!(s.sources[0].id, 50);
         // Camera sources from the Video block are not microphones.
         assert_eq!(s.sources.len(), 1);
+        // A monitor name in brackets is part of the device name; the volume tag is not.
+        let (sinks, _) = parse_status("Audio\n ├─ Sinks:\n │  *   61. GB205 Digital Stereo (HDMI) [LG ULTRAGEAR] [vol: 0.10]\n │      62. GB205 Digital Stereo (HDMI 2) [DELL U2720Q] [vol: 0.50 MUTED]\n");
+        assert_eq!(sinks[0].name, "GB205 Digital Stereo (HDMI) [LG ULTRAGEAR]");
+        assert_eq!(sinks[1].name, "GB205 Digital Stereo (HDMI 2) [DELL U2720Q]");
         adjust_volume(&r, -5).unwrap_err();
         assert!(r.calls().iter().any(|c| c.contains("5%-")));
     }

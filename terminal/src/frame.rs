@@ -52,53 +52,55 @@ pub fn build_frame<L: EventListener>(
                 style: default_style(palette),
                 wide: false,
             });
-            continue;
-        }
-        let bold = flags.intersects(Flags::BOLD);
-        let mut fg = palette.resolve(cell.fg, colors, bold);
-        let mut bg = palette.resolve(cell.bg, colors, false);
-        if flags.contains(Flags::INVERSE) {
-            std::mem::swap(&mut fg, &mut bg);
-        }
-        if flags.contains(Flags::HIDDEN) {
-            fg = bg;
-        }
-        let mut text = String::new();
-        if cell.c != ' ' && cell.c != '\0' {
-            text.push(cell.c);
-        }
-        if let Some(zw) = cell.zerowidth() {
-            text.extend(zw.iter());
-        }
-        if text.is_empty()
-            && bg == palette.bg
-            && !flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
-        {
-            // Blank cell with default background: keep it cheap.
-            lines[row].cells.push(Cell {
-                text: String::new(),
-                style: CellStyle {
-                    fg,
-                    bg,
-                    ..default_style(palette)
-                },
-                wide: false,
-            });
         } else {
-            lines[row].cells.push(Cell {
-                text,
-                style: CellStyle {
-                    fg,
-                    bg,
-                    bold,
-                    italic: flags.intersects(Flags::ITALIC),
-                    underline: flags.intersects(Flags::ALL_UNDERLINES),
-                    strikeout: flags.contains(Flags::STRIKEOUT),
-                    dim: flags.intersects(Flags::DIM),
-                },
-                wide: flags.contains(Flags::WIDE_CHAR),
-            });
+            let bold = flags.intersects(Flags::BOLD);
+            let mut fg = palette.resolve(cell.fg, colors, bold);
+            let mut bg = palette.resolve(cell.bg, colors, false);
+            if flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if flags.contains(Flags::HIDDEN) {
+                fg = bg;
+            }
+            let mut text = String::new();
+            if cell.c != ' ' && cell.c != '\0' {
+                text.push(cell.c);
+            }
+            if let Some(zw) = cell.zerowidth() {
+                text.extend(zw.iter());
+            }
+            if text.is_empty()
+                && bg == palette.bg
+                && !flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
+            {
+                // Blank cell with default background: keep it cheap.
+                lines[row].cells.push(Cell {
+                    text: String::new(),
+                    style: CellStyle {
+                        fg,
+                        bg,
+                        ..default_style(palette)
+                    },
+                    wide: false,
+                });
+            } else {
+                lines[row].cells.push(Cell {
+                    text,
+                    style: CellStyle {
+                        fg,
+                        bg,
+                        bold,
+                        italic: flags.intersects(Flags::ITALIC),
+                        underline: flags.intersects(Flags::ALL_UNDERLINES),
+                        strikeout: flags.contains(Flags::STRIKEOUT),
+                        dim: flags.intersects(Flags::DIM),
+                    },
+                    wide: flags.contains(Flags::WIDE_CHAR),
+                });
+            }
         }
+        // Spacer cells (the right half of a wide character) count too, so a selected wide
+        // character is highlighted across both of its cells in one run.
         if let Some(range) = content.selection {
             if range.contains(indexed.point) {
                 match sel_row {

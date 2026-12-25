@@ -21,6 +21,18 @@ pub struct ComposerLayout {
     pub lines: Vec<(usize, usize)>,
     pub first: usize,
     pub visible: usize,
+    /// Display columns of each char (2 for CJK and emoji, as the wrapping counts them).
+    pub widths: Vec<u8>,
+}
+
+impl ComposerLayout {
+    /// Columns taken by chars `s..e` (the caret and selection sit after wide glyphs, not inside).
+    pub fn cols(&self, s: usize, e: usize) -> usize {
+        let e = e.min(self.widths.len());
+        self.widths
+            .get(s.min(e)..e)
+            .map_or(0, |w| w.iter().map(|&c| c as usize).sum())
+    }
 }
 
 /// Lay the composer value out for an input `width` wide (8 px text inset each side), keeping
@@ -43,10 +55,19 @@ pub fn text_layout(
     let visible = lines.len().clamp(1, max_lines.max(1));
     let cl = rich::caret_line(&lines, caret);
     let first = cl.saturating_sub(visible - 1).min(lines.len() - visible);
+    let widths = input
+        .chars()
+        .map(|c| {
+            unicode_width::UnicodeWidthChar::width(c)
+                .unwrap_or(0)
+                .min(2) as u8
+        })
+        .collect();
     ComposerLayout {
         lines,
         first,
         visible,
+        widths,
     }
 }
 
@@ -57,8 +78,17 @@ pub fn composer_index_at(comp: &ComposerLayout, x: f32, y: f32, line: f32, char_
         .min(comp.first + comp.visible - 1)
         .min(comp.lines.len() - 1);
     let (s, e) = comp.lines[li];
-    let col = ((x - 8.0) / char_w.max(1.0) + 0.5).floor().max(0.0) as usize;
-    (s + col).min(e)
+    let col = ((x - 8.0) / char_w.max(1.0)).max(0.0);
+    // Walk the line by display width: a click on the right half of a glyph lands after it.
+    let mut used = 0.0;
+    for i in s..e {
+        let w = comp.cols(i, i + 1) as f32;
+        if col < used + w / 2.0 {
+            return i;
+        }
+        used += w;
+    }
+    e
 }
 
 /// A wrapped, multi-line text box with caret and selection (see [`text_layout`]).
@@ -112,13 +142,18 @@ pub fn draw_text_editor(
                 let (a, b) = (a.max(s), b.min(e));
                 if a < b {
                     ctx.scene.fill(
-                        Rect::new(x0 + (a - s) as f32 * cw, ly, (b - a) as f32 * cw, line),
+                        Rect::new(
+                            x0 + comp.cols(s, a) as f32 * cw,
+                            ly,
+                            comp.cols(a, b) as f32 * cw,
+                            line,
+                        ),
                         with_alpha(t.border, 0.35),
                     );
                 }
             }
             if li == caret_li && ((ctx.pulse * 4.0) as i32 % 2 == 0 || sel.is_some()) {
-                let cx = (x0 + caret.saturating_sub(s) as f32 * cw).min(rect.right() - 6.0);
+                let cx = (x0 + comp.cols(s, caret) as f32 * cw).min(rect.right() - 6.0);
                 ctx.scene
                     .fill(Rect::new(cx, ly + 2.0, 1.5, line - 4.0), t.border);
             }
@@ -426,4 +461,36 @@ pub fn draw_approval(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
         },
         t.text_dim,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn click_maps_to_chars_by_display_width() {
+        // 8 px inset, 10 px per column: "日本語" takes 6 columns.
+        let comp = text_layout("日本語abc", 0, 400.0, 10.0, 4);
+        assert_eq!(comp.cols(0, 3), 6);
+        assert_eq!(comp.cols(0, 6), 9);
+        let at = |x: f32| composer_index_at(&comp, x, 5.0, 20.0, 10.0);
+        assert_eq!(at(8.0), 0);
+        // Right half of the second wide glyph (columns 2..4): after it.
+        assert_eq!(at(8.0 + 35.0), 2);
+        // The "a" sits at columns 6..7.
+        assert_eq!(at(8.0 + 61.0), 3);
+        assert_eq!(at(8.0 + 64.0), 3);
+        // Right half of the "a": after it.
+        assert_eq!(at(8.0 + 66.0), 4);
+        assert_eq!(at(1000.0), 6);
+    }
+
+    #[test]
+    fn ascii_click_mapping_unchanged() {
+        let comp = text_layout("hello world", 0, 400.0, 10.0, 4);
+        let at = |x: f32| composer_index_at(&comp, x, 5.0, 20.0, 10.0);
+        assert_eq!(at(8.0 + 14.0), 1);
+        assert_eq!(at(8.0 + 16.0), 2);
+        assert_eq!(at(0.0), 0);
+    }
 }

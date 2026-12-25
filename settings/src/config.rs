@@ -408,6 +408,18 @@ pub struct Aetheris {
     /// Let Aetheris drive the eDEX interface (open panels and settings, switch tabs and looks,
     /// read what the shell shows). No commands run on the system through this.
     pub ui_control: bool,
+    /// The Aetheris window's dragged column widths in logical px (unset: the default, like the
+    /// web app's workspace). Clamped to the window when laid out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rail_width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inspector_width: Option<f32>,
+}
+
+/// A stored panel width: finite and within sane bounds, else unset (the default).
+fn sane_width(w: Option<f32>) -> Option<f32> {
+    w.filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v.clamp(100.0, 4000.0))
 }
 
 /// The whole configuration file.
@@ -537,6 +549,8 @@ impl Config {
             self.power.lid_close = "suspend".into();
         }
         self.notifications.max_visible = self.notifications.max_visible.clamp(1, 10);
+        self.aetheris.rail_width = sane_width(self.aetheris.rail_width);
+        self.aetheris.inspector_width = sane_width(self.aetheris.inspector_width);
     }
 }
 
@@ -565,5 +579,27 @@ mod tests {
         let text = toml::to_string_pretty(&c).unwrap();
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(back, c);
+    }
+
+    #[test]
+    fn aetheris_panel_widths_roundtrip() {
+        // Unset widths stay out of the file (the default layout).
+        let c = Config::default();
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(!text.contains("rail_width") && !text.contains("inspector_width"));
+        // Dragged widths survive a save and a reload.
+        let mut c = Config::default();
+        c.aetheris.rail_width = Some(312.0);
+        c.aetheris.inspector_width = Some(455.0);
+        let text = toml::to_string_pretty(&c).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.aetheris.rail_width, Some(312.0));
+        assert_eq!(back.aetheris.inspector_width, Some(455.0));
+        // Garbage becomes the default (or a sane bound).
+        let mut c: Config =
+            toml::from_str("[aetheris]\nrail_width = -5.0\ninspector_width = 1e9\n").unwrap();
+        c.sanitize();
+        assert_eq!(c.aetheris.rail_width, None);
+        assert_eq!(c.aetheris.inspector_width, Some(4000.0));
     }
 }

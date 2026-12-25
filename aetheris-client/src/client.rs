@@ -175,9 +175,28 @@ struct ThreadsBody {
 
 #[derive(Deserialize)]
 struct EventsBody {
+    #[serde(deserialize_with = "lenient_events")]
     events: Vec<Event>,
     #[serde(default)]
     more: bool,
+}
+
+/// A list of events where one this client can't read is skipped (as the stream does), instead of
+/// failing the whole page.
+fn lenient_events<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<Event>, D::Error> {
+    let raw = Option::<Vec<Value>>::deserialize(d)?.unwrap_or_default();
+    Ok(raw
+        .into_iter()
+        .filter_map(|v| match serde_json::from_value::<Event>(v) {
+            Ok(e) => Some(e),
+            Err(e) => {
+                tracing::debug!("aetheris: skipping an unreadable event: {e}");
+                None
+            }
+        })
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -364,6 +383,7 @@ impl Client {
         }
         #[derive(Deserialize)]
         struct B {
+            #[serde(deserialize_with = "lenient_events")]
             events: Vec<Event>,
         }
         Ok(self.get_json::<B>(&path)?.events)
@@ -415,6 +435,42 @@ impl Client {
     pub fn control(&self, thread: &str, action: &str) -> Result<String> {
         let path = format!("/api/a/threads/{}/control", percent_encode(thread));
         let r: ControlBody = read_json(self.post_json(&path, &json!({"action": action}))?)?;
+        Ok(r.text.unwrap_or_default())
+    }
+
+    /// `GET /api/a/control`: the owner controls' state, or `None` when the backend has no control
+    /// routes (`404`, an older backend: the controls stay hidden).
+    pub fn control_state(&self) -> Result<Option<crate::control::ControlState>> {
+        match self.get_json::<Value>("/api/a/control") {
+            Ok(v) => Ok(Some(crate::control::parse_control(&v))),
+            Err(Error::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `POST /api/a/control/hold` `{"action": "stop" | "resume", "reason"?}` → the reply
+    /// (`{"ok", "hold", "killed"?, "tools"?, "dropped"?}`). "stop" hard-kills Aetheris's running
+    /// turn; the hold clears on the owner's next message or on "resume".
+    pub fn hold(&self, action: &str, reason: Option<&str>) -> Result<Value> {
+        let mut body = json!({"action": action});
+        if let Some(r) = reason.map(str::trim).filter(|r| !r.is_empty()) {
+            body["reason"] = json!(r);
+        }
+        read_json(self.post_json("/api/a/control/hold", &body)?)
+    }
+
+    /// `POST /api/a/control/stop-agents` `{"confirm": true}` → the server's text. Only after the
+    /// owner confirmed.
+    pub fn stop_agents(&self) -> Result<String> {
+        let body = json!({"confirm": true});
+        let r: ControlBody = read_json(self.post_json("/api/a/control/stop-agents", &body)?)?;
+        Ok(r.text.unwrap_or_default())
+    }
+
+    /// `POST /api/a/control/read-now` `{}`: interrupts what Aetheris is doing and answers every
+    /// waiting message now → the server's text.
+    pub fn read_now(&self) -> Result<String> {
+        let r: ControlBody = read_json(self.post_json("/api/a/control/read-now", &json!({}))?)?;
         Ok(r.text.unwrap_or_default())
     }
 
@@ -639,6 +695,157 @@ mod tests {
             status_error(500, " oops \n"),
             Error::Http(500, "oops".into())
         );
+    }
+
+    /// What a one-shot local server saw: method, path, Authorization header and JSON body.
+    type Seen = (String, String, String, Value);
+
+    /// Answers one request on 127.0.0.1 with `status` and `reply`, reporting what it saw.
+    fn serve_once(status: u16, reply: &str) -> (String, std::thread::JoinHandle<Seen>) {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let reply = reply.to_string();
+        let h = std::thread::spawn(move || {
+            let (mut sock, _) = l.accept().unwrap();
+            let mut r = BufReader::new(sock.try_clone().unwrap());
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            let mut parts = first.split_whitespace();
+            let method = parts.next().unwrap_or("").to_string();
+            let path = parts.next().unwrap_or("").to_string();
+            let (mut len, mut auth) = (0usize, String::new());
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                let h = h.trim_end();
+                if h.is_empty() {
+                    break;
+                }
+                let (k, v) = h.split_once(':').unwrap_or((h, ""));
+                match k.to_ascii_lowercase().as_str() {
+                    "content-length" => len = v.trim().parse().unwrap_or(0),
+                    "authorization" => auth = v.trim().to_string(),
+                    _ => {}
+                }
+            }
+            let mut body = vec![0u8; len];
+            r.read_exact(&mut body).unwrap();
+            let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            write!(
+                sock,
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            (method, path, auth, body)
+        });
+        (base, h)
+    }
+
+    fn client(base: &str) -> Client {
+        Client::new(base, Some("tok".into()))
+    }
+
+    #[test]
+    fn control_state_request() {
+        let (base, h) = serve_once(
+            200,
+            r#"{"hold":{"active":true,"reason":"x"},"main":{"pending":2},"agents":{"live":1,"cap":6}}"#,
+        );
+        let c = client(&base).control_state().unwrap().unwrap();
+        assert!(c.hold.active);
+        assert_eq!((c.pending, c.live, c.cap), (2, 1, 6));
+        let (m, p, a, _) = h.join().unwrap();
+        assert_eq!(
+            (m.as_str(), p.as_str(), a.as_str()),
+            ("GET", "/api/a/control", "Bearer tok")
+        );
+        // An older backend: no control routes.
+        let (base, h) = serve_once(404, r#"{"error":"not found"}"#);
+        assert_eq!(client(&base).control_state().unwrap(), None);
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn hold_requests() {
+        let (base, h) = serve_once(200, r#"{"ok":true,"killed":true,"tools":2}"#);
+        let r = client(&base).hold("stop", None).unwrap();
+        assert_eq!(
+            crate::control::stop_result(&r),
+            "Stopped. 2 tool calls aborted."
+        );
+        let (m, p, _, b) = h.join().unwrap();
+        assert_eq!((m.as_str(), p.as_str()), ("POST", "/api/a/control/hold"));
+        assert_eq!(b, json!({"action": "stop"}));
+
+        let (base, h) = serve_once(200, r#"{"ok":true}"#);
+        client(&base).hold("resume", Some(" looping ")).unwrap();
+        let (m, p, _, b) = h.join().unwrap();
+        assert_eq!((m.as_str(), p.as_str()), ("POST", "/api/a/control/hold"));
+        assert_eq!(b, json!({"action": "resume", "reason": "looping"}));
+    }
+
+    #[test]
+    fn stop_agents_request() {
+        let (base, h) = serve_once(
+            200,
+            r#"{"ok":true,"stopped":["a"],"text":"Stopped 1 agent."}"#,
+        );
+        assert_eq!(client(&base).stop_agents().unwrap(), "Stopped 1 agent.");
+        let (m, p, _, b) = h.join().unwrap();
+        assert_eq!(
+            (m.as_str(), p.as_str()),
+            ("POST", "/api/a/control/stop-agents")
+        );
+        assert_eq!(b, json!({"confirm": true}));
+        // Without confirm the server answers 409 with would_stop: an error, nothing stopped.
+        let (base, h) = serve_once(409, r#"{"error":"confirm","would_stop":["a"]}"#);
+        assert_eq!(
+            client(&base).stop_agents(),
+            Err(Error::Conflict("confirm".into()))
+        );
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn read_now_request() {
+        let (base, h) = serve_once(200, r#"{"ok":true,"text":"Reading 3 messages now."}"#);
+        assert_eq!(client(&base).read_now().unwrap(), "Reading 3 messages now.");
+        let (m, p, _, b) = h.join().unwrap();
+        assert_eq!(
+            (m.as_str(), p.as_str()),
+            ("POST", "/api/a/control/read-now")
+        );
+        assert_eq!(b, json!({}));
+    }
+
+    #[test]
+    fn thread_stop_request() {
+        let (base, h) = serve_once(200, r#"{"ok":true,"text":"edex-de: stop done"}"#);
+        assert_eq!(
+            client(&base).control("project:edex de", "stop").unwrap(),
+            "edex-de: stop done"
+        );
+        let (m, p, _, b) = h.join().unwrap();
+        assert_eq!(
+            (m.as_str(), p.as_str()),
+            ("POST", "/api/a/threads/project%3Aedex%20de/control")
+        );
+        assert_eq!(b, json!({"action": "stop"}));
+    }
+
+    #[test]
+    fn one_odd_event_does_not_fail_the_page() {
+        let body: EventsBody = serde_json::from_str(
+            r#"{"events":[{"id":1,"ts":1.0,"thread":"main","kind":"message","data":{}},
+                {"id":2,"ts":null,"thread":"main","kind":"message"},
+                {"id":3,"ts":3.0,"thread":"main","kind":"notice","data":{}}],"more":true}"#,
+        )
+        .unwrap();
+        let ids: Vec<_> = body.events.iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![Some(1), Some(3)]);
+        assert!(body.more);
     }
 
     #[test]

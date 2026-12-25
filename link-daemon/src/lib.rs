@@ -806,6 +806,13 @@ impl Manager {
                 let Some(p) = self.pending.take() else {
                     return json!({"ok": false, "error": "no pairing waiting"});
                 };
+                // The phone stopped waiting (its request timed out or the link dropped): pairing
+                // now would drop the current phone for one that was told "rejected".
+                if p.reply.is_closed() {
+                    self.policy.write().expect("policy").window = None;
+                    self.emit("pair.closed", json!({"reason": "timeout"}));
+                    return json!({"ok": false, "error": "the phone stopped waiting"});
+                }
                 if cmd == "pair.reject" {
                     let _ = p.reply.send(None);
                     self.policy.write().expect("policy").window = None;

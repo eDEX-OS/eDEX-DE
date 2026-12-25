@@ -445,3 +445,48 @@ async fn files_both_ways_with_a_link_switch() {
     );
     assert_eq!(active(&shared).await.as_deref(), Some("tailnet"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirming_after_the_phone_gave_up_does_not_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        state_dir: dir.path().join("state"),
+        control_socket: dir.path().join("sock"),
+        listen: "127.0.0.1:0".parse().unwrap(),
+        relay: None,
+        keepalive: Duration::from_secs(25),
+        candidates: Some(Default::default()),
+        auto_confirm: false,
+        download_dir: None,
+        desktop_actions: false,
+    };
+    let (mgr, shared, rx) = Manager::new(cfg).unwrap();
+    tokio::spawn(mgr.run(rx));
+    control(&shared, json!({"cmd":"pair.start"})).await;
+    // A pairing request whose link already timed out (nobody waits for the answer any more).
+    let (reply, gone) = oneshot::channel();
+    drop(gone);
+    shared
+        .tx
+        .send(Ev::PairPending {
+            fp: link_net::Identity::generate("phone").unwrap().fp,
+            req: link_proto::PairRequest {
+                code: "x".into(),
+                device_id: "d".into(),
+                name: "Pixel".into(),
+                model: String::new(),
+                os: String::new(),
+                app: String::new(),
+            },
+            sas: "123456".into(),
+            reply,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        control(&shared, json!({"cmd":"pair.confirm"})).await["ok"],
+        false
+    );
+    let st = control(&shared, json!({"cmd":"status"})).await;
+    assert_eq!(st["pairs"].as_array().unwrap().len(), 0);
+}

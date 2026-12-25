@@ -583,8 +583,18 @@ impl<E: 'static> Platform<E> {
             .layer_shell
             .as_ref()
             .ok_or_else(|| anyhow!("compositor does not support zwlr_layer_shell_v1"))?;
+        // An output that is gone (unplugged between the event and this call) must not fall back
+        // to "no output": the compositor would put the surface on whichever monitor has focus,
+        // a second shell canvas or overlay covering that monitor.
+        let output = match spec.output {
+            Some(o) => Some(
+                self.wl_output(o)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("output {o:?} is gone"))?,
+            ),
+            None => None,
+        };
         let wl_surface = self.compositor.create_surface(&self.qh);
-        let output = spec.output.and_then(|o| self.wl_output(o).cloned());
         let layer = layer_shell.create_layer_surface(
             &self.qh,
             wl_surface.clone(),
@@ -960,25 +970,15 @@ impl<E: 'static> Platform<E> {
             DndAction::Copy | DndAction::Move,
         );
         let icon = req.icon.and_then(|(rgba, w, h, scale)| {
+            let scale = scale.max(1);
+            let (bgra, w, h) = drag_icon_buffer(&rgba, w, h, scale)?;
             let (buffer, canvas) = self
                 .pool
                 .create_buffer(w as i32, h as i32, (w * 4) as i32, wl_shm::Format::Argb8888)
                 .ok()?;
-            // Straight RGBA → premultiplied BGRA (wl_shm ARGB8888 is little-endian BGRA).
-            for (dst, src) in canvas
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(rgba.as_chunks::<4>().0)
-            {
-                let a = src[3] as u32;
-                dst[0] = ((src[2] as u32 * a) / 255) as u8;
-                dst[1] = ((src[1] as u32 * a) / 255) as u8;
-                dst[2] = ((src[0] as u32 * a) / 255) as u8;
-                dst[3] = src[3];
-            }
+            canvas[..bgra.len()].copy_from_slice(&bgra);
             let surface = self.compositor.create_surface(&self.qh);
-            surface.set_buffer_scale(scale.max(1));
+            surface.set_buffer_scale(scale);
             buffer.attach_to(&surface).ok()?;
             surface.damage_buffer(0, 0, w as i32, h as i32);
             surface.commit();
@@ -1897,6 +1897,37 @@ impl<E: 'static> DataSourceHandler for Platform<E> {
     }
 }
 
+/// Pixels of a drag icon for a `wl_shm` ARGB8888 buffer drawn at `scale`: straight RGBA in,
+/// premultiplied little-endian BGRA out. The canvas grows (transparent, right and bottom) to the
+/// next multiple of `scale`, because a buffer whose size is not divisible by the surface's
+/// buffer scale is a protocol error that kills the whole Wayland connection. Returns the pixels
+/// and the padded size, or `None` for an empty or short image.
+fn drag_icon_buffer(rgba: &[u8], w: u32, h: u32, scale: i32) -> Option<(Vec<u8>, u32, u32)> {
+    let scale = scale.max(1) as u32;
+    if w == 0 || h == 0 || rgba.len() < w as usize * h as usize * 4 {
+        return None;
+    }
+    let (pw, ph) = (w.div_ceil(scale) * scale, h.div_ceil(scale) * scale);
+    let mut out = vec![0u8; pw as usize * ph as usize * 4];
+    for y in 0..h as usize {
+        let src = &rgba[y * w as usize * 4..(y + 1) * w as usize * 4];
+        let dst = &mut out[y * pw as usize * 4..(y * pw as usize + w as usize) * 4];
+        for (d, s) in dst
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src.as_chunks::<4>().0)
+        {
+            let a = s[3] as u32;
+            d[0] = ((s[2] as u32 * a) / 255) as u8;
+            d[1] = ((s[1] as u32 * a) / 255) as u8;
+            d[2] = ((s[0] as u32 * a) / 255) as u8;
+            d[3] = s[3];
+        }
+    }
+    Some((out, pw, ph))
+}
+
 /// `file://` URI of a local path (RFC 8089), percent-encoding everything but unreserved
 /// characters and `/`.
 pub fn file_uri(path: &std::path::Path) -> String {
@@ -2002,6 +2033,30 @@ mod tests {
             (1080f64 * scale).round() as u32,
         );
         assert_eq!((w, h), (2880, 1620));
+    }
+
+    #[test]
+    fn drag_icon_is_padded_to_the_buffer_scale() {
+        // A 3x1 icon at scale 2 (e.g. a non-square theme PNG scaled to 95 px tall).
+        let rgba = [
+            255, 0, 0, 255, // opaque red
+            0, 255, 0, 128, // half green
+            0, 0, 255, 0, // transparent blue
+        ];
+        let (px, w, h) = drag_icon_buffer(&rgba, 3, 1, 2).unwrap();
+        assert_eq!((w, h), (4, 2));
+        assert_eq!(w % 2, 0);
+        assert_eq!(px.len(), 4 * 2 * 4);
+        assert_eq!(&px[0..4], &[0, 0, 255, 255]); // BGRA
+        assert_eq!(&px[4..8], &[0, 128, 0, 128]); // premultiplied
+        assert_eq!(&px[8..12], &[0, 0, 0, 0]);
+        assert!(px[12..].iter().all(|&b| b == 0), "padding is transparent");
+        // Already divisible: unchanged size.
+        let (_, w, h) = drag_icon_buffer(&[0; 16 * 4], 4, 4, 2).unwrap();
+        assert_eq!((w, h), (4, 4));
+        // Empty or short pixel data: no icon instead of a panic.
+        assert!(drag_icon_buffer(&[], 0, 0, 1).is_none());
+        assert!(drag_icon_buffer(&[0; 4], 2, 2, 1).is_none());
     }
 
     #[test]

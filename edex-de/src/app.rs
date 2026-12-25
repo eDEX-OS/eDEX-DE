@@ -2200,7 +2200,7 @@ impl App {
             self.mark_overlay_dirty();
             return taken;
         } else if self.state.focus == ui::state::PanelFocus::Aetheris {
-            crate::panels::paste(self, text);
+            return crate::panels::paste(self, text);
         } else if self.state.focus == ui::state::PanelFocus::Notes {
             crate::notes::paste(self, text);
         } else if self.state.focus == ui::state::PanelFocus::Link {

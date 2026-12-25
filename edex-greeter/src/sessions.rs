@@ -31,13 +31,18 @@ fn parse_desktop(id: &str, text: &str, x11: bool) -> Option<Session> {
             return None;
         }
     }
-    let exec = exec?;
-    let mut cmd: Vec<String> = exec.split_whitespace().map(|s| s.to_string()).collect();
+    let mut cmd = split_exec(&exec?);
     if cmd.is_empty() {
         return None;
     }
     if x11 {
-        cmd.insert(0, "startx".into());
+        // startx only treats its first argument as the client program when it is an
+        // absolute path; `startx i3` would run ~/.xinitrc (or xterm) instead of i3.
+        cmd = ["startx", "/usr/bin/env"]
+            .into_iter()
+            .map(String::from)
+            .chain(cmd)
+            .collect();
     }
     Some(Session {
         id: id.to_string(),
@@ -45,6 +50,51 @@ fn parse_desktop(id: &str, text: &str, x11: bool) -> Option<Session> {
         exec: cmd,
         x11,
     })
+}
+
+/// Split a desktop-entry `Exec` value into arguments: double quotes group words, a
+/// backslash escapes the next character, and field codes (`%f`, `%U`, ...) are dropped.
+fn split_exec(exec: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut has_arg = false;
+    let mut quoted = false;
+    let mut chars = exec.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                has_arg = true;
+            }
+            '\\' => {
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                    has_arg = true;
+                }
+            }
+            // Anything but `%%` is a field code; no files or URLs are passed to a session.
+            '%' if !quoted => {
+                if chars.next() == Some('%') {
+                    cur.push('%');
+                    has_arg = true;
+                }
+            }
+            c if c.is_whitespace() && !quoted => {
+                if has_arg {
+                    args.push(std::mem::take(&mut cur));
+                    has_arg = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                has_arg = true;
+            }
+        }
+    }
+    if has_arg {
+        args.push(cur);
+    }
+    args
 }
 
 pub fn scan(dirs: &[(PathBuf, bool)]) -> Vec<Session> {
@@ -107,5 +157,26 @@ mod tests {
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].exec, vec!["edex-session"]);
         assert_eq!(s[0].name, "eDEX-DE");
+    }
+
+    #[test]
+    fn x11_sessions_run_the_client_through_startx() {
+        let s = parse_desktop("i3", "[Desktop Entry]\nName=i3\nExec=i3\n", true).unwrap();
+        assert_eq!(s.exec, vec!["startx", "/usr/bin/env", "i3"]);
+        assert!(s.x11);
+    }
+
+    #[test]
+    fn exec_quotes_and_field_codes() {
+        assert_eq!(
+            split_exec(r#"sh -c "exec my-wm --flag"  %U"#),
+            vec!["sh", "-c", "exec my-wm --flag"]
+        );
+        assert_eq!(
+            split_exec(r#""/opt/My WM/bin/wm" "" 100%%"#),
+            vec!["/opt/My WM/bin/wm", "", "100%"]
+        );
+        assert_eq!(split_exec(r#"a\ b c"#), vec!["a b", "c"]);
+        assert!(split_exec("   ").is_empty());
     }
 }

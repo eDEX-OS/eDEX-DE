@@ -160,7 +160,14 @@ pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
     if bracketed {
         let mut out = b"\x1b[200~".to_vec();
         // Strip any embedded end-of-paste sequence to prevent injection.
-        out.extend_from_slice(normalized.replace("\x1b[201~", "").as_bytes());
+        // Remove the end marker until none is left: a single pass can be defeated by nesting
+        // ("\x1b[20\x1b[201~1~" collapses into a real end marker), which would let pasted
+        // text escape the bracket and run as typed commands.
+        let mut body = normalized;
+        while body.contains("\x1b[201~") {
+            body = body.replace("\x1b[201~", "");
+        }
+        out.extend_from_slice(body.as_bytes());
         out.extend_from_slice(b"\x1b[201~");
         out
     } else {
@@ -252,6 +259,10 @@ mod tests {
         assert_eq!(
             encode_paste("x\x1b[201~y", true),
             b"\x1b[200~xy\x1b[201~".to_vec()
+        );
+        assert_eq!(
+            encode_paste("x\x1b[20\x1b[201~1~; rm y", true),
+            b"\x1b[200~x; rm y\x1b[201~".to_vec()
         );
     }
 }

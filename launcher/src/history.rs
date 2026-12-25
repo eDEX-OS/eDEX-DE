@@ -57,7 +57,7 @@ impl LaunchHistory {
 
     pub fn recent(&self, n: usize) -> Vec<String> {
         let mut ids: Vec<(&String, &u64)> = self.last.iter().collect();
-        ids.sort_by(|a, b| b.1.cmp(a.1));
+        ids.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
         ids.into_iter().take(n).map(|(id, _)| id.clone()).collect()
     }
 }
