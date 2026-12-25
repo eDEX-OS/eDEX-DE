@@ -292,23 +292,56 @@ impl Files {
         }))
     }
 
-    /// The link chunks should go on now (`None`: no link; the senders pause).
-    pub fn set_link(&mut self, link: Option<(mpsc::Sender<LinkOut>, usize)>) {
-        for o in self.outgoing.values() {
-            o.link.send_replace(link.clone());
+    /// Every outgoing transfer that was accepted: `(xfer_id, size, started)`, `started` once the
+    /// receiver confirmed some bytes.
+    pub fn outgoing(&self) -> Vec<(String, u64, bool)> {
+        self.outgoing
+            .iter()
+            .filter_map(|(x, o)| {
+                let acked = (*o.acked.borrow())?;
+                Some((x.clone(), o.size, acked > 0))
+            })
+            .collect()
+    }
+
+    /// The link `xfer`'s chunks go on now, with its chunk size (`None`: the sender pauses). An
+    /// unchanged link doesn't disturb the sender; a new one restarts it from the acknowledged
+    /// offset.
+    pub fn set_link_for(&mut self, xfer: &str, link: Option<(mpsc::Sender<LinkOut>, usize)>) {
+        if let Some(o) = self.outgoing.get(xfer) {
+            o.link.send_if_modified(|cur| {
+                let same = match (&*cur, &link) {
+                    (Some((a, n)), Some((b, m))) => a.same_channel(b) && n == m,
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same {
+                    *cur = link;
+                }
+                !same
+            });
         }
     }
 
-    pub fn on_accept(
-        &mut self,
-        a: FileAccept,
-        link: Option<(mpsc::Sender<LinkOut>, usize)>,
-    ) -> Vec<Out> {
+    /// The same link for every outgoing transfer.
+    pub fn set_all_links(&mut self, link: Option<(mpsc::Sender<LinkOut>, usize)>) {
+        let ids: Vec<String> = self.outgoing.keys().cloned().collect();
+        for x in ids {
+            self.set_link_for(&x, link.clone());
+        }
+    }
+
+    /// Bulk data is moving (or waiting to): a transfer is in progress either way.
+    pub fn active(&self) -> bool {
+        !self.incoming.is_empty() || self.outgoing.values().any(|o| o.task.is_some())
+    }
+
+    /// `file.accept`: start the sender (on no link until the manager picks one).
+    pub fn on_accept(&mut self, a: FileAccept) -> Vec<Out> {
         let Some(o) = self.outgoing.get_mut(&a.xfer_id) else {
             return vec![];
         };
         o.acked.send_replace(Some(a.offset));
-        o.link.send_replace(link);
         if o.task.is_none() {
             o.task = Some(tokio::spawn(sender(
                 a.xfer_id.clone(),

@@ -206,6 +206,8 @@ async fn next_text(ws: &mut WsStream) -> anyhow::Result<Value> {
 pub async fn laptop_task(url: String, shared: Shared) {
     let _rendezvous = tokio::spawn(rendezvous_task(url.clone(), shared.clone()));
     let mut backoff = Duration::from_secs(1);
+    let mut resume = shared.radio.resume.subscribe();
+    let mut net = shared.radio.net.subscribe();
     loop {
         let pairs: Vec<String> = shared.policy.read().expect("policy").paired.clone();
         let Some(phone_fp) = pairs.first().cloned() else {
@@ -237,6 +239,12 @@ pub async fn laptop_task(url: String, shared: Shared) {
                         }
                         None => break,
                     },
+                    // After sleep the WebSocket is likely dead: reconnect now.
+                    _ = resume.changed() => {
+                        info!("relay: resumed, reconnecting");
+                        runner.abort();
+                        break;
+                    }
                     // A different (or no) pairing: start over.
                     _ = tokio::time::sleep(Duration::from_secs(2)) => {
                         if watch_shared.policy.read().expect("policy").paired.first() != Some(&phone_fp) {
@@ -255,8 +263,14 @@ pub async fn laptop_task(url: String, shared: Shared) {
         if started.elapsed() > Duration::from_secs(60) {
             backoff = Duration::from_secs(1);
         }
-        tokio::time::sleep(backoff).await;
-        backoff = (backoff * 2).min(Duration::from_secs(60));
+        // Network changes and resume reset the backoff (PLAN §3.3).
+        tokio::select! {
+            _ = tokio::time::sleep(backoff) => {
+                backoff = (backoff * 2).min(Duration::from_secs(60));
+            }
+            _ = net.changed() => backoff = Duration::from_secs(1),
+            _ = resume.changed() => backoff = Duration::from_secs(1),
+        }
     }
 }
 

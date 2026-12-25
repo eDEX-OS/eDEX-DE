@@ -33,6 +33,18 @@ pub fn is_tailnet(ip: IpAddr) -> bool {
     }
 }
 
+/// The link type of a TCP connection: `p2p` when it arrived on the laptop's Wi-Fi Direct /
+/// hotspot address, `tailnet` from Tailscale's ranges, else `lan`.
+pub fn classify(peer: IpAddr, local: Option<IpAddr>, p2p: &[IpAddr]) -> LinkKind {
+    if local.is_some_and(|l| p2p.contains(&l)) {
+        LinkKind::P2p
+    } else if is_tailnet(peer) {
+        LinkKind::Tailnet
+    } else {
+        LinkKind::Lan
+    }
+}
+
 pub async fn serve_tcp(
     addr: SocketAddr,
     shared: Shared,
@@ -44,11 +56,12 @@ pub async fn serve_tcp(
             match listener.accept().await {
                 Ok((stream, peer)) => {
                     let _ = stream.set_nodelay(true);
-                    let kind = if is_tailnet(peer.ip().to_canonical()) {
-                        LinkKind::Tailnet
-                    } else {
-                        LinkKind::Lan
-                    };
+                    let local = stream.local_addr().map(|a| a.ip().to_canonical()).ok();
+                    let kind = classify(peer.ip().to_canonical(), local, &shared.radio.p2p_addrs());
+                    if shared.disable.is_off(kind) {
+                        info!(%peer, kind = kind.as_str(), "connection on a disabled link type: dropped");
+                        continue;
+                    }
                     let shared = shared.clone();
                     tokio::spawn(async move {
                         if let Err(e) = accept_link(stream, kind, shared).await {
@@ -70,16 +83,16 @@ pub async fn accept_link<S>(io: S, kind: LinkKind, shared: Shared) -> anyhow::Re
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    accept_link_then(io, kind, shared, || {}).await
+    accept_link_then(io, kind, shared, |_| {}).await
 }
 
-/// [`accept_link`], calling `on_known` once the peer has proved it is (or just became) the
+/// [`accept_link`], calling `on_known(fp)` once the peer has proved it is (or just became) the
 /// paired phone.
 pub async fn accept_link_then<S>(
     io: S,
     kind: LinkKind,
     shared: Shared,
-    on_known: impl FnOnce() + Send,
+    on_known: impl FnOnce(&str) + Send,
 ) -> anyhow::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -98,7 +111,7 @@ where
     if !paired {
         pair_exchange(&mut rd, &mut wr, &mut dec, &fp, &shared).await?;
     }
-    on_known();
+    on_known(&fp);
     run_link(rd, wr, dec, kind, fp, shared).await;
     Ok(())
 }
@@ -246,7 +259,12 @@ pub async fn run_link<R, W>(
 /// This laptop's LAN and tailnet addresses (from `ip -j addr`) and MagicDNS name.
 /// Advertise `_edexlink._tcp` on the LAN (PROTOCOL.md §6.1) through Avahi's publisher, which
 /// follows address changes by itself. Restarted if it exits; quietly off without Avahi.
-pub async fn advertise_mdns(name: String, device_id: String, port: u16) {
+pub async fn advertise_mdns(
+    name: String,
+    device_id: String,
+    port: u16,
+    mut resume: tokio::sync::watch::Receiver<u64>,
+) {
     let mut backoff = Duration::from_secs(5);
     loop {
         let child = tokio::process::Command::new("avahi-publish-service")
@@ -270,7 +288,15 @@ pub async fn advertise_mdns(name: String, device_id: String, port: u16) {
         };
         tracing::info!("mdns: advertising _edexlink._tcp");
         let started = std::time::Instant::now();
-        let _ = child.wait().await;
+        tokio::select! {
+            _ = child.wait() => {}
+            // After sleep Avahi may hold a stale registration: publish afresh, no backoff.
+            _ = resume.changed() => {
+                let _ = child.kill().await;
+                backoff = Duration::from_secs(5);
+                continue;
+            }
+        }
         if started.elapsed() > Duration::from_secs(60) {
             backoff = Duration::from_secs(5);
         }
@@ -289,7 +315,8 @@ pub fn local_candidates(port: u16) -> LinkCandidates {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
             for iface in v.as_array().into_iter().flatten() {
                 let name = iface["ifname"].as_str().unwrap_or_default();
-                if name == "lo" || iface["operstate"] == "DOWN" {
+                // p2p-* interfaces are Wi-Fi Direct groups (announced as `p2p`, not `lan`).
+                if name == "lo" || name.starts_with("p2p-") || iface["operstate"] == "DOWN" {
                     continue;
                 }
                 for a in iface["addr_info"].as_array().into_iter().flatten() {
@@ -344,5 +371,18 @@ mod tests {
         assert!(!is_tailnet("100.128.0.1".parse().unwrap()));
         assert!(!is_tailnet("192.168.25.77".parse().unwrap()));
         assert!(is_tailnet("fd7a:115c:a1e0::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn p2p_connections_are_labelled() {
+        let p2p: Vec<IpAddr> = vec!["192.168.49.1".parse().unwrap()];
+        let phone: IpAddr = "192.168.49.23".parse().unwrap();
+        assert_eq!(classify(phone, Some(p2p[0]), &p2p), LinkKind::P2p);
+        let lan: IpAddr = "192.168.25.77".parse().unwrap();
+        assert_eq!(classify("192.168.25.9".parse().unwrap(), Some(lan), &p2p), LinkKind::Lan);
+        assert_eq!(
+            classify("100.101.96.54".parse().unwrap(), Some("100.90.62.61".parse().unwrap()), &p2p),
+            LinkKind::Tailnet
+        );
     }
 }

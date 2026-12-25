@@ -8,22 +8,29 @@
 //! control socket (`edex-de` and the `edex-link` CLI).
 
 pub mod actions;
+pub mod ble;
 pub mod bt;
 pub mod control;
+pub mod disable;
 pub mod files;
 pub mod net;
+pub mod nm;
+pub mod p2p;
 pub mod phone;
 pub mod relay;
 pub mod store;
+pub mod sysbus;
 pub mod texts;
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tracing::{info, warn};
 
 use link_proto::frame::Frame;
@@ -32,6 +39,7 @@ use link_proto::{
     Envelope, Hello, LinkCandidates, LinkUse, Message, PairRequest, PairResult, Ping,
 };
 
+pub use disable::Disable;
 use store::{random_hex, Pair, Store};
 
 pub const FEATURES: &[&str] = &[
@@ -49,6 +57,18 @@ pub enum LinkKind {
 }
 
 impl LinkKind {
+    /// Rank for the active (control) link: lan → bt → tailnet → relay; `p2p` is for bulk data
+    /// (§6, §6.4) and carries control frames only when nothing else is up.
+    pub fn active_rank(self) -> u8 {
+        match self {
+            LinkKind::Lan => 0,
+            LinkKind::Bt => 1,
+            LinkKind::Tailnet => 2,
+            LinkKind::Relay => 3,
+            LinkKind::P2p => 4,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             LinkKind::Lan => "lan",
@@ -86,6 +106,56 @@ pub struct Config {
     /// Act on the desktop: the phone's clipboard onto the Wayland clipboard, ringing for
     /// "find my laptop". Off in tests.
     pub desktop_actions: bool,
+    /// Link types switched off (advanced settings).
+    pub disable: Disable,
+}
+
+/// Ping interval and dead-link timeout of a link (§5.4): the phone's latest `link.policy`
+/// `keepalive_s` for that link, else `default`; dead after 2 intervals + 5 s.
+pub fn link_timing(keepalive_s: Option<u64>, default: Duration) -> (Duration, Duration) {
+    let k = keepalive_s
+        .filter(|k| *k > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(default);
+    (k, k * 2 + Duration::from_secs(5))
+}
+
+/// Whether a peer's `hello` versions work with ours (§5.3).
+pub fn proto_ok(peer: &Hello) -> bool {
+    let v = link_proto::PROTO.min(peer.proto);
+    v >= link_proto::MIN_PROTO && v >= peer.min_proto
+}
+
+/// Radio state shared by the link tasks and the manager.
+pub struct Radio {
+    /// The L2CAP CoC PSM (0: not listening).
+    pub psm: AtomicU16,
+    /// The laptop's addresses on a Wi-Fi Direct group / the phone's hotspot.
+    p2p: RwLock<Vec<IpAddr>>,
+    /// Bumped on resume from sleep: BLE, mDNS and the relay restart.
+    pub resume: watch::Sender<u64>,
+    /// Bumped on network changes: backoffs reset.
+    pub net: watch::Sender<u64>,
+}
+
+impl Default for Radio {
+    fn default() -> Radio {
+        Radio {
+            psm: AtomicU16::new(0),
+            p2p: RwLock::new(Vec::new()),
+            resume: watch::channel(0).0,
+            net: watch::channel(0).0,
+        }
+    }
+}
+
+impl Radio {
+    pub fn p2p_addrs(&self) -> Vec<IpAddr> {
+        self.p2p.read().expect("radio").clone()
+    }
+    pub fn set_p2p_addrs(&self, v: Vec<IpAddr>) {
+        *self.p2p.write().expect("radio") = v;
+    }
 }
 
 impl Config {
@@ -104,6 +174,7 @@ impl Config {
             auto_confirm: false,
             download_dir: None,
             desktop_actions: true,
+            disable: Disable::load(),
         }
     }
 }
@@ -155,6 +226,20 @@ pub enum Ev {
         req: Value,
         reply: oneshot::Sender<Value>,
     },
+    /// A paired phone connected over Bluetooth from this device address.
+    BtPeer {
+        fp: String,
+        addr: String,
+    },
+    /// The system is about to sleep (logind); reply once state is flushed and links closed.
+    Sleep {
+        done: oneshot::Sender<()>,
+    },
+    Resume,
+    /// NetworkManager's state changed.
+    NetChanged,
+    /// A Wi-Fi Direct / hotspot step finished.
+    P2p(p2p::Input),
 }
 
 struct LinkHandle {
@@ -165,6 +250,8 @@ struct LinkHandle {
     last_rx: Instant,
     last_ping: Instant,
     ping_n: u32,
+    /// The phone's latest `link.policy` keepalive for this link.
+    keepalive: Option<u64>,
 }
 
 struct PendingPair {
@@ -191,6 +278,13 @@ pub struct Manager {
     /// learns a new LAN address (another Wi-Fi, DHCP renew) without a new pairing offer.
     announced: Option<LinkCandidates>,
     next_addr_check: Instant,
+    radio: Arc<Radio>,
+    self_tx: mpsc::Sender<Ev>,
+    p2p: p2p::P2p,
+    p2p_backend: Option<Arc<dyn p2p::Backend>>,
+    /// The phone's `bulk_max_bt_bytes` (§6.5).
+    bulk_max: HashMap<String, u64>,
+    next_second: Instant,
 }
 
 /// Handles the rest of the daemon uses.
@@ -202,6 +296,8 @@ pub struct Shared {
     pub identity: link_net::Identity,
     /// Texts through Google Messages (the sidecar), when it is installed.
     pub texts: Option<texts::Texts>,
+    pub radio: Arc<Radio>,
+    pub disable: Disable,
 }
 
 impl Manager {
@@ -219,13 +315,17 @@ impl Manager {
             .iter()
             .map(|p| (p.fp.clone(), Session::restore(p.session.clone())))
             .collect();
+        let radio = Arc::new(Radio::default());
         let shared = Shared {
-            tx,
+            tx: tx.clone(),
             policy: policy.clone(),
             events: events.clone(),
             identity: store.identity.clone(),
             texts: None,
+            radio: radio.clone(),
+            disable: cfg.disable,
         };
+        let port = cfg.listen.port();
         let files = cfg
             .download_dir
             .clone()
@@ -247,10 +347,25 @@ impl Manager {
                 ringer: None,
                 announced: None,
                 next_addr_check: Instant::now(),
+                radio,
+                self_tx: tx,
+                p2p: p2p::P2p::new(port, true, Instant::now()),
+                p2p_backend: None,
+                bulk_max: HashMap::new(),
+                next_second: Instant::now(),
             },
             shared,
             rx,
         ))
+    }
+
+    /// Wi-Fi Direct / hotspot through `backend` (without one, big files use the relay or bt).
+    pub fn set_p2p_backend(&mut self, backend: Arc<dyn p2p::Backend>) {
+        if self.cfg.disable.p2p {
+            return;
+        }
+        self.p2p = p2p::P2p::new(self.cfg.listen.port(), false, Instant::now());
+        self.p2p_backend = Some(backend);
     }
 
     fn emit(&self, event: &str, mut v: Value) {
@@ -351,8 +466,12 @@ impl Manager {
                         last_rx: now,
                         last_ping: now,
                         ping_n: 0,
+                        keepalive: None,
                     },
                 );
+                if kind == LinkKind::P2p {
+                    self.p2p_input(p2p::Input::LinkUp).await;
+                }
                 if let Some(s) = self.sessions.get(&fp) {
                     let hello = s.hello(self.base_hello(kind));
                     self.send_link(
@@ -371,6 +490,7 @@ impl Manager {
                         self.active.remove(&l.fp);
                         self.select_active(&l.fp).await;
                     }
+                    self.replan_chunks(&l.fp).await;
                 }
             }
             Ev::In { id, frame } => self.on_frame(id, frame).await,
@@ -399,6 +519,34 @@ impl Manager {
                 let answer = self.control(req).await;
                 let _ = reply.send(answer);
             }
+            Ev::BtPeer { fp, addr } => {
+                if let Some(p) = self.store.pair_by_fp_mut(&fp) {
+                    if p.bt_addr.as_deref() != Some(addr.as_str()) {
+                        p.bt_addr = Some(addr);
+                        self.dirty = true;
+                    }
+                }
+            }
+            Ev::Sleep { done } => {
+                self.sleep().await;
+                let _ = done.send(());
+            }
+            Ev::Resume => {
+                info!("resumed: re-announcing, restarting discovery");
+                self.announced = None;
+                self.next_addr_check = Instant::now();
+                self.radio.resume.send_modify(|n| *n += 1);
+                self.radio.net.send_modify(|n| *n += 1);
+                self.p2p_input(p2p::Input::Reset).await;
+            }
+            Ev::NetChanged => {
+                // Addresses settle a moment after the state change.
+                self.next_addr_check = self
+                    .next_addr_check
+                    .min(Instant::now() + Duration::from_millis(1500));
+                self.radio.net.send_modify(|n| *n += 1);
+            }
+            Ev::P2p(input) => self.p2p_input(input).await,
         }
     }
 
@@ -436,8 +584,21 @@ impl Manager {
         };
         match msg {
             Message::Hello(peer) => {
-                if peer.proto < link_proto::MIN_PROTO {
-                    warn!(id, proto = peer.proto, "peer protocol too old");
+                if !proto_ok(&peer) {
+                    warn!(id, proto = peer.proto, min_proto = peer.min_proto, "incompatible protocol");
+                    let err = Message::Error(link_proto::ErrorBody {
+                        code: "proto".into(),
+                        message: format!(
+                            "laptop speaks {}..{}, phone {}..{}",
+                            link_proto::MIN_PROTO,
+                            link_proto::PROTO,
+                            peer.min_proto,
+                            peer.proto
+                        ),
+                        ref_seq: None,
+                    });
+                    self.send_link(id, LinkOut::Json(Envelope::new(0, None, err).to_json()))
+                        .await;
                     self.send_link(id, LinkOut::Close).await;
                     return;
                 }
@@ -479,6 +640,18 @@ impl Manager {
                 .await;
             }
             Message::Pong(_) | Message::Ack(_) => {}
+            Message::LinkPolicy(p) => {
+                info!(id, keepalive_s = p.keepalive_s, bulk_max_bt = p.bulk_max_bt_bytes, "link.policy");
+                if let Some(l) = self.links.get_mut(&id) {
+                    l.keepalive = Some(p.keepalive_s);
+                }
+                self.bulk_max.insert(fp.clone(), p.bulk_max_bt_bytes);
+                self.replan_chunks(&fp).await;
+            }
+            Message::LinkP2pOffer(o) => self.p2p_input(p2p::Input::PeerOffer(o)).await,
+            Message::LinkP2pResult(r) => self.p2p_input(p2p::Input::PeerResult(r)).await,
+            Message::LinkP2pClose(_) => self.p2p_input(p2p::Input::PeerClose).await,
+            Message::LinkP2pRequest(_) => {}
             Message::ClipSet(c) => {
                 if self.cfg.desktop_actions {
                     actions::set_clipboard(&c.text);
@@ -502,13 +675,25 @@ impl Manager {
                 );
             }
             Message::FileOffer(o) => {
+                // A big incoming file with only bt (or the relay): raise a fast link for it.
+                let links = self.ready_links(&fp);
+                let plan = p2p::bulk_plan(
+                    &links,
+                    o.size,
+                    self.bulk_max_of(&fp),
+                    self.p2p.failed(Instant::now()),
+                    false,
+                );
                 let outs = self.files.on_offer(o);
                 self.apply_files(&fp, outs).await;
+                if plan.raise_p2p {
+                    self.p2p_input(p2p::Input::Need).await;
+                }
             }
             Message::FileAccept(a) => {
-                let link = self.chunk_link(&fp);
-                let outs = self.files.on_accept(a, link);
+                let outs = self.files.on_accept(a);
                 self.apply_files(&fp, outs).await;
+                self.replan_chunks(&fp).await;
             }
             Message::FileProgress(p) => {
                 let outs = self.files.on_progress(p);
@@ -528,7 +713,7 @@ impl Manager {
             }
             Message::PairRevoke(_) => {
                 info!("phone unpaired");
-                self.remove_pair(&fp).await;
+                self.remove_pair(&fp, true).await;
             }
             other => {
                 let (t, b) = other.to_parts();
@@ -540,15 +725,131 @@ impl Manager {
         }
     }
 
-    /// The link file chunks go on, with its chunk size (smaller on Bluetooth).
-    fn chunk_link(&self, fp: &str) -> Option<(mpsc::Sender<LinkOut>, usize)> {
-        let l = self.active.get(fp).and_then(|id| self.links.get(id))?;
-        let size = if l.kind == LinkKind::Bt {
-            link_proto::CHUNK_BT
-        } else {
-            link_proto::CHUNK
-        };
-        Some((l.tx.clone(), size))
+    /// The authenticated links of `fp`.
+    fn ready_links(&self, fp: &str) -> Vec<(u64, LinkKind)> {
+        self.links
+            .iter()
+            .filter(|(_, l)| l.fp == fp && l.ready)
+            .map(|(id, l)| (*id, l.kind))
+            .collect()
+    }
+
+    fn bulk_max_of(&self, fp: &str) -> u64 {
+        self.bulk_max
+            .get(fp)
+            .copied()
+            .unwrap_or(p2p::BULK_MAX_BT_DEFAULT)
+    }
+
+    /// Put every outgoing file on the link the bulk rule picks (§6.4): the fastest authenticated
+    /// one, holding big files off `bt` alone while p2p / the hotspot is raised.
+    async fn replan_chunks(&mut self, fp: &str) {
+        let links = self.ready_links(fp);
+        let max = self.bulk_max_of(fp);
+        let failed = self.p2p.failed(Instant::now());
+        let mut raise = false;
+        for (xfer, size, started) in self.files.outgoing() {
+            let plan = p2p::bulk_plan(&links, size, max, failed, started);
+            raise |= plan.raise_p2p;
+            let link = plan
+                .link
+                .and_then(|id| self.links.get(&id))
+                .map(|l| (l.tx.clone(), p2p::chunk_size(l.kind)));
+            self.files.set_link_for(&xfer, link);
+        }
+        if raise {
+            self.p2p_input(p2p::Input::Need).await;
+        }
+    }
+
+    /// Feed the Wi-Fi Direct state machine and carry out what it asks for.
+    async fn p2p_input(&mut self, input: p2p::Input) {
+        let actions = self.p2p.step(input, Instant::now());
+        for a in actions {
+            self.p2p_action(a).await;
+        }
+    }
+
+    async fn p2p_action(&mut self, a: p2p::Action) {
+        use p2p::{Action, Input};
+        let backend = self.p2p_backend.clone();
+        let tx = self.self_tx.clone();
+        match a {
+            Action::Probe => {
+                let Some(b) = backend else {
+                    let _ = tx.try_send(Ev::P2p(Input::Caps(Default::default())));
+                    return;
+                };
+                tokio::spawn(async move {
+                    let caps = b.caps().await;
+                    let _ = tx.send(Ev::P2p(Input::Caps(caps))).await;
+                });
+            }
+            Action::StartGroup => {
+                if let Some(b) = backend {
+                    tokio::spawn(async move {
+                        let r = b.start_group().await.map_err(|e| format!("{e:#}"));
+                        let _ = tx.send(Ev::P2p(Input::Started(r))).await;
+                    });
+                }
+            }
+            Action::Join { ssid, passphrase } => {
+                if let Some(b) = backend {
+                    tokio::spawn(async move {
+                        let r = b.join(ssid, passphrase).await.map_err(|e| format!("{e:#}"));
+                        let _ = tx.send(Ev::P2p(Input::Joined(r))).await;
+                    });
+                }
+            }
+            Action::Teardown => {
+                if let Some(b) = backend {
+                    tokio::spawn(async move { b.teardown().await });
+                }
+            }
+            Action::Send(m) => {
+                info!(t = m.type_name(), "p2p: to the phone");
+                let id = self.first_fp().and_then(|fp| self.active.get(&fp).copied());
+                if let Some(id) = id {
+                    self.send_link(id, LinkOut::Json(Envelope::new(0, None, m).to_json()))
+                        .await;
+                }
+            }
+            Action::Addresses(v) => {
+                self.radio.set_p2p_addrs(v);
+                self.announced = None;
+                let c = self.candidates();
+                self.announce(c).await;
+            }
+        }
+    }
+
+    /// Send `c` as `link.candidates` on every ready link.
+    async fn announce(&mut self, c: LinkCandidates) {
+        self.announced = Some(c.clone());
+        let ids: Vec<u64> = self
+            .links
+            .iter()
+            .filter(|(_, l)| l.ready)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            let env = Envelope::new(0, None, Message::LinkCandidates(c.clone()));
+            self.send_link(id, LinkOut::Json(env.to_json())).await;
+        }
+    }
+
+    /// Before sleep: tear down p2p, close every link cleanly, flush state.
+    async fn sleep(&mut self) {
+        self.p2p_input(p2p::Input::Reset).await;
+        let ids: Vec<u64> = self.links.keys().copied().collect();
+        for id in ids {
+            self.send_link(id, LinkOut::Close).await;
+            self.links.remove(&id);
+        }
+        self.active.clear();
+        self.files.set_all_links(None);
+        self.emit("link", json!({"state": "offline"}));
+        self.persist();
     }
 
     async fn apply_files(&mut self, fp: &str, outs: Vec<files::Out>) {
@@ -562,7 +863,30 @@ impl Manager {
         }
     }
 
-    async fn remove_pair(&mut self, fp: &str) {
+    /// Forget the pair `fp`. Its relay registration is revoked (§10.2); on an explicit unpair
+    /// (`forget_bt`), the phone's Bluetooth bond is removed too.
+    async fn remove_pair(&mut self, fp: &str, forget_bt: bool) {
+        if let Some(p) = self.store.pair_by_fp(fp) {
+            if let (Some(url), false) = (self.cfg.relay.clone(), self.cfg.disable.relay) {
+                let id = self.store.identity.clone();
+                let pair_id = p.pair_id.clone();
+                tokio::spawn(async move {
+                    let r = async {
+                        let mut relay = relay::Relay::connect(&url, Some(&id)).await?;
+                        relay.unregister(&pair_id).await
+                    };
+                    match tokio::time::timeout(Duration::from_secs(20), r).await {
+                        Ok(Ok(())) => info!("relay: pair unregistered"),
+                        Ok(Err(e)) => warn!("relay: unregister: {e:#}"),
+                        Err(_) => warn!("relay: unregister timed out"),
+                    }
+                });
+            }
+            if let (true, Some(addr), false) = (forget_bt, p.bt_addr.clone(), self.cfg.disable.bt) {
+                tokio::spawn(bt::forget(addr));
+            }
+        }
+        self.p2p_input(p2p::Input::Reset).await;
         self.store.state.pairs.retain(|p| p.fp != fp);
         self.sessions.remove(fp);
         self.active.remove(fp);
@@ -588,7 +912,7 @@ impl Manager {
             .links
             .iter()
             .filter(|(_, l)| l.fp == fp && l.ready)
-            .min_by_key(|(id, l)| (l.kind, **id))
+            .min_by_key(|(id, l)| (l.kind.active_rank(), **id))
             .map(|(id, l)| (*id, l.kind));
         let current = self.active.get(fp).copied();
         match best {
@@ -617,12 +941,11 @@ impl Manager {
                     }
                 }
                 self.emit("link", json!({"state": "connected", "link": kind.as_str()}));
-                let link = self.chunk_link(fp);
-                self.files.set_link(link);
+                self.replan_chunks(fp).await;
             }
             None if current.is_none() => {
                 self.emit("link", json!({"state": "offline"}));
-                self.files.set_link(None);
+                self.replan_chunks(fp).await;
             }
             _ => {}
         }
@@ -634,35 +957,23 @@ impl Manager {
             return;
         }
         let port = self.cfg.listen.port();
-        let Ok(mut c) = tokio::task::spawn_blocking(move || net::local_candidates(port)).await
+        let bt_off = self.cfg.disable.bt;
+        let Ok((c, bt)) = tokio::task::spawn_blocking(move || {
+            (
+                net::local_candidates(port),
+                if bt_off { None } else { bt::local_address() },
+            )
+        })
+        .await
         else {
             return;
         };
-        c.bt = bt::local_address().map(|addr| link_proto::BtCandidate {
-            addr,
-            rfcomm_uuid: link_proto::BT_RFCOMM_UUID.into(),
-            psm: 0,
-        });
-        c.relay = self
-            .cfg
-            .relay
-            .clone()
-            .map(|url| link_proto::RelayCandidate { url });
+        let c = self.finish_candidates(c, bt);
         if self.announced.as_ref() == Some(&c) {
             return;
         }
         info!(lan = ?c.lan.iter().map(|h| h.host.as_str()).collect::<Vec<_>>(), "addresses changed, re-announcing");
-        self.announced = Some(c.clone());
-        let ids: Vec<u64> = self
-            .links
-            .iter()
-            .filter(|(_, l)| l.ready)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ids {
-            let env = Envelope::new(0, None, Message::LinkCandidates(c.clone()));
-            self.send_link(id, LinkOut::Json(env.to_json())).await;
-        }
+        self.announce(c).await;
     }
 
     async fn on_tick(&mut self) {
@@ -671,13 +982,23 @@ impl Manager {
             self.next_addr_check = now + Duration::from_secs(10);
             self.check_addresses().await;
         }
-        let dead_after = self.cfg.keepalive * 2 + Duration::from_secs(5);
+        if now >= self.next_second {
+            self.next_second = now + Duration::from_secs(1);
+            if self.files.active() {
+                self.p2p_input(p2p::Input::Traffic).await;
+            }
+            self.p2p_input(p2p::Input::Tick).await;
+            if let Some(fp) = self.first_fp() {
+                self.replan_chunks(&fp).await;
+            }
+        }
         let mut dead = Vec::new();
         let mut pings = Vec::new();
         for (id, l) in self.links.iter_mut() {
+            let (ping_every, dead_after) = link_timing(l.keepalive, self.cfg.keepalive);
             if now.duration_since(l.last_rx) > dead_after {
                 dead.push(*id);
-            } else if now.duration_since(l.last_ping) >= self.cfg.keepalive {
+            } else if now.duration_since(l.last_ping) >= ping_every {
                 l.last_ping = now;
                 l.ping_n = l.ping_n.wrapping_add(1);
                 pings.push((*id, l.ping_n));
@@ -724,18 +1045,52 @@ impl Manager {
 
     fn candidates(&self) -> LinkCandidates {
         if let Some(c) = &self.cfg.candidates {
-            return c.clone();
+            let mut c = c.clone();
+            c.p2p = self.p2p_candidates();
+            return c;
         }
-        let mut c = net::local_candidates(self.cfg.listen.port());
-        c.bt = bt::local_address().map(|addr| link_proto::BtCandidate {
-            addr,
-            rfcomm_uuid: link_proto::BT_RFCOMM_UUID.into(),
-            psm: 0,
-        });
+        let bt = if self.cfg.disable.bt {
+            None
+        } else {
+            bt::local_address()
+        };
+        self.finish_candidates(net::local_candidates(self.cfg.listen.port()), bt)
+    }
+
+    fn p2p_candidates(&self) -> Vec<link_proto::HostPort> {
+        self.p2p
+            .addrs()
+            .iter()
+            .map(|ip| link_proto::HostPort {
+                host: ip.to_string(),
+                port: self.cfg.listen.port(),
+            })
+            .collect()
+    }
+
+    /// Discovered addresses + Bluetooth, relay and p2p, minus what's switched off.
+    fn finish_candidates(&self, mut c: LinkCandidates, bt_addr: Option<String>) -> LinkCandidates {
+        let d = self.cfg.disable;
+        c.p2p = self.p2p_candidates();
+        c.lan.retain(|h| !c.p2p.iter().any(|p| p.host == h.host));
+        if d.lan {
+            c.lan.clear();
+        }
+        if d.tailnet {
+            c.tailnet.clear();
+        }
+        c.bt = bt_addr
+            .filter(|_| !d.bt)
+            .map(|addr| link_proto::BtCandidate {
+                addr,
+                rfcomm_uuid: link_proto::BT_RFCOMM_UUID.into(),
+                psm: self.radio.psm.load(Ordering::Relaxed),
+            });
         c.relay = self
             .cfg
             .relay
             .clone()
+            .filter(|_| !d.relay)
             .map(|url| link_proto::RelayCandidate { url });
         c
     }
@@ -825,7 +1180,7 @@ impl Manager {
                     .map(|x| x.fp.clone())
                     .collect();
                 for fp in old {
-                    self.remove_pair(&fp).await;
+                    self.remove_pair(&fp, false).await;
                 }
                 self.store.state.pairs.push(Pair {
                     fp: p.fp.clone(),
@@ -834,6 +1189,7 @@ impl Manager {
                     pair_id: pair_id.clone(),
                     session: Session::new(session_id.clone()).snapshot(),
                     last_seen: now_ms(),
+                    bt_addr: None,
                 });
                 self.sessions
                     .insert(p.fp.clone(), Session::new(session_id.clone()));
@@ -857,7 +1213,7 @@ impl Manager {
                     self.send_msg(&fp, Message::PairRevoke(Default::default()))
                         .await;
                     tokio::time::sleep(Duration::from_millis(200)).await;
-                    self.remove_pair(&fp).await;
+                    self.remove_pair(&fp, true).await;
                     json!({"ok": true})
                 }
                 None => json!({"ok": false, "error": "not paired"}),
@@ -916,7 +1272,14 @@ pub fn now_ms() -> i64 {
 
 /// Run the daemon until the process ends.
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
-    let (mgr, mut shared, rx) = Manager::new(cfg.clone())?;
+    let (mut mgr, mut shared, rx) = Manager::new(cfg.clone())?;
+    let d = cfg.disable;
+    if d != Disable::default() {
+        info!(?d, "links switched off");
+    }
+    if !d.p2p {
+        mgr.set_p2p_backend(Arc::new(nm::NmBackend::default()));
+    }
     info!(fp = %shared.identity.fp, "edex-linkd starting");
     match texts::sidecar_path() {
         Some(bin) => {
@@ -936,21 +1299,26 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let ctl = control::serve(cfg.control_socket.clone(), shared.clone()).await?;
     tokio::spawn(lan);
     tokio::spawn(ctl);
-    if let Some(url) = cfg.relay.clone() {
+    if let (Some(url), false) = (cfg.relay.clone(), d.relay) {
         tokio::spawn(relay::laptop_task(url, shared.clone()));
     }
-    // LAN discovery (PROTOCOL.md §6.1) through Avahi; EDEX_LINK_MDNS=0 keeps it off.
-    if std::env::var("EDEX_LINK_MDNS").map_or(true, |v| v != "0") {
+    // LAN discovery (PROTOCOL.md §6.1) through Avahi.
+    if !d.mdns && !d.lan {
         tokio::spawn(net::advertise_mdns(
             mgr.store.state.name.clone(),
             mgr.store.state.device_id.clone(),
             cfg.listen.port(),
+            shared.radio.resume.subscribe(),
         ));
     }
-    // EDEX_LINK_BT=0 keeps Bluetooth off.
-    if std::env::var("EDEX_LINK_BT").map_or(true, |v| v != "0") {
+    if !d.bt {
         tokio::spawn(bt::serve(shared.clone()));
     }
+    if !d.ble_off() {
+        tokio::spawn(ble::serve(shared.clone()));
+    }
+    // Sleep/resume and network changes.
+    tokio::spawn(sysbus::watch(shared.tx.clone()));
     mgr.run(rx).await;
     Ok(())
 }
