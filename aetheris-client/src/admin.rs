@@ -34,8 +34,14 @@ impl Client {
 
     /// A pairing code for a phone (`android`) or a desktop: `{code, expiresAt, link, svg}`.
     pub fn pair_code(&self, kind: &str, ttl_days: Option<u32>) -> Result<Value> {
-        let name = if kind == "desktop" { "Desktop" } else { "Phone" };
-        self.devices_action(&json!({"action": "pair", "name": name, "kind": kind, "ttlDays": ttl_days}))
+        let name = if kind == "desktop" {
+            "Desktop"
+        } else {
+            "Phone"
+        };
+        self.devices_action(
+            &json!({"action": "pair", "name": name, "kind": kind, "ttlDays": ttl_days}),
+        )
     }
 
     /// `GET /api/groups` / `GET /api/guests`: the Guests & groups page's whole state.
@@ -56,7 +62,21 @@ impl Client {
 
     /// `GET /api/audit` (newest first): `{rows: [...]}`.
     pub fn audit(&self, guest: Option<u64>, group: Option<&str>, limit: u32) -> Result<Value> {
+        self.audit_page(guest, group, None, limit)
+    }
+
+    /// `GET /api/audit` rows older than `before` (the last row's `ts`; the page's "Older").
+    pub fn audit_page(
+        &self,
+        guest: Option<u64>,
+        group: Option<&str>,
+        before: Option<f64>,
+        limit: u32,
+    ) -> Result<Value> {
         let mut q = format!("/api/audit?limit={}", limit.clamp(1, 500));
+        if let Some(b) = before {
+            q.push_str(&format!("&before={b}"));
+        }
         if let Some(g) = guest {
             q.push_str(&format!("&guest={g}"));
         }
@@ -99,7 +119,11 @@ pub struct DeviceRow {
 
 fn strs(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -111,8 +135,16 @@ pub fn device_rows(v: &Value) -> Vec<DeviceRow> {
             a.iter()
                 .map(|d| DeviceRow {
                     id: d.get("id").and_then(Value::as_u64).unwrap_or(0),
-                    name: d.get("name").and_then(Value::as_str).unwrap_or("device").to_string(),
-                    kind: d.get("kind").and_then(Value::as_str).unwrap_or("android").to_string(),
+                    name: d
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("device")
+                        .to_string(),
+                    kind: d
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("android")
+                        .to_string(),
                     scopes: strs(d.get("scopes")),
                     caps: strs(d.get("caps")),
                     created_at: d.get("created_at").and_then(Value::as_f64),
@@ -172,9 +204,13 @@ mod tests {
 
     #[test]
     fn needs_grant_reads_forbidden_and_old_servers() {
-        assert!(needs_grant(&Error::Forbidden { scope: Some("admin".into()) }));
+        assert!(needs_grant(&Error::Forbidden {
+            scope: Some("admin".into())
+        }));
         assert!(needs_grant(&Error::Unauthorized));
-        assert!(!needs_grant(&Error::Forbidden { scope: Some("exec".into()) }));
+        assert!(!needs_grant(&Error::Forbidden {
+            scope: Some("exec".into())
+        }));
         assert!(!needs_grant(&Error::Network("x".into())));
     }
 }

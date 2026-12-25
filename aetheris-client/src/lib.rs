@@ -4,12 +4,12 @@
 //! Everything is blocking (run it on worker threads). Written from the protocol document
 //! (`docs/protocol.md` of the Aetheris app) only.
 
-mod client;
 pub mod admin;
-pub mod timeline;
-pub mod tree;
+mod client;
 pub mod secret;
 pub mod sse;
+pub mod timeline;
+pub mod tree;
 
 pub use client::Client;
 

@@ -80,7 +80,12 @@ pub fn rows(threads: &[Thread], t: &Toggles) -> Vec<AeRow> {
 }
 
 /// One thread as the list and the inspector show it.
-pub fn thread_view(th: &Thread, seen: &HashMap<String, u64>, current: &str, now: f64) -> AeThreadView {
+pub fn thread_view(
+    th: &Thread,
+    seen: &HashMap<String, u64>,
+    current: &str,
+    now: f64,
+) -> AeThreadView {
     let st = tree::thread_state(th);
     let live_line = if st == "running" || st == "background" {
         tree::row_line(th.worker.as_ref(), now)
@@ -93,7 +98,13 @@ pub fn thread_view(th: &Thread, seen: &HashMap<String, u64>, current: &str, now:
             .last_preview
             .as_deref()
             .map(preview_line)
-            .unwrap_or_else(|| if th.archived { "archived".into() } else { String::new() }),
+            .unwrap_or_else(|| {
+                if th.archived {
+                    "archived".into()
+                } else {
+                    String::new()
+                }
+            }),
     };
     let unread = th.id != current
         && th
@@ -103,7 +114,10 @@ pub fn thread_view(th: &Thread, seen: &HashMap<String, u64>, current: &str, now:
     if th.kind == "project" {
         match &th.worker {
             Some(w) => {
-                facts.push(("Worker".into(), format!("{} {}", w.kind, w.id).trim().to_string()));
+                facts.push((
+                    "Worker".into(),
+                    format!("{} {}", w.kind, w.id).trim().to_string(),
+                ));
                 match tree::normalize_state(&w.state) {
                     Some("running") => facts.push((
                         "Doing".into(),
@@ -111,14 +125,22 @@ pub fn thread_view(th: &Thread, seen: &HashMap<String, u64>, current: &str, now:
                             .filter(|a| !a.is_empty())
                             .unwrap_or_else(|| "Working".into()),
                     )),
-                    Some("background") => facts.push(("Doing".into(), tree::background_line(w, now))),
+                    Some("background") => {
+                        facts.push(("Doing".into(), tree::background_line(w, now)))
+                    }
                     _ => {}
                 }
                 let waits = tree::waiting_on(w);
                 if !waits.is_empty() {
                     facts.push(("Waits on".into(), waits.join(", ")));
                 }
-                if let Some(j) = w.background.as_ref().and_then(|b| b.get("jobs")).and_then(|v| v.as_u64()).filter(|j| *j > 0) {
+                if let Some(j) = w
+                    .background
+                    .as_ref()
+                    .and_then(|b| b.get("jobs"))
+                    .and_then(|v| v.as_u64())
+                    .filter(|j| *j > 0)
+                {
                     facts.push(("Jobs".into(), format!("{j} background")));
                 }
             }
@@ -131,10 +153,20 @@ pub fn thread_view(th: &Thread, seen: &HashMap<String, u64>, current: &str, now:
             if !w.task.is_empty() {
                 facts.push(("Task".into(), w.task.clone()));
             }
-            facts.push(("Totals".into(), format!("{} turns · {} steps", w.turns, w.steps)));
+            facts.push((
+                "Totals".into(),
+                format!("{} turns · {} steps", w.turns, w.steps),
+            ));
             if let Some(la) = w.last_activity {
                 let a = timeline::ago(la, now);
-                facts.push(("Active".into(), if a == "now" { "just now".into() } else { format!("{a} ago") }));
+                facts.push((
+                    "Active".into(),
+                    if a == "now" {
+                        "just now".into()
+                    } else {
+                        format!("{a} ago")
+                    },
+                ));
             }
         }
         if th.paused {
@@ -144,13 +176,20 @@ pub fn thread_view(th: &Thread, seen: &HashMap<String, u64>, current: &str, now:
     AeThreadView {
         id: th.id.clone(),
         kind: th.kind.clone(),
-        title: if th.kind == "main" { "Aetheris".into() } else { th.title.clone() },
+        title: if th.kind == "main" {
+            "Aetheris".into()
+        } else {
+            th.title.clone()
+        },
         state: st.to_string(),
         state_word: tree::state_word(st).to_string(),
         pending_questions: th.pending_questions,
         line,
         line_live: live_line.is_some(),
-        ago: th.last_ts.map(|ts| timeline::ago(ts, now)).unwrap_or_default(),
+        ago: th
+            .last_ts
+            .map(|ts| timeline::ago(ts, now))
+            .unwrap_or_default(),
         unread,
         archived: th.archived,
         paused: th.paused,
@@ -200,19 +239,17 @@ pub fn usage(threads: &[Thread]) -> Option<AeUsage> {
         label.push_str(&format!(" · ≤{max_running} agents"));
     }
     let level = u.get("level").and_then(|v| v.as_str()).unwrap_or("green");
-    let mut lines = vec![
-        format!(
-            "{} · {} used, pace {}",
-            match level {
-                "yellow" => "A little ahead",
-                "orange" => "Ahead of pace",
-                "red" => "Over pace",
-                _ => "On pace",
-            },
-            pct(used),
-            pct(pace)
-        ),
-    ];
+    let mut lines = vec![format!(
+        "{} · {} used, pace {}",
+        match level {
+            "yellow" => "A little ahead",
+            "orange" => "Ahead of pace",
+            "red" => "Over pace",
+            _ => "On pace",
+        },
+        pct(used),
+        pct(pace)
+    )];
     if let Some(r) = &resets {
         lines.push(format!("Resets {r}"));
     }
@@ -227,7 +264,11 @@ pub fn usage(threads: &[Thread]) -> Option<AeUsage> {
     let list = |k: &str| -> Vec<String> {
         u.get(k)
             .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let pri = list("priority_projects");
@@ -238,7 +279,11 @@ pub fn usage(threads: &[Thread]) -> Option<AeUsage> {
     if !paused.is_empty() {
         lines.push(format!("Paused by the budget: {}", paused.join(", ")));
     }
-    if let Some(l) = u.get("line").and_then(|v| v.as_str()).filter(|l| !l.is_empty()) {
+    if let Some(l) = u
+        .get("line")
+        .and_then(|v| v.as_str())
+        .filter(|l| !l.is_empty())
+    {
         lines.push(l.to_string());
     }
     Some(AeUsage {
@@ -270,7 +315,13 @@ fn attachment_names(a: &[aetheris_client::Attachment]) -> Vec<String> {
     a.iter().map(|x| x.name.clone()).collect()
 }
 
-fn tool_block(turn: &str, t: &timeline::ToolStep, depth: usize, ended: bool, tg: &Toggles) -> AeBlock {
+fn tool_block(
+    turn: &str,
+    t: &timeline::ToolStep,
+    depth: usize,
+    ended: bool,
+    tg: &Toggles,
+) -> AeBlock {
     let state = match &t.result {
         None if ended => "lost",
         None => "running",
@@ -339,7 +390,11 @@ pub fn blocks(ts: &ThreadState, th: Option<&Thread>, tg: &Toggles, now: f64) -> 
                     }
                     "user" => {
                         background = false;
-                        let sender = if m.from_others() || (th.is_some_and(|t| t.kind == "group") && m.sender_tag.is_some() && m.actor_type.as_deref() != Some("owner")) {
+                        let sender = if m.from_others()
+                            || (th.is_some_and(|t| t.kind == "group")
+                                && m.sender_tag.is_some()
+                                && m.actor_type.as_deref() != Some("owner"))
+                        {
                             m.sender_tag.clone()
                         } else {
                             None
@@ -372,7 +427,9 @@ pub fn blocks(ts: &ThreadState, th: Option<&Thread>, tg: &Toggles, now: f64) -> 
                 }
             }
             Item::Turn(id) => {
-                let Some(turn) = ts.turns.get(id) else { continue };
+                let Some(turn) = ts.turns.get(id) else {
+                    continue;
+                };
                 // A turn answering a background system input buries the replies: hidden unless asked.
                 let bg = background && last_role == "system";
                 if bg && !tg.show_system && !turn.running() {
@@ -386,7 +443,9 @@ pub fn blocks(ts: &ThreadState, th: Option<&Thread>, tg: &Toggles, now: f64) -> 
                 turn_blocks(&mut out, turn, th, tg, now);
             }
             Item::Question(qid) => {
-                let Some(q) = ts.questions.get(qid) else { continue };
+                let Some(q) = ts.questions.get(qid) else {
+                    continue;
+                };
                 let mut head = "Question".to_string();
                 if !q.project.is_empty() {
                     head.push_str(&format!(" · {}", q.project));
@@ -442,7 +501,13 @@ pub fn blocks(ts: &ThreadState, th: Option<&Thread>, tg: &Toggles, now: f64) -> 
     out
 }
 
-fn turn_blocks(out: &mut Vec<AeBlock>, turn: &timeline::Turn, th: Option<&Thread>, tg: &Toggles, now: f64) {
+fn turn_blocks(
+    out: &mut Vec<AeBlock>,
+    turn: &timeline::Turn,
+    th: Option<&Thread>,
+    tg: &Toggles,
+    now: f64,
+) {
     let label = turn.label.as_str();
     let said = |m: &timeline::Message| AeBlock::Said {
         who: who_of(th, label, &m.source),
@@ -484,7 +549,11 @@ fn turn_blocks(out: &mut Vec<AeBlock>, turn: &timeline::Turn, th: Option<&Thread
         return;
     }
     // Running: the newest steps (all when expanded), live thinking, live text, the spinner.
-    let limit = if tg.expanded.contains(&turn.id) { usize::MAX } else { 6 };
+    let limit = if tg.expanded.contains(&turn.id) {
+        usize::MAX
+    } else {
+        6
+    };
     flow(out, turn, tg, false, &said, limit);
     if !turn.live_thinking.is_empty() || tg.show_thinking {
         let key = format!("live:{}", turn.id);
@@ -501,7 +570,11 @@ fn turn_blocks(out: &mut Vec<AeBlock>, turn: &timeline::Turn, th: Option<&Thread
         out.push(AeBlock::Thinking {
             key,
             title: "Thinking…".into(),
-            text: if turn.live_thinking.is_empty() { last } else { turn.live_thinking.clone() },
+            text: if turn.live_thinking.is_empty() {
+                last
+            } else {
+                turn.live_thinking.clone()
+            },
             open,
             live: true,
         });
@@ -519,7 +592,10 @@ fn turn_blocks(out: &mut Vec<AeBlock>, turn: &timeline::Turn, th: Option<&Thread
     out.push(AeBlock::Spinner {
         turn: turn.id.clone(),
         since: turn.started,
-        last_ts: turn.last_ts.max(now - 1.0).min(turn.last_ts.max(turn.started)),
+        last_ts: turn
+            .last_ts
+            .max(now - 1.0)
+            .min(turn.last_ts.max(turn.started)),
         open_tool: turn.open_tool(),
         steps: tc + bc,
         label: turn.label.clone(),
@@ -539,7 +615,9 @@ fn flow(
     let nested = timeline::nest_steps(&turn.steps);
     let skip = nested.len().saturating_sub(limit);
     if skip > 0 {
-        out.push(AeBlock::Hint(format!("… {skip} earlier steps (click the spinner to show all)")));
+        out.push(AeBlock::Hint(format!(
+            "… {skip} earlier steps (click the spinner to show all)"
+        )));
     }
     let mut msgs = turn.messages.iter().peekable();
     for (k, (step, children)) in nested.iter().enumerate().skip(skip) {
@@ -557,7 +635,9 @@ fn flow(
                 for c in children {
                     match c {
                         Step::Tool(ct) => out.push(tool_block(&turn.id, ct, 1, ended, tg)),
-                        Step::Thinking(th) => out.push(thinking_block(format!("{}:{k}:c", turn.id), th, tg)),
+                        Step::Thinking(th) => {
+                            out.push(thinking_block(format!("{}:{k}:c", turn.id), th, tg))
+                        }
                     }
                 }
             }
@@ -583,14 +663,29 @@ pub fn tool_detail(ts: &ThreadState, call_id: &str) -> Option<AeToolDetail> {
             };
             let (output, is_error) = match &t.result {
                 Some(r) => (
-                    if r.truncated { format!("{}\n(cut)", r.output) } else { r.output.clone() },
+                    if r.truncated {
+                        format!("{}\n(cut)", r.output)
+                    } else {
+                        r.output.clone()
+                    },
                     r.is_error,
                 ),
-                None => (if turn.running() { "Running…".into() } else { "No result came back.".into() }, false),
+                None => (
+                    if turn.running() {
+                        "Running…".into()
+                    } else {
+                        "No result came back.".into()
+                    },
+                    false,
+                ),
             };
             return Some(AeToolDetail {
                 call_id: t.call_id.clone(),
-                name: format!("{}({})", timeline::tool_name(t), timeline::tool_line(t).chars().take(60).collect::<String>()),
+                name: format!(
+                    "{}({})",
+                    timeline::tool_name(t),
+                    timeline::tool_line(t).chars().take(60).collect::<String>()
+                ),
                 state: match &t.result {
                     None => "running".into(),
                     Some(r) if r.is_error => "error".into(),
@@ -620,16 +715,31 @@ pub fn inspector_lists(ts: &ThreadState) -> (Vec<(String, String, Vec<String>)>,
     let mut imgs = Vec::new();
     for i in &ts.items {
         match i {
-            Item::Message(m) => imgs.extend(m.attachments.iter().filter(|a| a.is_image()).map(|a| a.name.clone())),
+            Item::Message(m) => imgs.extend(
+                m.attachments
+                    .iter()
+                    .filter(|a| a.is_image())
+                    .map(|a| a.name.clone()),
+            ),
             Item::Turn(id) => {
                 if let Some(t) = ts.turns.get(id) {
                     for m in &t.messages {
-                        imgs.extend(m.attachments.iter().filter(|a| a.is_image()).map(|a| a.name.clone()));
+                        imgs.extend(
+                            m.attachments
+                                .iter()
+                                .filter(|a| a.is_image())
+                                .map(|a| a.name.clone()),
+                        );
                     }
                     for s in &t.steps {
                         if let Step::Tool(tl) = s {
                             if let Some(r) = &tl.result {
-                                imgs.extend(r.attachments.iter().filter(|a| a.is_image()).map(|a| a.name.clone()));
+                                imgs.extend(
+                                    r.attachments
+                                        .iter()
+                                        .filter(|a| a.is_image())
+                                        .map(|a| a.name.clone()),
+                                );
                             }
                         }
                     }
@@ -648,17 +758,60 @@ mod tests {
     use serde_json::json;
 
     fn ev(id: u64, ts: f64, kind: &str, turn: Option<&str>, data: serde_json::Value) -> Event {
-        Event { id: Some(id), ts, thread: "main".into(), kind: kind.into(), turn: turn.map(str::to_string), data }
+        Event {
+            id: Some(id),
+            ts,
+            thread: "main".into(),
+            kind: kind.into(),
+            turn: turn.map(str::to_string),
+            data,
+        }
     }
 
     fn sample() -> ThreadState {
         let mut s = ThreadState::new();
-        s.apply(&ev(1, 100.0, "message", None, json!({"role":"user","text":"check the build"})));
-        s.apply(&ev(2, 101.0, "turn_start", Some("t1"), json!({"label":"Aetheris"})));
-        s.apply(&ev(3, 102.0, "tool_call", Some("t1"), json!({"call_id":"a","name":"Bash","kind":"bash","input":{"command":"cargo test"}})));
-        s.apply(&ev(4, 103.0, "tool_result", Some("t1"), json!({"call_id":"a","output":"1\n2\n3\n4\n5\n6"})));
-        s.apply(&ev(5, 104.0, "message", Some("t1"), json!({"role":"assistant","text":"All green."})));
-        s.apply(&ev(6, 105.0, "turn_end", Some("t1"), json!({"seconds":4,"tool_calls":0,"bash_calls":1,"status":"done","cost_usd":0.02})));
+        s.apply(&ev(
+            1,
+            100.0,
+            "message",
+            None,
+            json!({"role":"user","text":"check the build"}),
+        ));
+        s.apply(&ev(
+            2,
+            101.0,
+            "turn_start",
+            Some("t1"),
+            json!({"label":"Aetheris"}),
+        ));
+        s.apply(&ev(
+            3,
+            102.0,
+            "tool_call",
+            Some("t1"),
+            json!({"call_id":"a","name":"Bash","kind":"bash","input":{"command":"cargo test"}}),
+        ));
+        s.apply(&ev(
+            4,
+            103.0,
+            "tool_result",
+            Some("t1"),
+            json!({"call_id":"a","output":"1\n2\n3\n4\n5\n6"}),
+        ));
+        s.apply(&ev(
+            5,
+            104.0,
+            "message",
+            Some("t1"),
+            json!({"role":"assistant","text":"All green."}),
+        ));
+        s.apply(&ev(
+            6,
+            105.0,
+            "turn_end",
+            Some("t1"),
+            json!({"seconds":4,"tool_calls":0,"bash_calls":1,"status":"done","cost_usd":0.02}),
+        ));
         s
     }
 
@@ -668,21 +821,35 @@ mod tests {
         let tg = Toggles::default();
         let b = blocks(&s, None, &tg, 200.0);
         assert!(matches!(&b[0], AeBlock::User { seen: true, .. }));
-        assert!(matches!(&b[1], AeBlock::TurnLine { expanded: false, summary, .. } if summary == "Ran 1 bash script"));
+        assert!(
+            matches!(&b[1], AeBlock::TurnLine { expanded: false, summary, .. } if summary == "Ran 1 bash script")
+        );
         assert!(matches!(&b[2], AeBlock::Said { text, .. } if text == "All green."));
         assert_eq!(b.len(), 3);
         let mut tg = Toggles::default();
         tg.expanded.insert("t1".into());
         let b = blocks(&s, None, &tg, 200.0);
         match &b[1] {
-            AeBlock::Tool { name, arg, preview, more, state, .. } => {
-                assert_eq!((name.as_str(), arg.as_str(), state.as_str()), ("Bash", "cargo test", "ok"));
+            AeBlock::Tool {
+                name,
+                arg,
+                preview,
+                more,
+                state,
+                ..
+            } => {
+                assert_eq!(
+                    (name.as_str(), arg.as_str(), state.as_str()),
+                    ("Bash", "cargo test", "ok")
+                );
                 assert_eq!(preview.len(), 4);
                 assert_eq!(*more, 2);
             }
             other => panic!("{other:?}"),
         }
-        assert!(matches!(b.last(), Some(AeBlock::TurnLine { expanded: true, foot, .. }) if foot.contains("$0.02")));
+        assert!(
+            matches!(b.last(), Some(AeBlock::TurnLine { expanded: true, foot, .. }) if foot.contains("$0.02"))
+        );
         let d = tool_detail(&s, "a").unwrap();
         assert_eq!(d.input, "$ cargo test");
     }
@@ -690,24 +857,57 @@ mod tests {
     #[test]
     fn a_running_turn_shows_steps_live_thinking_and_the_spinner() {
         let mut s = ThreadState::new();
-        s.apply(&ev(2, 101.0, "turn_start", Some("t1"), json!({"label":"Aetheris"})));
-        s.apply(&ev(3, 102.0, "tool_call", Some("t1"), json!({"call_id":"a","name":"Read","kind":"tool","summary":"src/main.rs"})));
-        s.apply(&Event { id: None, ts: 103.0, thread: "main".into(), kind: "thinking_delta".into(), turn: Some("t1".into()), data: json!({"text":"hmm"}) });
-        let tg = Toggles { show_thinking: true, ..Default::default() };
+        s.apply(&ev(
+            2,
+            101.0,
+            "turn_start",
+            Some("t1"),
+            json!({"label":"Aetheris"}),
+        ));
+        s.apply(&ev(
+            3,
+            102.0,
+            "tool_call",
+            Some("t1"),
+            json!({"call_id":"a","name":"Read","kind":"tool","summary":"src/main.rs"}),
+        ));
+        s.apply(&Event {
+            id: None,
+            ts: 103.0,
+            thread: "main".into(),
+            kind: "thinking_delta".into(),
+            turn: Some("t1".into()),
+            data: json!({"text":"hmm"}),
+        });
+        let tg = Toggles {
+            show_thinking: true,
+            ..Default::default()
+        };
         let b = blocks(&s, None, &tg, 104.0);
         assert!(matches!(&b[0], AeBlock::Tool { state, .. } if state == "running"));
-        assert!(matches!(&b[1], AeBlock::Thinking { live: true, open: true, text, .. } if text == "hmm"));
+        assert!(
+            matches!(&b[1], AeBlock::Thinking { live: true, open: true, text, .. } if text == "hmm")
+        );
         assert!(matches!(&b[2], AeBlock::Spinner { steps: 1, label, .. } if label == "Aetheris"));
     }
 
     #[test]
     fn system_inputs_and_their_turns_hide_unless_asked() {
         let mut s = ThreadState::new();
-        s.apply(&ev(1, 1.0, "message", None, json!({"role":"system","text":"(system: worker events)"})));
+        s.apply(&ev(
+            1,
+            1.0,
+            "message",
+            None,
+            json!({"role":"system","text":"(system: worker events)"}),
+        ));
         s.apply(&ev(2, 2.0, "turn_start", Some("t9"), json!({})));
         s.apply(&ev(3, 3.0, "turn_end", Some("t9"), json!({"seconds":1})));
         assert!(blocks(&s, None, &Toggles::default(), 4.0).is_empty());
-        let tg = Toggles { show_system: true, ..Default::default() };
+        let tg = Toggles {
+            show_system: true,
+            ..Default::default()
+        };
         assert_eq!(blocks(&s, None, &tg, 4.0).len(), 2);
     }
 }

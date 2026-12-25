@@ -38,7 +38,9 @@ pub fn sidebar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: Sid
 /// opens, a tool call goes to the inspector (a second click shows its whole output), the spinner
 /// opens the live thinking.
 fn block_click(app: &mut App, i: usize) {
-    let Some(b) = app.state.ae.blocks.get(i).cloned() else { return };
+    let Some(b) = app.state.ae.blocks.get(i).cloned() else {
+        return;
+    };
     let tg = &mut app.ae.toggles;
     let flip = |set: &mut std::collections::HashSet<String>, k: String| {
         if !set.remove(&k) {
@@ -125,9 +127,16 @@ fn ae_click(app: &mut App, platform: &mut Platform<AppEvent>, h: AeHit) {
             // Bring the selected call into view: scroll so its block sits mid-screen next time.
             if let Some(sel) = app.ae.toggles.selected.clone() {
                 let n = app.state.ae.blocks.len();
-                if let Some(pos) = app.state.ae.blocks.iter().position(|b| matches!(b, AeBlock::Tool { call_id, .. } if *call_id == sel)) {
+                if let Some(pos) = app
+                    .state
+                    .ae
+                    .blocks
+                    .iter()
+                    .position(|b| matches!(b, AeBlock::Tool { call_id, .. } if *call_id == sel))
+                {
                     // A rough estimate: blocks after it times a typical height.
-                    app.state.ae.scroll = ((n - pos) as f32 * app.state.metrics.line * 2.0).min(app.state.ae.scroll_max.get());
+                    app.state.ae.scroll = ((n - pos) as f32 * app.state.metrics.line * 2.0)
+                        .min(app.state.ae.scroll_max.get());
                 }
             }
         }
@@ -224,7 +233,9 @@ pub fn wheel(app: &mut App, platform: &mut Platform<AppEvent>, over: HitTarget, 
             ae.rail_scroll = (ae.rail_scroll + px).clamp(0.0, ae.rail_scroll_max.get().max(0.0));
         }
         HitTarget::Sidebar(S::Ae(AeHit::InspectorArea)) => {}
-        HitTarget::FormArea | HitTarget::OverlayItem(_) if app.state.ae.screen == AeScreen::Settings => {
+        HitTarget::FormArea | HitTarget::OverlayItem(_)
+            if app.state.ae.screen == AeScreen::Settings =>
+        {
             crate::forms::ae_settings::wheel(app, platform, px);
         }
         _ => {

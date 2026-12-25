@@ -1,7 +1,7 @@
 //! Shared interaction logic for the tabbed forms (settings and privacy overlays).
 
-pub mod aetheris;
 pub mod ae_settings;
+pub mod aetheris;
 pub mod hotkeys;
 pub mod look;
 pub mod privacy;
@@ -22,6 +22,8 @@ use crate::{app::App, events::AppEvent};
 pub enum Which {
     Settings,
     Privacy,
+    /// The Aetheris app's Settings screen (`app.state.ae.settings`).
+    Aetheris,
 }
 
 /// A user edit to one control.
@@ -40,6 +42,7 @@ pub fn forms_mut(app: &mut App, which: Which) -> &mut TabbedForms {
     match which {
         Which::Settings => &mut app.state.settings,
         Which::Privacy => &mut app.state.privacy,
+        Which::Aetheris => &mut app.state.ae.settings,
     }
 }
 
@@ -47,6 +50,7 @@ pub fn forms(app: &App, which: Which) -> &TabbedForms {
     match which {
         Which::Settings => &app.state.settings,
         Which::Privacy => &app.state.privacy,
+        Which::Aetheris => &app.state.ae.settings,
     }
 }
 
@@ -91,7 +95,7 @@ pub fn wheel(app: &mut App, which: Which, lines: i32) {
 /// One frame of eased scrolling; true while still moving.
 pub fn step_scroll(app: &mut App) -> bool {
     let mut moving = false;
-    for which in [Which::Settings, Which::Privacy] {
+    for which in [Which::Settings, Which::Privacy, Which::Aetheris] {
         let fs = &mut forms_mut(app, which).form_state;
         if let Some(t) = fs.scroll_target {
             let d = t - fs.scroll;
@@ -111,6 +115,7 @@ fn rebuild(app: &mut App, which: Which) {
     match which {
         Which::Settings => settings::rebuild(app),
         Which::Privacy => privacy::rebuild(app),
+        Which::Aetheris => ae_settings::rebuild(app),
     }
 }
 
@@ -118,6 +123,7 @@ fn select_tab(app: &mut App, which: Which, tab: usize) {
     match which {
         Which::Settings => settings::select_tab(app, tab),
         Which::Privacy => privacy::select_tab(app, tab),
+        Which::Aetheris => ae_settings::select_tab(app, tab),
     }
 }
 
@@ -131,8 +137,10 @@ fn dispatch(
     match which {
         Which::Settings => settings::on_change(app, platform, id, change),
         Which::Privacy => privacy::on_change(app, platform, id, change),
+        Which::Aetheris => ae_settings::on_change(app, platform, id, change),
     }
-    if app.state.overlay.is_some() {
+    // The Aetheris settings can also be on a classic side panel (no overlay).
+    if app.state.overlay.is_some() || which == Which::Aetheris {
         rebuild(app, which);
     }
 }

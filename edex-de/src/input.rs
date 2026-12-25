@@ -749,6 +749,11 @@ fn canvas_click(
         _ => 1,
     };
     app.last_click = Some((now, x, y, click_count));
+    // The Aetheris Settings screen in a classic side panel.
+    if btn == button::LEFT && crate::panels::ae_settings_click(app, platform, surface, target, x, y)
+    {
+        return;
+    }
     match target {
         HitTarget::TerminalArea => {
             app.state.focus = PanelFocus::Terminal;

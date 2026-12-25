@@ -146,7 +146,11 @@ pub fn draw_wide(ctx: &mut Ctx, area: Rect, state: &ShellState, editing: bool) {
             inspector(ctx, insp, ae);
         }
     }
-    status_bar(ctx, Rect::new(area.x, main.bottom() + 1.0, area.w, status_h - 1.0), ae);
+    status_bar(
+        ctx,
+        Rect::new(area.x, main.bottom() + 1.0, area.w, status_h - 1.0),
+        ae,
+    );
 }
 
 fn unpaired(ctx: &mut Ctx, body: Rect) {
@@ -214,10 +218,17 @@ fn usage_chip(ctx: &mut Ctx, right: f32, y: f32, ae: &AetherisView) -> f32 {
     let label = format!("{:.0}%", u.used * 100.0);
     let w = ctx.text_w(&label, small) + 24.0;
     let r = Rect::new(right - w, y + 1.0, w, line - 2.0);
-    ctx.scene
-        .panel(r, tint(ctx, t.border, 0.06), with_alpha(t.border, 0.5), 1.0, 0.0);
-    ctx.scene
-        .fill(Rect::new(r.x + 6.0, r.y + (r.h - 6.0) / 2.0, 6.0, 6.0), t.border);
+    ctx.scene.panel(
+        r,
+        tint(ctx, t.border, 0.06),
+        with_alpha(t.border, 0.5),
+        1.0,
+        0.0,
+    );
+    ctx.scene.fill(
+        Rect::new(r.x + 6.0, r.y + (r.h - 6.0) / 2.0, 6.0, 6.0),
+        t.border,
+    );
     ctx.scene.text_aligned(
         Rect::new(r.x + 14.0, r.y + (r.h - line) / 2.0, r.w - 16.0, line),
         small,
@@ -237,21 +248,37 @@ fn narrow_list(ctx: &mut Ctx, body: Rect, ae: &AetherisView) {
     let t = ctx.theme;
     let line = ctx.line();
     let head_h = (line * 1.8).round();
-    mark(ctx, body.x + 2.0, body.y + (head_h - line * 1.1) / 2.0, line * 1.1);
+    mark(
+        ctx,
+        body.x + 2.0,
+        body.y + (head_h - line * 1.1) / 2.0,
+        line * 1.1,
+    );
     ctx.scene.text_bold(
-        Rect::new(body.x + line * 1.6, body.y + (head_h - line) / 2.0, body.w, line),
+        Rect::new(
+            body.x + line * 1.6,
+            body.y + (head_h - line) / 2.0,
+            body.w,
+            line,
+        ),
         ctx.font(),
         t.text_primary,
         Align::Left,
         "Aetheris",
     );
     let lw = live_word(ctx, body.right(), body.y + (head_h - line) / 2.0, ae);
-    usage_chip(ctx, body.right() - lw - 8.0, body.y + (head_h - line) / 2.0, ae);
+    usage_chip(
+        ctx,
+        body.right() - lw - 8.0,
+        body.y + (head_h - line) / 2.0,
+        ae,
+    );
     ctx.scene
         .hline(body.x, body.y + head_h, body.w, with_alpha(t.border, 0.3));
     let foot_h = (line * 1.8).round();
     let foot = Rect::new(body.x, body.bottom() - foot_h, body.w, foot_h);
-    ctx.scene.hline(body.x, foot.y, body.w, with_alpha(t.border, 0.3));
+    ctx.scene
+        .hline(body.x, foot.y, body.w, with_alpha(t.border, 0.3));
     let gear = Rect::new(foot.x, foot.y + 2.0, body.w.min(200.0), foot_h - 4.0);
     ctx.scene.text_bold(
         Rect::new(gear.x + 4.0, gear.y + (gear.h - line) / 2.0, gear.w, line),
@@ -288,7 +315,12 @@ fn wide_rail(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
     let head_h = (line * 1.9).round();
     if !ae.rail_open {
         let r = Rect::new(area.x, area.y, area.w, head_h);
-        mark(ctx, area.x + (area.w - line * 1.1) / 2.0, area.y + (head_h - line * 1.1) / 2.0, line * 1.1);
+        mark(
+            ctx,
+            area.x + (area.w - line * 1.1) / 2.0,
+            area.y + (head_h - line * 1.1) / 2.0,
+            line * 1.1,
+        );
         ctx.hits.push(r, hit(AeHit::RailToggle));
         // Compact rows: dots and two letters.
         let mut y = area.y + head_h + 6.0;
@@ -300,23 +332,49 @@ fn wide_rail(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
             if th.id == ae.thread {
                 ctx.scene.fill(r, tint(ctx, t.border, 0.12));
             }
-            dot(ctx, r.x + 4.0, r.y + (r.h - line) / 2.0, line, if th.is_main() { "main" } else { &th.state });
+            dot(
+                ctx,
+                r.x + 4.0,
+                r.y + (r.h - line) / 2.0,
+                line,
+                if th.is_main() { "main" } else { &th.state },
+            );
             let mono: String = th.title.chars().take(2).collect();
-            ctx.label_small(Rect::new(r.x + 15.0, r.y + (r.h - line) / 2.0, r.w - 15.0, line), &mono, t.text_secondary);
-            ctx.hits.push(r, HitTarget::Sidebar(SidebarItem::AeThread(i)));
+            ctx.label_small(
+                Rect::new(r.x + 15.0, r.y + (r.h - line) / 2.0, r.w - 15.0, line),
+                &mono,
+                t.text_secondary,
+            );
+            ctx.hits
+                .push(r, HitTarget::Sidebar(SidebarItem::AeThread(i)));
             y += line * 1.6;
         }
         return;
     }
-    mark(ctx, area.x + 12.0, area.y + (head_h - line * 1.1) / 2.0, line * 1.1);
+    mark(
+        ctx,
+        area.x + 12.0,
+        area.y + (head_h - line * 1.1) / 2.0,
+        line * 1.1,
+    );
     ctx.scene.text_bold(
-        Rect::new(area.x + 16.0 + line * 1.2, area.y + (head_h - line) / 2.0, area.w, line),
+        Rect::new(
+            area.x + 16.0 + line * 1.2,
+            area.y + (head_h - line) / 2.0,
+            area.w,
+            line,
+        ),
         ctx.font(),
         t.text_primary,
         Align::Left,
         "Aetheris",
     );
-    let tog = Rect::new(area.right() - 30.0, area.y + (head_h - line) / 2.0, 24.0, line);
+    let tog = Rect::new(
+        area.right() - 30.0,
+        area.y + (head_h - line) / 2.0,
+        24.0,
+        line,
+    );
     ctx.scene
         .text_aligned(tog, ctx.font(), t.text_dim, Align::Center, "«");
     ctx.hits.push(tog, hit(AeHit::RailToggle));
@@ -337,7 +395,12 @@ fn wide_rail(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
         if on { t.text_primary } else { t.text_secondary },
     );
     ctx.hits.push(gear, hit(AeHit::Settings));
-    let list = Rect::new(area.x + 4.0, area.y + head_h + 6.0, area.w - 8.0, foot.y - area.y - head_h - 10.0);
+    let list = Rect::new(
+        area.x + 4.0,
+        area.y + head_h + 6.0,
+        area.w - 8.0,
+        foot.y - area.y - head_h - 10.0,
+    );
     rows(ctx, list, ae, true);
 }
 
@@ -349,7 +412,8 @@ fn row_h(row: &AeRow, ae: &AetherisView, line: f32, wide: bool) -> f32 {
         AeRow::Missing { .. } => (line * 2.3).round(),
         AeRow::Thread { index, .. } => {
             let th = &ae.threads[*index];
-            let badge = !wide && (!th.state.is_empty() && th.state != "none" || th.pending_questions > 0);
+            let badge =
+                !wide && (!th.state.is_empty() && th.state != "none" || th.pending_questions > 0);
             if th.line.is_empty() && !badge {
                 (line * 1.6).round()
             } else if badge {
@@ -425,7 +489,11 @@ fn rows(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
             }
             AeRow::Missing { project, depth } => {
                 let x = r.x + 10.0 + *depth as f32 * indent;
-                ctx.label_small(Rect::new(x + 14.0, r.y + 3.0, r.w - x, line), project, t.text_dim);
+                ctx.label_small(
+                    Rect::new(x + 14.0, r.y + 3.0, r.w - x, line),
+                    project,
+                    t.text_dim,
+                );
                 ctx.label_small(
                     Rect::new(x + 14.0, r.y + 3.0 + line, r.w - x, line),
                     "not set up yet",
@@ -433,8 +501,16 @@ fn rows(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
                 );
             }
             AeRow::Thread { index, depth } => {
-                thread_row(ctx, r, &ae.threads[*index], ae.thread == ae.threads[*index].id && (wide || ae.screen != AeScreen::List), *depth, wide);
-                ctx.hits.push(r, HitTarget::Sidebar(SidebarItem::AeThread(*index)));
+                thread_row(
+                    ctx,
+                    r,
+                    &ae.threads[*index],
+                    ae.thread == ae.threads[*index].id && (wide || ae.screen != AeScreen::List),
+                    *depth,
+                    wide,
+                );
+                ctx.hits
+                    .push(r, HitTarget::Sidebar(SidebarItem::AeThread(*index)));
             }
         }
     }
@@ -444,7 +520,12 @@ fn rows(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
         let frac = area.h / total;
         let pos = ae.rail_scroll.clamp(0.0, max) / total;
         ctx.scene.fill(
-            Rect::new(track.x, area.y + area.h * pos, 3.0, (area.h * frac).max(12.0)),
+            Rect::new(
+                track.x,
+                area.y + area.h * pos,
+                3.0,
+                (area.h * frac).max(12.0),
+            ),
             with_alpha(t.border, 0.6),
         );
     }
@@ -456,18 +537,22 @@ fn thread_row(ctx: &mut Ctx, r: Rect, th: &AeThreadView, current: bool, depth: u
     let small = ctx.small();
     let x0 = r.x + 8.0 + depth as f32 * 14.0;
     if depth > 0 {
-        ctx.scene.vline(
-            x0 - 6.0,
-            r.y + 2.0,
-            r.h - 4.0,
-            with_alpha(t.border, 0.25),
-        );
+        ctx.scene
+            .vline(x0 - 6.0, r.y + 2.0, r.h - 4.0, with_alpha(t.border, 0.25));
     }
     if current {
-        ctx.scene.fill(Rect::new(x0 - 4.0, r.y + 1.0, r.right() - x0 + 4.0, r.h - 2.0), tint(ctx, t.border, 0.1));
-        ctx.scene.fill(Rect::new(x0 - 4.0, r.y + 1.0, 2.0, r.h - 2.0), t.border);
+        ctx.scene.fill(
+            Rect::new(x0 - 4.0, r.y + 1.0, r.right() - x0 + 4.0, r.h - 2.0),
+            tint(ctx, t.border, 0.1),
+        );
+        ctx.scene
+            .fill(Rect::new(x0 - 4.0, r.y + 1.0, 2.0, r.h - 2.0), t.border);
     }
-    let st = if th.is_main() { "main" } else { th.state.as_str() };
+    let st = if th.is_main() {
+        "main"
+    } else {
+        th.state.as_str()
+    };
     let top = r.y + 4.0;
     dot(ctx, x0 + 2.0, top, line, st);
     let tx = x0 + 15.0;
@@ -485,8 +570,10 @@ fn thread_row(ctx: &mut Ctx, r: Rect, th: &AeThreadView, current: bool, depth: u
         right -= w + 6.0;
     }
     if th.unread {
-        ctx.scene
-            .fill(Rect::new(right - 6.0, top + (line - 6.0) / 2.0, 6.0, 6.0), t.accent);
+        ctx.scene.fill(
+            Rect::new(right - 6.0, top + (line - 6.0) / 2.0, 6.0, 6.0),
+            t.accent,
+        );
         right -= 12.0;
     }
     if wide && th.pending_questions > 0 {
@@ -709,7 +796,8 @@ fn composer(ctx: &mut Ctx, body: Rect, ae: &AetherisView, editing: bool, wide: b
     let input_h = (line * (comp.visible as f32 + 0.7)).round();
     let btn_h = (line * 1.15).round();
     let mic = if ae.recording { "● REC" } else { "MIC" };
-    let send = if ae.screen != AeScreen::Settings && turn_running(ae) && ae.input.trim().is_empty() {
+    let send = if ae.screen != AeScreen::Settings && turn_running(ae) && ae.input.trim().is_empty()
+    {
         "STOP"
     } else {
         "SEND"
@@ -732,15 +820,16 @@ fn composer(ctx: &mut Ctx, body: Rect, ae: &AetherisView, editing: bool, wide: b
         .map(|s| ctx.text_w(s, small) + 16.0)
         .unwrap_or(0.0);
     let one_row = target_w + buttons_w + 12.0 <= body.w;
-    let rows_h = if one_row {
-        btn_h
-    } else {
-        btn_h * 2.0 + gap
-    };
+    let rows_h = if one_row { btn_h } else { btn_h * 2.0 + gap };
     let bottom = body.bottom();
     let btn_y = bottom - btn_h;
     let input_y = bottom - rows_h - 6.0 - input_h;
-    let pend_y = input_y - if ae.pending.is_empty() { 0.0 } else { line + 2.0 };
+    let pend_y = input_y
+        - if ae.pending.is_empty() {
+            0.0
+        } else {
+            line + 2.0
+        };
     // buttons, right-aligned
     let mut x = body.right() - buttons_w;
     for (i, label) in labels.iter().enumerate() {
@@ -760,7 +849,8 @@ fn composer(ctx: &mut Ctx, body: Rect, ae: &AetherisView, editing: bool, wide: b
         let r = Rect::new(x, btn_y, w, btn_h);
         if i == 5 && !active {
             // The send arrow reads as the primary action.
-            ctx.scene.panel(r, tint(ctx, t.border, 0.2), t.border, 1.0, 0.0);
+            ctx.scene
+                .panel(r, tint(ctx, t.border, 0.2), t.border, 1.0, 0.0);
             ctx.scene.text_aligned(
                 Rect::new(r.x, r.y + (r.h - line) / 2.0, r.w, line),
                 font,
@@ -787,7 +877,12 @@ fn composer(ctx: &mut Ctx, body: Rect, ae: &AetherisView, editing: bool, wide: b
         ctx.hits.push(r, hit(AeHit::Target));
     } else if wide && one_row {
         ctx.label_small(
-            Rect::new(body.x, btn_y + (btn_h - line) / 2.0, body.w - buttons_w - 12.0, line),
+            Rect::new(
+                body.x,
+                btn_y + (btn_h - line) / 2.0,
+                body.w - buttons_w - 12.0,
+                line,
+            ),
             "Enter send · ⇧Enter newline",
             t.text_dim,
         );
@@ -819,7 +914,9 @@ fn composer(ctx: &mut Ctx, body: Rect, ae: &AetherisView, editing: bool, wide: b
 }
 
 fn turn_running(ae: &AetherisView) -> bool {
-    ae.blocks.iter().any(|b| matches!(b, AeBlock::Spinner { .. }))
+    ae.blocks
+        .iter()
+        .any(|b| matches!(b, AeBlock::Spinner { .. }))
 }
 
 /// "→ to edex-de" / "→ to Aetheris" in project threads (click toggles).
@@ -928,18 +1025,40 @@ fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> L
             } else {
                 ""
             };
-            l.lines.push((L::Right(format!("{} {time}{status}", who.to_ascii_uppercase()), if *failed { t.error } else { t.text_dim }), 1.0));
+            l.lines.push((
+                L::Right(
+                    format!("{} {time}{status}", who.to_ascii_uppercase()),
+                    if *failed { t.error } else { t.text_dim },
+                ),
+                1.0,
+            ));
             l.box_from = 1;
-            let inner = if wide { w - 28.0 } else { (w * 0.86).max(120.0) - 20.0 };
+            let inner = if wide {
+                w - 28.0
+            } else {
+                (w * 0.86).max(120.0) - 20.0
+            };
             let cols = ((inner - 16.0) / cw).floor().max(8.0) as usize;
-            let text = if wide { format!("> {text}") } else { text.clone() };
+            let text = if wide {
+                format!("> {text}")
+            } else {
+                text.clone()
+            };
             let start = l.lines.len();
             lay_rich(&text, cols, t.text_primary, &mut l.lines);
             if l.lines.len() == start {
-                l.lines.push((L::Spans(vec![(String::new(), t.text_primary, false)]), 1.0));
+                l.lines
+                    .push((L::Spans(vec![(String::new(), t.text_primary, false)]), 1.0));
             }
             if !attachments.is_empty() {
-                l.lines.push((L::Spans(vec![(format!("📎 {}", attachments.join(", ")), t.text_secondary, false)]), 1.0));
+                l.lines.push((
+                    L::Spans(vec![(
+                        format!("📎 {}", attachments.join(", ")),
+                        t.text_secondary,
+                        false,
+                    )]),
+                    1.0,
+                ));
             }
             if !wide {
                 let longest = l.lines[1..]
@@ -966,7 +1085,10 @@ fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> L
             attachments,
             streaming,
         } => {
-            let mut head = vec![("● ".to_string(), t.border, false), (who.clone(), t.border, true)];
+            let mut head = vec![
+                ("● ".to_string(), t.border, false),
+                (who.clone(), t.border, true),
+            ];
             if !time.is_empty() {
                 head.push((format!("  {time}"), t.text_dim, false));
             }
@@ -977,11 +1099,24 @@ fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> L
             l.indent = 0.0;
             lay_rich(text, cols_for(16.0), t.text_primary, &mut l.lines);
             if !attachments.is_empty() {
-                l.lines.push((L::Spans(vec![(format!("📎 {}", attachments.join(", ")), t.text_secondary, false)]), 1.0));
+                l.lines.push((
+                    L::Spans(vec![(
+                        format!("📎 {}", attachments.join(", ")),
+                        t.text_secondary,
+                        false,
+                    )]),
+                    1.0,
+                ));
             }
         }
         AeBlock::System { text, time } => {
-            l.lines.push((L::Spans(vec![("SYSTEM".into(), t.text_dim, true), (format!("  {time}"), t.text_dim, false)]), 1.0));
+            l.lines.push((
+                L::Spans(vec![
+                    ("SYSTEM".into(), t.text_dim, true),
+                    (format!("  {time}"), t.text_dim, false),
+                ]),
+                1.0,
+            ));
             for s in wrap_plain(text, cols_for(20.0)).into_iter().take(6) {
                 l.lines.push((L::Spans(vec![(s, t.text_dim, false)]), 1.0));
             }
@@ -1002,7 +1137,11 @@ fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> L
             if *expanded {
                 l.lines.push((
                     L::Spans(vec![
-                        (format!("{mark} "), if *failed { t.warning } else { t.border }, false),
+                        (
+                            format!("{mark} "),
+                            if *failed { t.warning } else { t.border },
+                            false,
+                        ),
                         (format!("{summary}{foot} · {time}"), c, false),
                         ("   collapse".into(), t.text_dim, false),
                     ]),
@@ -1011,7 +1150,15 @@ fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> L
             } else {
                 l.lines.push((
                     L::Spans(vec![
-                        (if *has_steps { "› ".into() } else { "· ".into() }, t.text_dim, false),
+                        (
+                            if *has_steps {
+                                "› ".into()
+                            } else {
+                                "· ".into()
+                            },
+                            t.text_dim,
+                            false,
+                        ),
                         (summary.clone(), c, false),
                         (format!("   {time}"), t.text_dim, false),
                     ]),
@@ -1039,7 +1186,10 @@ fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> L
                 "lost" => t.text_dim,
                 _ => t.border,
             };
-            let mut head = vec![("● ".to_string(), dot_c, false), (name.clone(), t.text_primary, true)];
+            let mut head = vec![
+                ("● ".to_string(), dot_c, false),
+                (name.clone(), t.text_primary, true),
+            ];
             if !arg.is_empty() {
                 head.push((format!("({arg})"), t.text_secondary, false));
             }
@@ -1057,13 +1207,24 @@ fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> L
                 l.lines.push((
                     L::Spans(vec![
                         (prefix.into(), t.text_dim, false),
-                        (s, if state == "error" { t.error } else { t.text_secondary }, false),
+                        (
+                            s,
+                            if state == "error" {
+                                t.error
+                            } else {
+                                t.text_secondary
+                            },
+                            false,
+                        ),
                     ]),
                     1.0,
                 ));
             }
             if *more > 0 {
-                l.lines.push((L::Spans(vec![(format!("  … +{more} lines"), t.text_dim, false)]), 1.0));
+                l.lines.push((
+                    L::Spans(vec![(format!("  … +{more} lines"), t.text_dim, false)]),
+                    1.0,
+                ));
             }
             if *selected {
                 l.bar = Some(t.border);
@@ -1071,13 +1232,25 @@ fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> L
             l.target = Some(HitTarget::Sidebar(SidebarItem::AeItem(i)));
         }
         AeBlock::Thinking {
-            title, text, open, live, ..
+            title,
+            text,
+            open,
+            live,
+            ..
         } => {
             l.lines.push((
                 L::Spans(vec![
                     ("✻ ".into(), t.text_dim, false),
                     (title.clone(), t.text_dim, false),
-                    (if *open { "  ⌄".into() } else { "  ›".into() }, t.text_dim, false),
+                    (
+                        if *open {
+                            "  ⌄".into()
+                        } else {
+                            "  ›".into()
+                        },
+                        t.text_dim,
+                        false,
+                    ),
                 ]),
                 1.0,
             ));
@@ -1091,8 +1264,14 @@ fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> L
                 } else {
                     text.clone()
                 };
-                for s in wrap_plain(&body, cols_for(30.0)).into_iter().take(if *live { 12 } else { 60 }) {
-                    l.lines.push((L::Spans(vec![(format!("  {s}"), t.text_secondary, false)]), 1.0));
+                for s in wrap_plain(&body, cols_for(30.0))
+                    .into_iter()
+                    .take(if *live { 12 } else { 60 })
+                {
+                    l.lines.push((
+                        L::Spans(vec![(format!("  {s}"), t.text_secondary, false)]),
+                        1.0,
+                    ));
                 }
             }
             l.target = Some(HitTarget::Sidebar(SidebarItem::AeItem(i)));
@@ -1109,7 +1288,8 @@ fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> L
             let now = unix_now();
             let elapsed = (now - since).max(0.0);
             let stalled = now - last_ts >= 120.0;
-            let frame = FRAMES[((ctx.pulse * 20.0) as usize + (elapsed * 8.0) as usize) % FRAMES.len()];
+            let frame =
+                FRAMES[((ctx.pulse * 20.0) as usize + (elapsed * 8.0) as usize) % FRAMES.len()];
             let word = if stalled {
                 if *open_tool {
                     "Waiting on a long tool call…".to_string()
@@ -1121,21 +1301,31 @@ fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> L
             };
             let mut parts = vec![fmt_seconds(elapsed)];
             if *steps > 0 {
-                parts.push(format!("{steps} {}", if *steps == 1 { "step" } else { "steps" }));
+                parts.push(format!(
+                    "{steps} {}",
+                    if *steps == 1 { "step" } else { "steps" }
+                ));
             }
             if !label.is_empty() {
                 parts.push(label.clone());
             }
             l.lines.push((
                 L::Spans(vec![
-                    (format!("{} ", if stalled { "·" } else { frame }), t.border, true),
+                    (
+                        format!("{} ", if stalled { "·" } else { frame }),
+                        t.border,
+                        true,
+                    ),
                     (word, t.border, true),
                     (format!(" ({})", parts.join(" · ")), t.text_dim, false),
                 ]),
                 1.0,
             ));
             if !activity.is_empty() {
-                l.lines.push((L::Spans(vec![(format!("  {activity}"), t.text_dim, false)]), 1.0));
+                l.lines.push((
+                    L::Spans(vec![(format!("  {activity}"), t.text_dim, false)]),
+                    1.0,
+                ));
             }
             l.target = Some(HitTarget::Sidebar(SidebarItem::AeItem(i)));
         }
@@ -1146,14 +1336,31 @@ fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> L
             answer,
             ..
         } => {
-            l.lines.push((L::Spans(vec![(format!("? {head}"), t.warning, true)]), 1.0));
+            l.lines
+                .push((L::Spans(vec![(format!("? {head}"), t.warning, true)]), 1.0));
             lay_rich(text, cols_for(20.0), t.text_primary, &mut l.lines);
             match answer {
-                Some(a) => l.lines.push((L::Spans(vec![(format!("└ Answered: {a}"), t.text_dim, false)]), 1.0)),
-                None if options.is_empty() => l.lines.push((L::Spans(vec![("Type your answer below and press Enter".into(), t.text_dim, false)]), 1.0)),
+                Some(a) => l.lines.push((
+                    L::Spans(vec![(format!("└ Answered: {a}"), t.text_dim, false)]),
+                    1.0,
+                )),
+                None if options.is_empty() => l.lines.push((
+                    L::Spans(vec![(
+                        "Type your answer below and press Enter".into(),
+                        t.text_dim,
+                        false,
+                    )]),
+                    1.0,
+                )),
                 None => {
                     for (j, o) in options.iter().enumerate() {
-                        l.lines.push((L::Opt(format!("{}  {o}", j + 1), HitTarget::Sidebar(SidebarItem::AeOption(i, j))), 1.35));
+                        l.lines.push((
+                            L::Opt(
+                                format!("{}  {o}", j + 1),
+                                HitTarget::Sidebar(SidebarItem::AeOption(i, j)),
+                            ),
+                            1.35,
+                        ));
                     }
                 }
             }
@@ -1170,7 +1377,8 @@ fn lay_block(ctx: &Ctx, i: usize, b: &AeBlock, w: f32, cw: f32, wide: bool) -> L
             lay_rich(&format!("· {text}"), cols_for(0.0), c, &mut l.lines);
         }
         AeBlock::Hint(text) => {
-            l.lines.push((L::Spans(vec![(text.clone(), t.text_dim, false)]), 1.0));
+            l.lines
+                .push((L::Spans(vec![(text.clone(), t.text_dim, false)]), 1.0));
         }
     }
     l
@@ -1191,12 +1399,17 @@ fn transcript(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
     let gap_after = |i: usize| -> f32 {
         // Tool rows and thinking lines of one turn sit close together.
         match (ae.blocks.get(i), ae.blocks.get(i + 1)) {
-            (Some(AeBlock::Tool { .. } | AeBlock::Thinking { .. }), Some(AeBlock::Tool { .. } | AeBlock::Thinking { .. })) => 4.0,
+            (
+                Some(AeBlock::Tool { .. } | AeBlock::Thinking { .. }),
+                Some(AeBlock::Tool { .. } | AeBlock::Thinking { .. }),
+            ) => 4.0,
             _ => GAP,
         }
     };
     let total: f32 = laid.iter().map(|l| l.h(lh)).sum::<f32>()
-        + (0..laid.len().saturating_sub(1)).map(gap_after).sum::<f32>();
+        + (0..laid.len().saturating_sub(1))
+            .map(gap_after)
+            .sum::<f32>();
     let max = (total - area.h).max(0.0);
     ae.scroll_max.set(max);
     let offset = ae.scroll.clamp(0.0, max);
@@ -1243,11 +1456,16 @@ fn transcript(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
             }
         }
         if let Some(bar) = l.bar {
-            ctx.scene.fill(Rect::new(r.x + l.indent, top, 2.0, bottom - top), bar);
-            ctx.scene.fill(Rect::new(r.x + l.indent, top, r.w - l.indent, bottom - top), with_alpha(bar, 0.06));
+            ctx.scene
+                .fill(Rect::new(r.x + l.indent, top, 2.0, bottom - top), bar);
+            ctx.scene.fill(
+                Rect::new(r.x + l.indent, top, r.w - l.indent, bottom - top),
+                with_alpha(bar, 0.06),
+            );
         }
         if let Some(target) = l.target {
-            ctx.hits.push(Rect::new(r.x, top, r.w, bottom - top), target);
+            ctx.hits
+                .push(Rect::new(r.x, top, r.w, bottom - top), target);
         }
         let mut ly = r.y + l.pad;
         let boxed = l.bg.is_some() || l.border.is_some();
@@ -1259,15 +1477,35 @@ fn transcript(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
                 _ => r.x + l.indent + if in_box { 10.0 } else { 0.0 },
             };
             let w = r.right() - x - if in_box { 10.0 } else { 0.0 };
-            let ly_text = ly + if in_box && k == l.box_from && l.pad == 0.0 { 4.0 } else { 0.0 };
+            let ly_text = ly
+                + if in_box && k == l.box_from && l.pad == 0.0 {
+                    4.0
+                } else {
+                    0.0
+                };
             if visible(ly_text, hh) {
                 match line {
                     L::Rich(rl, color) => {
-                        draw_rich_line(ctx, rl, x + if matches!(ae.blocks[i], AeBlock::Said { .. }) { 16.0 } else { 0.0 }, ly_text, w, cw, lh, small, *color);
+                        draw_rich_line(
+                            ctx,
+                            rl,
+                            x + if matches!(ae.blocks[i], AeBlock::Said { .. }) {
+                                16.0
+                            } else {
+                                0.0
+                            },
+                            ly_text,
+                            w,
+                            cw,
+                            lh,
+                            small,
+                            *color,
+                        );
                     }
                     L::Spans(sp) => {
                         let spans = fit_spans(ctx, sp, w, small);
-                        ctx.scene.spans(Rect::new(x, ly_text, w + cw, lh), small, lh, spans);
+                        ctx.scene
+                            .spans(Rect::new(x, ly_text, w + cw, lh), small, lh, spans);
                     }
                     L::Right(s, c) => {
                         let s = ctx.fit_text(s, w, ctx.small());
@@ -1281,7 +1519,13 @@ fn transcript(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
                     }
                     L::Opt(label, target) => {
                         let ow = (ctx.text_w(label, small) + 24.0).min(w);
-                        ctx.chip_sized(Rect::new(x, ly_text + 2.0, ow, lh * 1.2), label, false, *target, small);
+                        ctx.chip_sized(
+                            Rect::new(x, ly_text + 2.0, ow, lh * 1.2),
+                            label,
+                            false,
+                            *target,
+                            small,
+                        );
                     }
                 }
             }
@@ -1302,7 +1546,13 @@ fn transcript(ctx: &mut Ctx, area: Rect, ae: &AetherisView, wide: bool) {
     if offset > 0.5 {
         let r = Rect::new(area.x, area.bottom() - lh, area.w, lh);
         ctx.scene.fill(r, with_alpha(t.panel_bg, 0.85));
-        ctx.scene.text_aligned(r, ctx.small(), t.text_dim, Align::Center, "▼ newer below (scroll, or End)");
+        ctx.scene.text_aligned(
+            r,
+            ctx.small(),
+            t.text_dim,
+            Align::Center,
+            "▼ newer below (scroll, or End)",
+        );
     }
 }
 
@@ -1313,12 +1563,22 @@ fn fit_spans(ctx: &Ctx, sp: &[(String, Color, bool)], w: f32, size: f32) -> Vec<
     for (text, color, bold) in sp {
         let tw = ctx.text_w(text, size);
         if used + tw <= w {
-            out.push(TextSpan { text: text.clone(), color: *color, bold: *bold, italic: false });
+            out.push(TextSpan {
+                text: text.clone(),
+                color: *color,
+                bold: *bold,
+                italic: false,
+            });
             used += tw;
         } else {
             let rest = ctx.fit_text(text, (w - used).max(0.0), size);
             if !rest.is_empty() {
-                out.push(TextSpan { text: rest, color: *color, bold: *bold, italic: false });
+                out.push(TextSpan {
+                    text: rest,
+                    color: *color,
+                    bold: *bold,
+                    italic: false,
+                });
             }
             break;
         }
@@ -1327,7 +1587,17 @@ fn fit_spans(ctx: &Ctx, sp: &[(String, Color, bool)], w: f32, size: f32) -> Vec<
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_rich_line(ctx: &mut Ctx, line: &rich::Line, x: f32, y: f32, width: f32, cw: f32, lh: f32, size: f32, color: Color) {
+fn draw_rich_line(
+    ctx: &mut Ctx,
+    line: &rich::Line,
+    x: f32,
+    y: f32,
+    width: f32,
+    cw: f32,
+    lh: f32,
+    size: f32,
+    color: Color,
+) {
     let t = ctx.theme;
     if line.runs.is_empty() {
         return;
@@ -1344,11 +1614,17 @@ fn draw_rich_line(ctx: &mut Ctx, line: &rich::Line, x: f32, y: f32, width: f32, 
                 rich::Style::Link => (t.accent, false, false),
                 rich::Style::Quote => (t.text_secondary, false, true),
             };
-            TextSpan { text: text.clone(), color: c, bold, italic }
+            TextSpan {
+                text: text.clone(),
+                color: c,
+                bold,
+                italic,
+            }
         })
         .collect();
     let ix = line.indent as f32 * cw;
-    ctx.scene.spans(Rect::new(x + ix, y, width - ix + cw, lh), size, lh, spans);
+    ctx.scene
+        .spans(Rect::new(x + ix, y, width - ix + cw, lh), size, lh, spans);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1383,20 +1659,31 @@ fn inspector(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
             name.to_string(),
         );
         if on {
-            ctx.scene.fill(Rect::new(r.x, r.bottom() - 2.0, r.w, 2.0), t.border);
+            ctx.scene
+                .fill(Rect::new(r.x, r.bottom() - 2.0, r.w, 2.0), t.border);
         }
         if enabled {
             ctx.hits.push(r, hit(AeHit::InspectorTab(i as u8)));
         }
         x += w + 4.0;
     }
-    let close = Rect::new(area.right() - 30.0, area.y + (head_h - line) / 2.0, 24.0, line);
+    let close = Rect::new(
+        area.right() - 30.0,
+        area.y + (head_h - line) / 2.0,
+        24.0,
+        line,
+    );
     ctx.scene
         .text_aligned(close, ctx.font(), t.text_dim, Align::Center, "»");
     ctx.hits.push(close, hit(AeHit::InspectorToggle));
     ctx.scene
         .hline(area.x, area.y + head_h, area.w, with_alpha(t.border, 0.22));
-    let body = Rect::new(area.x + 16.0, area.y + head_h + 12.0, area.w - 32.0, area.h - head_h - 20.0);
+    let body = Rect::new(
+        area.x + 16.0,
+        area.y + head_h + 12.0,
+        area.w - 32.0,
+        area.h - head_h - 20.0,
+    );
     if ae.inspector.tool_tab {
         if let Some(tool) = &ae.inspector.tool {
             tool_detail(ctx, body, tool);
@@ -1431,7 +1718,13 @@ fn thread_detail(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
     let Some(th) = ae.threads.iter().find(|x| x.id == ae.thread) else {
         return;
     };
-    dot(ctx, area.x, y + 2.0, line, if th.is_main() { "main" } else { &th.state });
+    dot(
+        ctx,
+        area.x,
+        y + 2.0,
+        line,
+        if th.is_main() { "main" } else { &th.state },
+    );
     let title = ctx.fit_text(&th.title, area.w - 120.0, ctx.font());
     ctx.scene.text_bold(
         Rect::new(area.x + 14.0, y + 2.0, area.w - 14.0, line),
@@ -1524,19 +1817,29 @@ fn thread_detail(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
             let r = Rect::new(area.x, y, area.w, lh);
             dot(ctx, area.x, y + (lh - line) / 2.0, line, &w.state);
             let name = ctx.fit_text(&w.title, area.w * 0.6, small);
-            ctx.label_small(Rect::new(area.x + 14.0, y, area.w * 0.65, lh), &name, t.text_secondary);
+            ctx.label_small(
+                Rect::new(area.x + 14.0, y, area.w * 0.65, lh),
+                &name,
+                t.text_secondary,
+            );
             let word = if w.state.is_empty() || w.state == "none" {
                 "no worker".to_string()
             } else {
                 w.state_word.clone()
             };
-            ctx.scene.text_aligned(r, small, t.text_dim, Align::Right, word);
+            ctx.scene
+                .text_aligned(r, small, t.text_dim, Align::Right, word);
             ctx.hits.push(r, hit(AeHit::Worker(i)));
             y += lh;
         }
         y += 10.0;
     }
-    section_head(ctx, area, &mut y, &format!("Open questions · {}", ae.inspector.questions.len()));
+    section_head(
+        ctx,
+        area,
+        &mut y,
+        &format!("Open questions · {}", ae.inspector.questions.len()),
+    );
     if ae.inspector.questions.is_empty() {
         ctx.label_small(Rect::new(area.x, y, area.w, lh), "None open.", t.text_dim);
         y += lh;
@@ -1558,15 +1861,30 @@ fn thread_detail(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
                 x = area.x;
                 y += lh * 1.3;
             }
-            ctx.chip_sized(Rect::new(x, y, w, lh * 1.15), &label, false, hit(AeHit::InspectorOption(qi, j)), small);
+            ctx.chip_sized(
+                Rect::new(x, y, w, lh * 1.15),
+                &label,
+                false,
+                hit(AeHit::InspectorOption(qi, j)),
+                small,
+            );
             x += w + 6.0;
         }
         y += lh * 1.6;
     }
     y += 6.0;
-    section_head(ctx, area, &mut y, &format!("Images · {}", ae.inspector.images.len()));
+    section_head(
+        ctx,
+        area,
+        &mut y,
+        &format!("Images · {}", ae.inspector.images.len()),
+    );
     if ae.inspector.images.is_empty() {
-        ctx.label_small(Rect::new(area.x, y, area.w, lh), "No images in this thread yet.", t.text_dim);
+        ctx.label_small(
+            Rect::new(area.x, y, area.w, lh),
+            "No images in this thread yet.",
+            t.text_dim,
+        );
         y += lh;
     }
     for img in ae.inspector.images.iter().take(6) {
@@ -1601,12 +1919,22 @@ fn tool_detail(ctx: &mut Ctx, area: Rect, tool: &crate::state::AeToolDetail) {
         "running" => t.border,
         _ => t.text_primary,
     };
-    ctx.scene.text_bold(Rect::new(area.x, y, area.w, line), ctx.font(), c, Align::Left, tool.name.clone());
+    ctx.scene.text_bold(
+        Rect::new(area.x, y, area.w, line),
+        ctx.font(),
+        c,
+        Align::Left,
+        tool.name.clone(),
+    );
     y += line * 1.5;
     for (k, v) in &tool.facts {
         ctx.label_small(Rect::new(area.x, y, 76.0, lh), k, t.text_dim);
         let v = ctx.fit_text(v, area.w - 76.0, small);
-        ctx.label_small(Rect::new(area.x + 76.0, y, area.w - 76.0, lh), &v, t.text_secondary);
+        ctx.label_small(
+            Rect::new(area.x + 76.0, y, area.w - 76.0, lh),
+            &v,
+            t.text_secondary,
+        );
         y += lh;
     }
     y += 8.0;
@@ -1614,31 +1942,63 @@ fn tool_detail(ctx: &mut Ctx, area: Rect, tool: &crate::state::AeToolDetail) {
     let copy = Rect::new(area.x, y, 70.0, bh);
     ctx.chip_sized(copy, "Copy", false, hit(AeHit::CopyOutput), small);
     let show = Rect::new(area.x + 78.0, y, 150.0, bh);
-    ctx.chip_sized(show, "Show in transcript", false, hit(AeHit::ShowInTranscript), small);
+    ctx.chip_sized(
+        show,
+        "Show in transcript",
+        false,
+        hit(AeHit::ShowInTranscript),
+        small,
+    );
     y += bh + 10.0;
-    let boxed = |ctx: &mut Ctx, y: &mut f32, title: &str, text: &str, color: Color, max_frac: f32| {
-        ctx.scene.text_bold(Rect::new(area.x, *y, area.w, line), (small * 0.92).round(), t.text_dim, Align::Left, title.to_string());
-        *y += line;
-        let lines = wrap_plain(if text.is_empty() { "(no output)" } else { text }, cols);
-        let room = (((area.bottom() - *y) * max_frac) / lh).floor().max(1.0) as usize;
-        let shown = lines.len().min(room);
-        let h = shown as f32 * lh + 12.0;
-        let r = Rect::new(area.x, *y, area.w, h);
-        ctx.scene.fill(r, with_alpha(t.background, 0.7));
-        ctx.scene.stroke(r, with_alpha(t.border, 0.3), 1.0);
-        for (k, l) in lines.iter().take(shown).enumerate() {
-            ctx.label_small(Rect::new(r.x + 8.0, r.y + 6.0 + k as f32 * lh, r.w - 16.0, lh), l, color);
-        }
-        *y += h + 4.0;
-        if lines.len() > shown {
-            ctx.label_small(Rect::new(area.x, *y, area.w, lh), &format!("… {} more lines (Copy for all)", lines.len() - shown), t.text_dim);
-            *y += lh;
-        }
-        *y += 8.0;
-    };
+    let boxed =
+        |ctx: &mut Ctx, y: &mut f32, title: &str, text: &str, color: Color, max_frac: f32| {
+            ctx.scene.text_bold(
+                Rect::new(area.x, *y, area.w, line),
+                (small * 0.92).round(),
+                t.text_dim,
+                Align::Left,
+                title.to_string(),
+            );
+            *y += line;
+            let lines = wrap_plain(if text.is_empty() { "(no output)" } else { text }, cols);
+            let room = (((area.bottom() - *y) * max_frac) / lh).floor().max(1.0) as usize;
+            let shown = lines.len().min(room);
+            let h = shown as f32 * lh + 12.0;
+            let r = Rect::new(area.x, *y, area.w, h);
+            ctx.scene.fill(r, with_alpha(t.background, 0.7));
+            ctx.scene.stroke(r, with_alpha(t.border, 0.3), 1.0);
+            for (k, l) in lines.iter().take(shown).enumerate() {
+                ctx.label_small(
+                    Rect::new(r.x + 8.0, r.y + 6.0 + k as f32 * lh, r.w - 16.0, lh),
+                    l,
+                    color,
+                );
+            }
+            *y += h + 4.0;
+            if lines.len() > shown {
+                ctx.label_small(
+                    Rect::new(area.x, *y, area.w, lh),
+                    &format!("… {} more lines (Copy for all)", lines.len() - shown),
+                    t.text_dim,
+                );
+                *y += lh;
+            }
+            *y += 8.0;
+        };
     boxed(ctx, &mut y, "INPUT", &tool.input, t.text_secondary, 0.3);
     let title = if tool.is_error { "ERROR" } else { "OUTPUT" };
-    boxed(ctx, &mut y, title, &tool.output, if tool.is_error { t.error } else { t.text_primary }, 1.0);
+    boxed(
+        ctx,
+        &mut y,
+        title,
+        &tool.output,
+        if tool.is_error {
+            t.error
+        } else {
+            t.text_primary
+        },
+        1.0,
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1653,30 +2013,90 @@ fn status_bar(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
     let mut x = area.x + 12.0;
     let put = |ctx: &mut Ctx, x: &mut f32, text: &str, c: Color, dotc: Option<Color>| {
         if let Some(d) = dotc {
-            ctx.scene.fill(Rect::new(*x, y + (line - 6.0) / 2.0, 6.0, 6.0), d);
+            ctx.scene
+                .fill(Rect::new(*x, y + (line - 6.0) / 2.0, 6.0, 6.0), d);
             *x += 10.0;
         }
         let w = ctx.text_w(text, small);
-        ctx.scene.text_aligned(Rect::new(*x, y, w + 4.0, line), small, c, Align::Left, text.to_string());
+        ctx.scene.text_aligned(
+            Rect::new(*x, y, w + 4.0, line),
+            small,
+            c,
+            Align::Left,
+            text.to_string(),
+        );
         *x += w + 14.0;
     };
-    put(ctx, &mut x, if ae.connected { "live" } else { "reconnecting" }, t.text_secondary, Some(if ae.connected { t.border } else { t.warning }));
-    let name = if ae.instance_name.is_empty() { "Aetheris" } else { &ae.instance_name };
+    put(
+        ctx,
+        &mut x,
+        if ae.connected { "live" } else { "reconnecting" },
+        t.text_secondary,
+        Some(if ae.connected { t.border } else { t.warning }),
+    );
+    let name = if ae.instance_name.is_empty() {
+        "Aetheris"
+    } else {
+        &ae.instance_name
+    };
     put(ctx, &mut x, name, t.text_primary, None);
     put(ctx, &mut x, "│", t.text_dim, None);
     let (r, b, i, o, q) = ae.counts;
-    put(ctx, &mut x, &format!("{r} running"), t.text_secondary, Some(state_color(ctx, "running")));
-    put(ctx, &mut x, &format!("{b} background"), t.text_secondary, Some(state_color(ctx, "background")));
-    put(ctx, &mut x, &format!("{i} idle"), t.text_secondary, Some(state_color(ctx, "idle")));
+    put(
+        ctx,
+        &mut x,
+        &format!("{r} running"),
+        t.text_secondary,
+        Some(state_color(ctx, "running")),
+    );
+    put(
+        ctx,
+        &mut x,
+        &format!("{b} background"),
+        t.text_secondary,
+        Some(state_color(ctx, "background")),
+    );
+    put(
+        ctx,
+        &mut x,
+        &format!("{i} idle"),
+        t.text_secondary,
+        Some(state_color(ctx, "idle")),
+    );
     if o > 0 {
         put(ctx, &mut x, &format!("{o} other"), t.text_dim, None);
     }
     put(ctx, &mut x, "│", t.text_dim, None);
-    put(ctx, &mut x, &format!("{q} {}", if q == 1 { "question" } else { "questions" }), if q > 0 { t.warning } else { t.text_secondary }, None);
+    put(
+        ctx,
+        &mut x,
+        &format!("{q} {}", if q == 1 { "question" } else { "questions" }),
+        if q > 0 { t.warning } else { t.text_secondary },
+        None,
+    );
     put(ctx, &mut x, "│", t.text_dim, None);
-    put(ctx, &mut x, &format!("last event {}", if ae.last_event.is_empty() { "–" } else { &ae.last_event }), t.text_dim, None);
+    put(
+        ctx,
+        &mut x,
+        &format!(
+            "last event {}",
+            if ae.last_event.is_empty() {
+                "–"
+            } else {
+                &ae.last_event
+            }
+        ),
+        t.text_dim,
+        None,
+    );
     if let Some((msg, err)) = &ae.toast {
-        put(ctx, &mut x, msg, if *err { t.error } else { t.border }, None);
+        put(
+            ctx,
+            &mut x,
+            msg,
+            if *err { t.error } else { t.border },
+            None,
+        );
     }
     // usage on the right
     if let Some(u) = &ae.usage {
@@ -1686,12 +2106,25 @@ fn status_bar(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
         let total = lw + bar_w + 30.0;
         let rx = area.right() - 12.0 - total;
         let r = Rect::new(rx, area.y, total, area.h);
-        ctx.scene.fill(Rect::new(rx, y + (line - 6.0) / 2.0, 6.0, 6.0), t.border);
+        ctx.scene
+            .fill(Rect::new(rx, y + (line - 6.0) / 2.0, 6.0, 6.0), t.border);
         let br = Rect::new(rx + 12.0, y + line / 2.0 - 2.0, bar_w, 4.0);
         ctx.scene.fill(br, with_alpha(t.text_secondary, 0.2));
-        ctx.scene.fill(Rect::new(br.x, br.y, bar_w * u.used.clamp(0.0, 1.0), 4.0), if u.used > 0.9 { t.error } else { t.border });
-        ctx.scene.fill(Rect::new(br.x + bar_w * u.pace.clamp(0.0, 1.0), br.y - 3.0, 1.5, 10.0), t.text_primary);
-        ctx.scene.text_aligned(Rect::new(br.right() + 10.0, y, lw + 4.0, line), small, t.text_secondary, Align::Left, label.clone());
+        ctx.scene.fill(
+            Rect::new(br.x, br.y, bar_w * u.used.clamp(0.0, 1.0), 4.0),
+            if u.used > 0.9 { t.error } else { t.border },
+        );
+        ctx.scene.fill(
+            Rect::new(br.x + bar_w * u.pace.clamp(0.0, 1.0), br.y - 3.0, 1.5, 10.0),
+            t.text_primary,
+        );
+        ctx.scene.text_aligned(
+            Rect::new(br.right() + 10.0, y, lw + 4.0, line),
+            small,
+            t.text_secondary,
+            Align::Left,
+            label.clone(),
+        );
         ctx.hits.push(r, hit(AeHit::Usage));
     }
 }
@@ -1711,19 +2144,36 @@ pub fn usage_panel(ctx: &mut Ctx, anchor: Rect, ae: &AetherisView) {
     let r = Rect::new(anchor.right() - w - 8.0, anchor.bottom() - h - 8.0, w, h);
     ctx.scene.panel(r, t.panel_bg, t.border, 1.0, 0.4);
     ctx.hits.push(r, HitTarget::OverlayPanel);
-    ctx.scene.text_bold(Rect::new(r.x + 12.0, r.y + 8.0, r.w - 24.0, line), small, t.text_primary, Align::Left, "WEEKLY USAGE");
+    ctx.scene.text_bold(
+        Rect::new(r.x + 12.0, r.y + 8.0, r.w - 24.0, line),
+        small,
+        t.text_primary,
+        Align::Left,
+        "WEEKLY USAGE",
+    );
     let close = Rect::new(r.right() - 28.0, r.y + 6.0, 22.0, line);
-    ctx.scene.text_aligned(close, ctx.font(), t.text_dim, Align::Center, "×");
+    ctx.scene
+        .text_aligned(close, ctx.font(), t.text_dim, Align::Center, "×");
     ctx.hits.push(close, hit(AeHit::Usage));
     let mut y = r.y + 8.0 + lh * 1.3;
     let br = Rect::new(r.x + 12.0, y, r.w - 24.0, 6.0);
     ctx.scene.fill(br, with_alpha(t.text_secondary, 0.2));
-    ctx.scene.fill(Rect::new(br.x, br.y, br.w * u.used.clamp(0.0, 1.0), 6.0), t.border);
-    ctx.scene.fill(Rect::new(br.x + br.w * u.pace.clamp(0.0, 1.0), br.y - 3.0, 2.0, 12.0), t.text_primary);
+    ctx.scene.fill(
+        Rect::new(br.x, br.y, br.w * u.used.clamp(0.0, 1.0), 6.0),
+        t.border,
+    );
+    ctx.scene.fill(
+        Rect::new(br.x + br.w * u.pace.clamp(0.0, 1.0), br.y - 3.0, 2.0, 12.0),
+        t.text_primary,
+    );
     y += lh;
     for l in &u.lines {
         let s = ctx.fit_text(l, r.w - 24.0, small);
-        ctx.label_small(Rect::new(r.x + 12.0, y, r.w - 24.0, lh), &s, t.text_secondary);
+        ctx.label_small(
+            Rect::new(r.x + 12.0, y, r.w - 24.0, lh),
+            &s,
+            t.text_secondary,
+        );
         y += lh;
     }
 }
@@ -1739,7 +2189,11 @@ fn settings_screen(ctx: &mut Ctx, body: Rect, ae: &AetherisView, narrow: bool) {
     let mut x = body.x;
     if narrow {
         let back = Rect::new(body.x, body.y, 80.0, line * 1.3);
-        ctx.label_small(Rect::new(back.x + 2.0, back.y, back.w, line), "‹ CHAT", t.text_secondary);
+        ctx.label_small(
+            Rect::new(back.x + 2.0, back.y, back.w, line),
+            "‹ CHAT",
+            t.text_secondary,
+        );
         ctx.hits.push(back, hit(AeHit::Settings));
         x = body.x + 2.0;
     }
@@ -1775,13 +2229,26 @@ fn settings_screen(ctx: &mut Ctx, body: Rect, ae: &AetherisView, narrow: bool) {
         cx += w + 4.0;
     }
     let form_top = cy + chip_h + 12.0;
-    let status_h = if forms.status.is_some() { line * 1.4 } else { 0.0 };
-    let area = Rect::new(body.x, form_top, body.w, body.bottom() - form_top - status_h);
+    let status_h = if forms.status.is_some() {
+        line * 1.4
+    } else {
+        0.0
+    };
+    let area = Rect::new(
+        body.x,
+        form_top,
+        body.w,
+        body.bottom() - form_top - status_h,
+    );
     super::form_view::draw_form(ctx, area, forms);
     if let Some(status) = &forms.status {
         let r = Rect::new(body.x, body.bottom() - line * 1.2, body.w, line * 1.2);
         ctx.scene.fill(r, with_alpha(t.border, 0.1));
         let s = ctx.fit_text(status, r.w - 16.0, small);
-        ctx.label_small(Rect::new(r.x + 8.0, r.y + (r.h - line) / 2.0, r.w - 16.0, line), &s, t.text_secondary);
+        ctx.label_small(
+            Rect::new(r.x + 8.0, r.y + (r.h - line) / 2.0, r.w - 16.0, line),
+            &s,
+            t.text_secondary,
+        );
     }
 }
