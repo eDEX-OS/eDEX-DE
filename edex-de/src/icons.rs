@@ -118,9 +118,11 @@ pub fn art_source(url: &str) -> Option<IconSource> {
         let b = rest.as_bytes();
         let mut i = 0;
         while i < b.len() {
+            // Only `%` + two hex digits is an escape (checked on bytes: slicing the str could
+            // split a multibyte character and panic, and `from_str_radix` takes a `+` sign).
             if b[i] == b'%' && i + 2 < b.len() {
-                if let Ok(v) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
-                    out.push(v);
+                if let (Some(h), Some(l)) = (hex_val(b[i + 1]), hex_val(b[i + 2])) {
+                    out.push(h << 4 | l);
                     i += 3;
                     continue;
                 }
@@ -135,6 +137,10 @@ pub fn art_source(url: &str) -> Option<IconSource> {
         return Some(IconSource::Url(url.to_string()));
     }
     None
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    (b as char).to_digit(16).map(|d| d as u8)
 }
 
 use std::os::unix::ffi::OsStrExt;
@@ -154,5 +160,15 @@ mod art_tests {
             Some(IconSource::Url(_))
         ));
         assert!(art_source("data:image/png;base64,xx").is_none());
+        // A `%` before a multibyte character used to panic (str slice off a char boundary).
+        match art_source("file:///tmp/%a\u{e9}t\u{e9}.png") {
+            Some(IconSource::File(p)) => assert_eq!(p, PathBuf::from("/tmp/%a\u{e9}t\u{e9}.png")),
+            _ => panic!("file url"),
+        }
+        // `%+5` is not an escape.
+        match art_source("file:///tmp/a%+5b") {
+            Some(IconSource::File(p)) => assert_eq!(p, PathBuf::from("/tmp/a%+5b")),
+            _ => panic!("file url"),
+        }
     }
 }
