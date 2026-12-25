@@ -233,7 +233,11 @@ fn filesystem_key(app: &mut App, key: &KeyInput) {
         ks::KEY_F5 | ks::KEY_r => fs.refresh(),
         ks::KEY_Home | ks::KEY_asciitilde => {
             if let Some(home) = std::env::var_os("HOME") {
-                *fs = ui::filesystem::FilesystemPanel::at(home.into());
+                // Keep the panel's settings (dotfiles shown or not).
+                fs.cwd = home.into();
+                fs.selected = 0;
+                fs.scroll_offset = 0;
+                fs.refresh();
             }
         }
         ks::KEY_t => {
@@ -876,7 +880,10 @@ fn canvas_click(
                     return;
                 } else if mods.shift {
                     let (a, b) = (before.min(fs.selected), before.max(fs.selected));
-                    let range: Vec<_> = fs.entries[a..=b.min(fs.entries.len() - 1)]
+                    let range: Vec<_> = fs
+                        .entries
+                        .get(a..=b.min(fs.entries.len().saturating_sub(1)))
+                        .unwrap_or_default()
                         .iter()
                         .map(|e| e.path.clone())
                         .collect();

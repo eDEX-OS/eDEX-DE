@@ -1,6 +1,10 @@
 //! Quick notes: load, edit (classic side panel tab) and save `~/.local/share/edex-de/notes.md`.
 
-use std::{path::PathBuf, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
 
 use platform::{KeyInput, Platform};
 use ui::state::PanelFocus;
@@ -16,8 +20,41 @@ pub fn path() -> PathBuf {
         .join("edex-de/notes.md")
 }
 
+/// Set when the notes file exists but could not be read: saving would replace it with only
+/// what was typed since.
+static SAVE_BLOCKED: AtomicBool = AtomicBool::new(false);
+
+/// The notes in `p` and whether saving over `p` is safe. A file that is not valid UTF-8 is
+/// shown with replacement characters after its original bytes are copied to `notes.md.bak`;
+/// a file that cannot be read (or backed up) is shown empty and never overwritten.
+fn read_notes(p: &Path) -> (String, bool) {
+    match std::fs::read(p) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => (text, true),
+            Err(e) => {
+                let backup = p.with_extension("md.bak");
+                let saved = std::fs::write(&backup, e.as_bytes()).is_ok();
+                tracing::warn!(
+                    "{} is not UTF-8; original kept in {} ({})",
+                    p.display(),
+                    backup.display(),
+                    if saved { "ok" } else { "FAILED" }
+                );
+                (String::from_utf8_lossy(e.as_bytes()).into_owned(), saved)
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), true),
+        Err(e) => {
+            tracing::warn!("cannot read notes {}: {e}", p.display());
+            (String::new(), false)
+        }
+    }
+}
+
 pub fn load(app: &mut App) {
-    app.state.notes.text = std::fs::read_to_string(path()).unwrap_or_default();
+    let (text, can_save) = read_notes(&path());
+    SAVE_BLOCKED.store(!can_save, Ordering::Relaxed);
+    app.state.notes.text = text;
     app.state.notes.caret = app.state.notes.text.chars().count();
 }
 
@@ -31,6 +68,10 @@ pub fn autosave(app: &mut App, force: bool) {
             .notes_edited
             .is_some_and(|t| t.elapsed().as_millis() < 900)
     {
+        return;
+    }
+    if SAVE_BLOCKED.load(Ordering::Relaxed) {
+        // Stays "saving…": the file on disk could not be read, so it is not replaced.
         return;
     }
     let p = path();
@@ -167,4 +208,31 @@ pub fn paste(app: &mut App, text: &str) {
     n.anchor = cur.anchor;
     edited(app);
     app.mark_canvas_dirty();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_or_non_utf8_notes_are_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("notes.md");
+        assert_eq!(read_notes(&p), (String::new(), true), "no file yet");
+        std::fs::write(&p, "caf\u{e9} \u{1f600}\n").unwrap();
+        assert_eq!(read_notes(&p), ("caf\u{e9} \u{1f600}\n".into(), true));
+        // Latin-1 from another editor: shown lossily, original bytes backed up.
+        std::fs::write(&p, b"caf\xe9\n").unwrap();
+        let (text, ok) = read_notes(&p);
+        assert!(ok);
+        assert_eq!(text, "caf\u{fffd}\n");
+        assert_eq!(
+            std::fs::read(dir.path().join("notes.md.bak")).unwrap(),
+            b"caf\xe9\n"
+        );
+        // A directory where the file should be cannot be read: never saved over.
+        let d = dir.path().join("dir.md");
+        std::fs::create_dir(&d).unwrap();
+        assert_eq!(read_notes(&d), (String::new(), false));
+    }
 }
