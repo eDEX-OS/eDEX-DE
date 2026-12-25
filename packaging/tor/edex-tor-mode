@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # edex-tor-mode — switch eDEX's Tor mode. Run as root; eDEX-DE calls it through pkexec (a polkit
-# rule lets wheel users run it without a password).
+# rule lets wheel/sudo users run it without a password).
 #
 #   edex-tor-mode off                stop eDEX's tor, remove the transparent firewall
 #   edex-tor-mode socks5             tor on 127.0.0.1:9050; nothing is redirected
@@ -28,6 +28,9 @@ RUN_DIR=/run/edex-tor
 COOKIE=$RUN_DIR/control.authcookie
 SERVICE=edex-tor.service
 BOOTSTRAP_TIMEOUT=${EDEX_TOR_BOOTSTRAP_TIMEOUT:-180}
+# The account tor runs as: the torrc's User line (tor on Arch, debian-tor on Debian/Ubuntu).
+TOR_USER=$(sed -n 's/^User[[:space:]]\+//p' /usr/share/edex-de/tor/torrc 2>/dev/null | head -n1 || true)
+TOR_USER=${TOR_USER:-tor}
 
 log() { echo "[edex-tor-mode] $*"; logger -t edex-tor-mode -- "$*" 2>/dev/null || true; }
 die() { log "ERROR: $*"; exit 1; }
@@ -35,10 +38,10 @@ die() { log "ERROR: $*"; exit 1; }
 [ "$(id -u)" -eq 0 ] || die "must run as root"
 command -v tor >/dev/null || die "tor is not installed"
 mkdir -p "$STATE_DIR" "$TORRC_D"
-chgrp tor "$TORRC_D" 2>/dev/null || true
+chgrp "$TOR_USER" "$TORRC_D" 2>/dev/null || true
 chmod 750 "$TORRC_D"
 
-tor_uid() { id -u tor 2>/dev/null || die "tor user not found"; }
+tor_uid() { id -u "$TOR_USER" 2>/dev/null || die "tor user $TOR_USER not found"; }
 
 # The desktop user who asked (pkexec sets PKEXEC_UID) is remembered for `grant`.
 remember_user() {
@@ -117,7 +120,7 @@ DNSPort 127.0.0.1:5353
 AutomapHostsOnResolve 1
 VirtualAddrNetworkIPv4 10.192.0.0/10
 CONF
-    chown root:tor "$TRANSPARENT_CONF" 2>/dev/null || true
+    chown "root:$TOR_USER" "$TRANSPARENT_CONF" 2>/dev/null || true
     chmod 640 "$TRANSPARENT_CONF"
 }
 
