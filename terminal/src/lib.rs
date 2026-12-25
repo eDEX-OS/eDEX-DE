@@ -175,6 +175,8 @@ struct Tab {
     dragging: bool,
     /// Cell where the current selection drag started.
     sel_anchor: Option<Point>,
+    /// Button last pressed in a mouse-reporting app, reported again in its drag motion.
+    held_button: Option<u32>,
     child_pid: u32,
 }
 
@@ -361,6 +363,7 @@ impl TerminalTabs {
             pending_clipboard: None,
             dragging: false,
             sel_anchor: None,
+            held_button: None,
             child_pid,
             close_on_exit,
         });
@@ -622,28 +625,9 @@ impl TerminalTabs {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        let mut b = match button {
-            0x110 => 0,
-            0x112 => 1,
-            0x111 => 2,
-            64 => 64,
-            65 => 65,
-            _ => 3,
-        };
-        if mods.shift {
-            b += 4;
-        }
-        if mods.alt {
-            b += 8;
-        }
-        if mods.ctrl {
-            b += 16;
-        }
-        if motion {
-            b += 32;
-        }
-        let sgr = tab.term.lock().mode().contains(TermMode::SGR_MOUSE);
-        tab.write(encode_mouse(b, col, row, pressed, sgr));
+        let b = mouse_button_code(button, mods, motion);
+        let encoding = MouseEncoding::from_mode(*tab.term.lock().mode());
+        tab.write(encode_mouse(b, col, row, pressed, encoding));
     }
 
     /// Pointer button on the grid at (col, row). Returns true if the event was consumed
@@ -659,6 +643,10 @@ impl TerminalTabs {
         if self.active_mouse_mode().is_some() && !mods.shift {
             if let Some(tab) = self.tabs.get_mut(self.active) {
                 tab.dragging = false;
+                // Wheel "buttons" are not held; drag motion reports the real button.
+                if !matches!(button, 64 | 65) {
+                    tab.held_button = Some(button);
+                }
             }
             self.mouse_report(button, col, row, mods, true, false);
             return true;
@@ -699,8 +687,15 @@ impl TerminalTabs {
             if mode.contains(TermMode::MOUSE_MOTION)
                 || (mode.contains(TermMode::MOUSE_DRAG) && buttons_held)
             {
+                // xterm: motion with a button held reports that button (+32); with none
+                // held (any-event mode) it reports "release" 3 (+32 = 35).
+                let held = self.tabs.get(self.active).and_then(|t| t.held_button);
                 self.mouse_report(
-                    if buttons_held { 0x110 } else { 3 },
+                    if buttons_held {
+                        held.unwrap_or(0x110)
+                    } else {
+                        3
+                    },
                     col,
                     row,
                     mods,
@@ -732,6 +727,11 @@ impl TerminalTabs {
 
     pub fn mouse_release(&mut self, col: usize, row: usize, button: u32, mods: Modifiers) {
         let selecting = self.tabs.get(self.active).is_some_and(|t| t.dragging);
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            if tab.held_button == Some(button) {
+                tab.held_button = None;
+            }
+        }
         if !selecting && self.active_mouse_mode().is_some() && !mods.shift {
             self.mouse_report(button, col, row, mods, false, false);
             return;
@@ -877,30 +877,95 @@ impl TerminalTabs {
     }
 }
 
+/// xterm button code for a Linux evdev button (or wheel 64/65), plus modifiers and motion.
+fn mouse_button_code(button: u32, mods: Modifiers, motion: bool) -> u8 {
+    let mut b = match button {
+        0x110 => 0,
+        0x112 => 1,
+        0x111 => 2,
+        64 => 64,
+        65 => 65,
+        _ => 3,
+    };
+    if mods.shift {
+        b += 4;
+    }
+    if mods.alt {
+        b += 8;
+    }
+    if mods.ctrl {
+        b += 16;
+    }
+    if motion {
+        b += 32;
+    }
+    b
+}
+
+/// Mouse report wire format the application selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MouseEncoding {
+    /// X10/normal: raw bytes, coordinates capped at 223.
+    Legacy,
+    /// DECSET 1005: like legacy, but values past 127 are UTF-8 encoded (coordinates to 2015).
+    Utf8,
+    /// DECSET 1006: `CSI < b ; x ; y M/m`.
+    Sgr,
+}
+
+impl MouseEncoding {
+    fn from_mode(mode: TermMode) -> Self {
+        if mode.contains(TermMode::SGR_MOUSE) {
+            Self::Sgr
+        } else if mode.contains(TermMode::UTF8_MOUSE) {
+            Self::Utf8
+        } else {
+            Self::Legacy
+        }
+    }
+}
+
 /// Encode a mouse report. `b` is the xterm button code (modifiers and motion already added).
 ///
 /// The legacy (X10/normal) encoding is raw bytes: each value is offset by 32 and may exceed
 /// 127, so it must not pass through a UTF-8 string (that turned clicks past column 95 or
 /// wheel events with modifiers into U+FFFD garbage).
-fn encode_mouse(b: u8, col: usize, row: usize, pressed: bool, sgr: bool) -> Vec<u8> {
-    if sgr {
-        format!(
+fn encode_mouse(b: u8, col: usize, row: usize, pressed: bool, encoding: MouseEncoding) -> Vec<u8> {
+    let b = if pressed || encoding == MouseEncoding::Sgr {
+        b
+    } else {
+        3
+    };
+    match encoding {
+        MouseEncoding::Sgr => format!(
             "\x1b[<{b};{};{}{}",
             col + 1,
             row + 1,
             if pressed { 'M' } else { 'm' }
         )
-        .into_bytes()
-    } else {
-        let b = if pressed { b } else { 3 };
-        vec![
+        .into_bytes(),
+        MouseEncoding::Legacy => vec![
             0x1b,
             b'[',
             b'M',
             32u8.saturating_add(b),
             (32 + col.min(222) + 1) as u8,
             (32 + row.min(222) + 1) as u8,
-        ]
+        ],
+        MouseEncoding::Utf8 => {
+            let mut out = b"\x1b[M".to_vec();
+            for v in [
+                32 + b as u32,
+                33 + col.min(2014) as u32,
+                33 + row.min(2014) as u32,
+            ] {
+                let mut buf = [0u8; 4];
+                // Values stay below 2048, so every one is a valid (1- or 2-byte) char.
+                let c = char::from_u32(v).unwrap_or(' ');
+                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            }
+            out
+        }
     }
 }
 
@@ -1172,18 +1237,79 @@ mod tests {
     fn legacy_mouse_report_keeps_high_bytes() {
         // Left press at column 120, row 9 (1-based 121/10).
         assert_eq!(
-            encode_mouse(0, 120, 9, true, false),
+            encode_mouse(0, 120, 9, true, MouseEncoding::Legacy),
             vec![0x1b, b'[', b'M', 32, 32 + 121, 32 + 10]
         );
         // Ctrl+Alt wheel down: 65 + 8 + 16 = 89 -> 121; far coordinates are capped at 223.
         assert_eq!(
-            encode_mouse(89, 500, 300, true, false),
+            encode_mouse(89, 500, 300, true, MouseEncoding::Legacy),
             vec![0x1b, b'[', b'M', 121, 255, 255]
         );
         assert_eq!(
-            encode_mouse(0, 120, 9, false, true),
+            encode_mouse(0, 120, 9, false, MouseEncoding::Sgr),
             b"\x1b[<0;121;10m".to_vec()
         );
+    }
+
+    /// DECSET 1005: values past 127 are sent as UTF-8, so clicks past column 95 still work.
+    #[test]
+    fn utf8_mouse_report_encodes_far_coordinates() {
+        assert_eq!(
+            MouseEncoding::from_mode(TermMode::UTF8_MOUSE),
+            MouseEncoding::Utf8
+        );
+        // Small values are identical to the legacy encoding.
+        assert_eq!(
+            encode_mouse(0, 10, 4, true, MouseEncoding::Utf8),
+            encode_mouse(0, 10, 4, true, MouseEncoding::Legacy)
+        );
+        // Column 120 -> 33 + 120 = 153 = U+0099 (C2 99); row 300 -> 333 = U+014D (C5 8D).
+        assert_eq!(
+            encode_mouse(2, 120, 300, true, MouseEncoding::Utf8),
+            vec![0x1b, b'[', b'M', 34, 0xC2, 0x99, 0xC5, 0x8D]
+        );
+        // Release is button 3; coordinates cap at 2015 (33 + 2014 = 2047 = U+07FF, DF BF).
+        assert_eq!(
+            encode_mouse(1, 5000, 0, false, MouseEncoding::Utf8),
+            vec![0x1b, b'[', b'M', 35, 0xDF, 0xBF, 33]
+        );
+    }
+
+    /// Drag motion reports the held button (middle = 1, right = 2) plus 32; plain motion in
+    /// any-event mode reports 35.
+    #[test]
+    fn mouse_motion_codes() {
+        let none = Modifiers::default();
+        assert_eq!(mouse_button_code(0x110, none, true), 32);
+        assert_eq!(mouse_button_code(0x112, none, true), 33);
+        assert_eq!(mouse_button_code(0x111, none, true), 34);
+        assert_eq!(mouse_button_code(3, none, true), 35);
+    }
+
+    /// A middle-button press in a mouse-reporting app is remembered for its drag motion and
+    /// forgotten on release; wheel events are not "held".
+    #[test]
+    fn mouse_press_tracks_held_button() {
+        use alacritty_terminal::vte::ansi::{Handler, NamedPrivateMode, PrivateMode};
+        let sink: Arc<dyn EventSink> = Arc::new(|_| {});
+        let config = TerminalConfig {
+            shell: Some("/bin/sh".into()),
+            shell_args: vec!["-c".into(), "sleep 5".into()],
+            ..Default::default()
+        };
+        let mut tabs = TerminalTabs::new(config, sink, 40, 5, 8.0, 16.0).unwrap();
+        tabs.tabs[0]
+            .term
+            .lock()
+            .set_private_mode(PrivateMode::Named(NamedPrivateMode::ReportCellMouseMotion));
+        let none = Modifiers::default();
+        assert!(tabs.mouse_press(1, 1, 0x112, none, 1));
+        assert_eq!(tabs.tabs[0].held_button, Some(0x112));
+        tabs.mouse_scroll(1, 1, 1, none);
+        assert_eq!(tabs.tabs[0].held_button, Some(0x112));
+        tabs.mouse_motion(2, 1, none, true);
+        tabs.mouse_release(2, 1, 0x112, none);
+        assert_eq!(tabs.tabs[0].held_button, None);
     }
 
     /// A selected wide character is highlighted over both of its cells, in one run.
