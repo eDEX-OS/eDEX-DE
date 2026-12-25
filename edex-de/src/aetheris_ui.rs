@@ -146,6 +146,7 @@ fn ae_click(app: &mut App, platform: &mut Platform<AppEvent>, h: AeHit) {
                 app.state.ae.toast = Some(("Copied".into(), false));
             }
         }
+        AeHit::Jump => toggle_jump(app),
         AeHit::RailArea | AeHit::InspectorArea => {}
     }
 }
@@ -164,6 +165,13 @@ pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyI
         return false;
     }
     crate::aetheris::touch(app);
+    if key.modifiers.ctrl && !key.modifiers.alt && key.keysym == ks::KEY_k {
+        toggle_jump(app);
+        return true;
+    }
+    if app.state.ae.jump.is_some() {
+        return jump_key(app, key);
+    }
     match key.keysym {
         ks::KEY_Return | ks::KEY_KP_Enter if !key.modifiers.shift => {
             crate::aetheris::send_input(app);
@@ -207,6 +215,77 @@ pub fn composer_key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyI
         _ => ae.editing = true,
     }
     true
+}
+
+/// Open or close "Jump to…".
+pub fn toggle_jump(app: &mut App) {
+    let ae = &mut app.state.ae;
+    if ae.jump.take().is_none() {
+        ae.jump = Some(String::new());
+        ae.rail_scroll = 0.0;
+        ae.rail_open = true;
+        if ae.screen == AeScreen::Thread {
+            // narrow layouts: the picker lives on the list screen
+            ae.screen = AeScreen::List;
+        }
+    }
+    crate::aetheris::rebuild(app);
+}
+
+/// Keys while "Jump to…" is open: typing filters, Enter opens the first match.
+fn jump_key(app: &mut App, key: &KeyInput) -> bool {
+    let ae = &mut app.state.ae;
+    let Some(q) = ae.jump.as_mut() else {
+        return false;
+    };
+    match key.keysym {
+        ks::KEY_Return | ks::KEY_KP_Enter => {
+            let first = ae.rows.iter().find_map(|r| match r {
+                AeRow::Thread { index, .. } => Some(*index),
+                _ => None,
+            });
+            ae.jump = None;
+            match first {
+                Some(i) => crate::aetheris::select_thread(app, i),
+                None => crate::aetheris::rebuild(app),
+            }
+            return true;
+        }
+        ks::KEY_BackSpace => {
+            q.pop();
+        }
+        _ => match key.text.as_deref() {
+            Some(t)
+                if !t.is_empty() && !key.modifiers.ctrl && t.chars().all(|c| !c.is_control()) =>
+            {
+                q.push_str(t)
+            }
+            _ => return false,
+        },
+    }
+    crate::aetheris::rebuild(app);
+    true
+}
+
+/// Escape inside the Aetheris app: closes "Jump to…", the usage panel or Settings first. True when
+/// used.
+pub fn escape(app: &mut App) -> bool {
+    let ae = &mut app.state.ae;
+    if ae.jump.is_some() {
+        ae.jump = None;
+        crate::aetheris::rebuild(app);
+        return true;
+    }
+    if ae.usage_open {
+        ae.usage_open = false;
+        return true;
+    }
+    if ae.screen == AeScreen::Settings {
+        ae.screen = AeScreen::Thread;
+        ae.editing = true;
+        return true;
+    }
+    false
 }
 
 pub fn decide(app: &mut App, platform: &mut Platform<AppEvent>, choice: u8) {

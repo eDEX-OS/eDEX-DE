@@ -264,6 +264,9 @@ pub struct AetherisView {
     pub toast: Option<(String, bool)>,
     /// The Aetheris settings screen (the website's Settings), rendered as a form.
     pub settings: TabbedForms,
+    /// "Jump to…" (the website's Ctrl+K picker): the query while it is open; the list shows the
+    /// matching threads.
+    pub jump: Option<String>,
 }
 
 /// Which screen a narrow Aetheris layout shows (the web app's phone layout).

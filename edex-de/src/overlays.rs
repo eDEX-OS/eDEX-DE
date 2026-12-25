@@ -291,6 +291,14 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
         app.mark_overlay_dirty();
         return;
     }
+    if matches!(kind, OverlayKind::AetherisApp | OverlayKind::LeftSidebar)
+        && key.keysym == ks::KEY_Escape
+        && (kind == OverlayKind::AetherisApp || crate::aetheris_ui::sidebar_on_chat(app))
+        && crate::aetheris_ui::escape(app)
+    {
+        app.mark_overlay_dirty();
+        return;
+    }
     if kind == OverlayKind::AetherisApp
         && key.keysym != ks::KEY_Escape
         && crate::aetheris_ui::composer_key(app, platform, key)

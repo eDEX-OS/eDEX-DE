@@ -79,6 +79,8 @@ pub enum AeHit {
     InspectorArea,
     /// The inspector's "Copy" for the selected tool output.
     CopyOutput,
+    /// "Jump to…": open (or close) the thread picker.
+    Jump,
 }
 
 /// The thread controls, in `AeHit::Control` order (the website's inspector buttons).

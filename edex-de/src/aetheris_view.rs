@@ -79,6 +79,39 @@ pub fn rows(threads: &[Thread], t: &Toggles) -> Vec<AeRow> {
         .collect()
 }
 
+/// "Jump to…": the threads whose title, project or folder matches every word of `q`, live ones
+/// first (main first), archived last.
+pub fn jump_rows(threads: &[Thread], q: &str) -> Vec<AeRow> {
+    let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
+    let hay = |t: &Thread| {
+        format!(
+            "{} {} {} {}",
+            if t.kind == "main" {
+                "aetheris main"
+            } else {
+                &t.title
+            },
+            t.project.as_deref().unwrap_or(""),
+            t.cwd.as_deref().unwrap_or(""),
+            t.kind
+        )
+        .to_lowercase()
+    };
+    let mut hits: Vec<usize> = threads
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| words.iter().all(|w| hay(t).contains(w.as_str())))
+        .map(|(i, _)| i)
+        .collect();
+    hits.sort_by_key(|i| (threads[*i].archived, threads[*i].kind != "main"));
+    let mut rows = vec![AeRow::Label(format!("Threads · {}", hits.len()))];
+    rows.extend(
+        hits.into_iter()
+            .map(|index| AeRow::Thread { index, depth: 0 }),
+    );
+    rows
+}
+
 /// One thread as the list and the inspector show it.
 pub fn thread_view(
     th: &Thread,

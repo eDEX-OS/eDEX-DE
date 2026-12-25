@@ -288,11 +288,13 @@ fn narrow_list(ctx: &mut Ctx, body: Rect, ae: &AetherisView) {
         "⚙  SETTINGS",
     );
     ctx.hits.push(gear, hit(AeHit::Settings));
+    let jb = Rect::new(body.x, body.y + head_h + 6.0, body.w, (line * 1.35).round());
+    jump_box(ctx, jb, ae);
     let list = Rect::new(
         body.x,
-        body.y + head_h + 4.0,
+        jb.bottom() + 4.0,
         body.w,
-        foot.y - body.y - head_h - 8.0,
+        foot.y - jb.bottom() - 8.0,
     );
     if ae.threads.is_empty() {
         ctx.label_small(
@@ -395,13 +397,80 @@ fn wide_rail(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
         if on { t.text_primary } else { t.text_secondary },
     );
     ctx.hits.push(gear, hit(AeHit::Settings));
-    let list = Rect::new(
-        area.x + 4.0,
-        area.y + head_h + 6.0,
-        area.w - 8.0,
-        foot.y - area.y - head_h - 10.0,
+    let jb = Rect::new(
+        area.x + 8.0,
+        area.y + head_h + 8.0,
+        area.w - 16.0,
+        (line * 1.35).round(),
     );
+    jump_box(ctx, jb, ae);
+    let top = jb.bottom() + 6.0;
+    let list = Rect::new(area.x + 4.0, top, area.w - 8.0, foot.y - top - 4.0);
     rows(ctx, list, ae, true);
+}
+
+/// "Jump to…  Ctrl+K", or the query being typed.
+fn jump_box(ctx: &mut Ctx, r: Rect, ae: &AetherisView) {
+    let t = ctx.theme;
+    let line = ctx.line();
+    let small = ctx.small();
+    let on = ae.jump.is_some();
+    ctx.scene.panel(
+        r,
+        tint(ctx, t.border, if on { 0.1 } else { 0.04 }),
+        with_alpha(t.border, if on { 0.9 } else { 0.35 }),
+        1.0,
+        0.0,
+    );
+    let ty = r.y + (r.h - line) / 2.0;
+    match &ae.jump {
+        Some(q) => {
+            let shown = if q.is_empty() {
+                "type a thread name…"
+            } else {
+                q.as_str()
+            };
+            let c = if q.is_empty() {
+                t.text_dim
+            } else {
+                t.text_primary
+            };
+            let s = ctx.fit_text(shown, r.w - 20.0, small);
+            ctx.label_small(Rect::new(r.x + 8.0, ty, r.w - 16.0, line), &s, c);
+            if (ctx.pulse * 4.0) as i32 % 2 == 0 {
+                let cx = r.x
+                    + 8.0
+                    + if q.is_empty() {
+                        0.0
+                    } else {
+                        ctx.text_w(q, small) + 1.0
+                    };
+                ctx.scene.fill(
+                    Rect::new(cx.min(r.right() - 4.0), ty + 2.0, 1.5, line - 4.0),
+                    t.border,
+                );
+            }
+        }
+        None => {
+            ctx.label_small(
+                Rect::new(r.x + 8.0, ty, r.w - 16.0, line),
+                "Jump to…",
+                t.text_dim,
+            );
+            let k = "Ctrl+K";
+            let kw = ctx.text_w(k, small) + 10.0;
+            let kr = Rect::new(r.right() - kw - 4.0, r.y + 3.0, kw, r.h - 6.0);
+            ctx.scene.stroke(kr, with_alpha(t.border, 0.4), 1.0);
+            ctx.scene.text_aligned(
+                Rect::new(kr.x, ty, kr.w, line),
+                small,
+                t.text_dim,
+                Align::Center,
+                k,
+            );
+        }
+    }
+    ctx.hits.push(r, hit(AeHit::Jump));
 }
 
 fn row_h(row: &AeRow, ae: &AetherisView, line: f32, wide: bool) -> f32 {

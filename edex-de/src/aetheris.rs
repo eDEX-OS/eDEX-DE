@@ -488,6 +488,11 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: AeEvent) {
                 }
             }
             app.ae.raw_threads = threads;
+            // main is always there (first), even if the server left it out: indices of the list
+            // and the sidebar's rows refer to this one vector.
+            if !app.ae.raw_threads.iter().any(|t| t.kind == "main") {
+                app.ae.raw_threads.insert(0, main_placeholder());
+            }
             let running = app
                 .ae
                 .raw_threads
@@ -733,6 +738,11 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
     rebuild(app);
 }
 
+fn main_placeholder() -> Thread {
+    serde_json::from_value(serde_json::json!({"id": "main", "kind": "main", "title": "Aetheris"}))
+        .expect("a minimal thread parses")
+}
+
 /// Rebuild what the app shows from the protocol state and the owner's toggles.
 pub fn rebuild(app: &mut App) {
     use crate::aetheris_view as v;
@@ -759,18 +769,10 @@ pub fn rebuild(app: &mut App) {
         .iter()
         .map(|t| v::thread_view(t, marks, &current, now))
         .collect();
-    if !ae.threads.iter().any(|t| t.kind == "main") {
-        ae.threads.insert(
-            0,
-            ui::state::AeThreadView {
-                id: "main".into(),
-                kind: "main".into(),
-                title: "Aetheris".into(),
-                ..Default::default()
-            },
-        );
-    }
-    ae.rows = v::rows(&app.ae.raw_threads, &app.ae.toggles);
+    ae.rows = match &ae.jump {
+        Some(q) => v::jump_rows(&app.ae.raw_threads, q),
+        None => v::rows(&app.ae.raw_threads, &app.ae.toggles),
+    };
     let th = app.ae.raw_threads.iter().find(|t| t.id == current);
     ae.blocks = match app.ae.states.get(&current) {
         Some(ts) => {
