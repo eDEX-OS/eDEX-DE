@@ -981,7 +981,7 @@ fn bluetooth(app: &App) -> Form {
     let mut form = Form::default();
     // A device asking to pair: the code shown here must match the one on the device.
     if let Some((p, at)) = &app.scratch.bt_prompt {
-        if at.elapsed() < std::time::Duration::from_secs(28) {
+        if at.elapsed() < std::time::Duration::from_secs(28) && !p.is_closed() {
             let mut v = vec![info(0, "Device", p.name.clone())];
             if let Some(code) = p.code {
                 v.push(info(
@@ -1110,11 +1110,10 @@ pub fn bt_prompt(
 /// Once a second: the discoverable countdown and an unanswered pairing request.
 pub fn bt_tick(app: &mut App) {
     let counting = app.sys.bluetooth.discoverable && app.scratch.bt_visible_until.is_some();
-    let expired = app
-        .scratch
-        .bt_prompt
-        .as_ref()
-        .is_some_and(|(_, at)| at.elapsed() >= std::time::Duration::from_secs(28));
+    let expired = app.scratch.bt_prompt.as_ref().is_some_and(|(p, at)| {
+        // Cancelled by the other device, or out of time.
+        p.is_closed() || at.elapsed() >= std::time::Duration::from_secs(28)
+    });
     if expired {
         app.scratch.bt_prompt = None;
     }
