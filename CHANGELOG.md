@@ -1,5 +1,57 @@
 # Changelog
 
+## 4.15.1 — 2026-12-25
+
+* **Terminal:** the mouse wheel and Shift+PageUp scroll in the right direction (including in less,
+  man and mouse-aware apps); dragging a selection leftwards or upwards includes both end
+  characters; Shift+drag selects text in vim, tmux and other mouse-aware apps; a clipboard read
+  from a background tab no longer types your clipboard into the active tab; coloured or underlined
+  CJK characters and emoji are coloured across their full width; bold text uses the bright colours
+  set by shell colour themes (OSC 4).
+* **Aetheris:** a question's notification goes away once it is answered anywhere; an answered
+  question no longer shows as open again after loading older messages; pairing again (or with
+  another instance) starts clean; approval cards close when the desktop is unpaired; keys no longer
+  reach the hidden message box while a Stop confirmation is open; End jumps to the newest message;
+  long project names no longer run over the header buttons; pairing links with a stray '%' are
+  read correctly.
+* **Keyboard:** Ctrl, Shift, Alt and SUPER no longer stay stuck on in eDEX (or turn the next click
+  into a Ctrl/Shift-click) after switching to another window; a key held while closing an overlay
+  no longer stays lit on the on-screen keyboard; the keyboard layout indicator no longer shows ERR
+  after a Wispr Flow paste.
+* **Settings:** Display APPLY uses the monitor's real scale, position and rotation and keeps the
+  saved mode; an invalid monitor position or accent colour is refused instead of breaking the
+  Hyprland config or crashing eDEX; MOVE UP works after removing the last System panel section;
+  REMOVE right after saving a shortcut removes the new keys; the volume slider goes up to 150% and
+  volume keys no longer pull a louder volume down to 100%; a typo in config.toml or a custom look
+  preset only resets that one setting instead of every setting.
+* **Battery and hardware:** laptops with two batteries show their combined charge and batteries not
+  named BAT0/BAT1 are found; eDEX no longer wakes a sleeping hybrid-laptop graphics card to read its
+  stats (saves battery); USB drives show how full they are; a missing configured font really falls
+  back to monospace.
+* **Network and privacy:** a failed Wi-Fi connection no longer shows the password in the error;
+  WireGuard tunnels sharing a name show their public key; Tailscale exit nodes with spaces or
+  capitals in their names can be selected; the Privacy panel no longer claims encrypted DNS when
+  only systemd-resolved is running.
+* **Notifications and media:** text containing '<' (like "a < b" or "<3") keeps its full body;
+  numeric character codes (&#39;) display correctly; notifications that ask to stay (media
+  controls) remain after you click a button; buttons always show readable labels; media controls
+  no longer disappear when an idle browser sits next to a paused player; a bogus playback rate can
+  no longer crash the bar; the progress bar starts at 0:00 on a new track.
+* **Launcher:** typing after opening it from the overview or the emoji/clipboard shortcut adds to
+  the search instead of going in front of it; pasting a search selects the best match; "Run in the
+  terminal" opens a new tab when no shell is running.
+* **Hyprland:** window tabs keep updating while an older X11/Wine app with a non-UTF-8 title is
+  open, and follow the right workspace after a workspace moves to another monitor.
+* **eDEX Link:** files from the phone no longer stall when the connection switches mid-transfer
+  (Bluetooth to Wi-Fi); long non-Latin file names are shortened instead of rejected; a file that
+  can't be moved into Downloads is reported as failed; received-file temp names are hardened
+  against malformed data.
+* **`edex-de ipc help`** lists every command, target and exit status; `edex-de ipc` finds the shell
+  even when XDG_RUNTIME_DIR is set but empty; docs/ipc.md covers every command.
+* **Packages:** the .deb and .rpm now include Tor modes, eDEX Link texts pairing and the stock
+  Hyprland config like the AUR package; installing the .deb no longer starts eDEX's Tor service,
+  the Brave policy watcher or eDEX Link on its own; xdg-utils is a dependency.
+
 ## 4.15.0 — 2026-12-25
 
 * **Wispr Flow dictation works in the Aetheris window and the SUPER+A sidebar.** The transcript

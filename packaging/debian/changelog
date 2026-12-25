@@ -1,3 +1,11 @@
+edex-de (4.15.1-1) unstable; urgency=medium
+
+  * Terminal scrolling direction and selection fixes, stuck modifiers, Aetheris question
+    toasts, Display/Look/volume settings fixes, two-battery laptops, Link transfer resume,
+    and the .deb now ships Tor modes and eDEX Link texts like the AUR package.
+
+ -- eDEX-OS <edex-de@github.com>  Fri, 25 Dec 2026 20:00:00 +0000
+
 edex-de (4.15.0-1) unstable; urgency=medium
 
   * Wispr dictation lands in the Aetheris window and sidebar; Aetheris stop controls,

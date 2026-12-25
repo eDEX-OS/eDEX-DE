@@ -115,6 +115,9 @@ systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 systemd-tmpfiles --create edex-de-tor.conf >/dev/null 2>&1 || :
 
 %changelog
+* Fri Dec 25 2026 eDEX-OS <edex-de@github.com> - 4.15.1-1
+- Terminal scrolling and selection fixes, stuck modifiers, settings and battery fixes, Link resume; Tor modes and Link texts in the RPM
+
 * Fri Dec 25 2026 eDEX-OS <edex-de@github.com> - 4.15.0-1
 - Wispr dictation in the Aetheris window and sidebar; Aetheris stop controls, Read now, resizable panels; many fixes
 
