@@ -2083,9 +2083,11 @@ impl App {
                 if self.focus_surface == Some(surface) {
                     self.focus_surface = None;
                 }
+                // From an overlay too (Escape closing it, a key opening an app window): the
+                // release goes elsewhere and the key would stay lit.
+                crate::input::keyboard_left(&mut self.state.keyboard);
                 if platform.surface_role(surface) == Some(SurfaceRole::Canvas) {
                     self.state.shell_focused = false;
-                    self.state.keyboard.pressed.clear();
                     crate::panels::dismiss(self);
                 }
                 self.mark_canvas_dirty();

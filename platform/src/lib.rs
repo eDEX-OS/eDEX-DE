@@ -1177,6 +1177,16 @@ fn convert_output_info(
     }
 }
 
+/// Modifier state once the keyboard has left our surfaces: held keys are released where we can't
+/// see it; the lock states (Caps Lock, Num Lock) stay as they are.
+fn modifiers_after_leave(m: Modifiers) -> Modifiers {
+    Modifiers {
+        caps_lock: m.caps_lock,
+        num_lock: m.num_lock,
+        ..Modifiers::default()
+    }
+}
+
 fn convert_modifiers(m: &SctkModifiers) -> Modifiers {
     Modifiers {
         ctrl: m.ctrl,
@@ -1518,10 +1528,14 @@ impl<E: 'static> KeyboardHandler for Platform<E> {
         _: &[Keysym],
     ) {
         self.note_serial(serial);
-        if let Some(id) = self.surface_id(surface) {
-            self.keyboard_focus = Some(id);
-            self.events
-                .push_back(PlatformEvent::KeyboardEnter { surface: id });
+        match self.surface_id(surface) {
+            Some(id) => {
+                info!(surface = ?id, role = ?self.surface_role(id), "keyboard enter");
+                self.keyboard_focus = Some(id);
+                self.events
+                    .push_back(PlatformEvent::KeyboardEnter { surface: id });
+            }
+            None => warn!("keyboard enter on a surface eDEX no longer knows"),
         }
     }
 
@@ -1534,7 +1548,17 @@ impl<E: 'static> KeyboardHandler for Platform<E> {
         serial: u32,
     ) {
         self.note_serial(serial);
+        // Modifiers held now are released elsewhere and the compositor never tells us: forget
+        // them (it sends the real state again after the next enter), or Ctrl/Shift/SUPER stay
+        // stuck on in eDEX while another surface has the keyboard.
+        let m = modifiers_after_leave(self.modifiers);
+        if m != self.modifiers {
+            self.modifiers = m;
+            self.events
+                .push_back(PlatformEvent::ModifiersChanged { modifiers: m });
+        }
         if let Some(id) = self.surface_id(surface) {
+            info!(surface = ?id, role = ?self.surface_role(id), "keyboard leave");
             if self.keyboard_focus == Some(id) {
                 self.keyboard_focus = None;
             }
@@ -2057,6 +2081,25 @@ mod tests {
         // Empty or short pixel data: no icon instead of a panic.
         assert!(drag_icon_buffer(&[], 0, 0, 1).is_none());
         assert!(drag_icon_buffer(&[0; 4], 2, 2, 1).is_none());
+    }
+
+    #[test]
+    fn leaving_forgets_held_modifiers_but_keeps_locks() {
+        let held = Modifiers {
+            ctrl: true,
+            alt: true,
+            shift: true,
+            logo: true,
+            caps_lock: true,
+            num_lock: true,
+        };
+        let m = modifiers_after_leave(held);
+        assert!(!m.ctrl && !m.alt && !m.shift && !m.logo);
+        assert!(m.caps_lock && m.num_lock);
+        assert_eq!(
+            modifiers_after_leave(Modifiers::default()),
+            Modifiers::default()
+        );
     }
 
     #[test]
