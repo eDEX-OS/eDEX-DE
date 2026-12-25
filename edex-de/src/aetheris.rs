@@ -241,6 +241,9 @@ fn audit(line: &str) {
 pub fn start(app: &mut App) {
     app.state.ae.show_thinking = app.config.aetheris.show_thinking;
     app.state.ae.show_system = app.config.aetheris.show_system;
+    // The wide window opens like the website's workspace: rail and inspector shown.
+    app.state.ae.rail_open = true;
+    app.state.ae.inspector_open = true;
     app.ae.allow = std::fs::read_to_string(allow_path())
         .map(|s| {
             s.lines()

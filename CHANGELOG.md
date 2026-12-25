@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.14.1 — 2026-12-25
+
+* The full Aetheris window opens like the website's workspace, with the thread list (rail) and the
+  inspector shown; 4.14.0 started with both folded away.
+
 ## 4.14.0 — 2026-12-25
 
 * **The Aetheris app is the Aetheris web app, natively.** The sidebar (SUPER+A), the classic panel
