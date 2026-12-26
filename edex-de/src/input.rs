@@ -611,11 +611,11 @@ pub fn pointer_button(
             if app.state.overlay == Some(OverlayKind::Popover)
                 && matches!(target, HitTarget::OverlayClose | HitTarget::None)
             {
-                if let Some((bar, bar_target)) = bar_hit_under(app, surface, x, y) {
+                if let Some((bar, bar_target, (lx, ly))) = bar_hit_under(app, surface, x, y) {
                     let was = app.popover;
                     app.close_overlay_now(platform);
                     app.popover_just_closed = was.map(|p| (p, std::time::Instant::now()));
-                    canvas_click(app, platform, bar, bar_target, btn, x, y);
+                    canvas_click(app, platform, bar, bar_target, btn, lx, ly);
                     app.mark_canvas_dirty();
                     return;
                 }
@@ -636,21 +636,27 @@ pub fn pointer_button(
     }
 }
 
-/// The bar item under (`x`, `y`) of the output that shows `overlay`, if any.
-fn bar_hit_under(app: &App, overlay: SurfaceId, x: f64, y: f64) -> Option<(SurfaceId, HitTarget)> {
+/// The bar item under (`x`, `y`) of the output that shows `overlay`, if any, with the point in
+/// that bar surface's own coordinates.
+fn bar_hit_under(
+    app: &App,
+    overlay: SurfaceId,
+    x: f64,
+    y: f64,
+) -> Option<(SurfaceId, HitTarget, (f64, f64))> {
     let shell = app.outputs.iter().find(|o| o.overlay == Some(overlay))?;
+    // The overlay covers the whole output, but the bar surfaces record their hits relative to
+    // their own origin: a bar at the bottom edge was never found (clicking another item only
+    // closed the popover instead of switching to it).
     let mut surfaces = Vec::new();
-    if let Some((chrome, _)) = shell.chrome {
-        surfaces.push(chrome);
-    }
-    if let Some((strip, rect)) = shell.strip {
-        if rect.y <= 0.0 {
-            surfaces.push(strip);
+    for (s, rect) in shell.chrome.iter().chain(shell.strip.iter()) {
+        if let Some(local) = point_in(*rect, x, y) {
+            surfaces.push((*s, local));
         }
     }
-    surfaces.push(shell.canvas);
-    surfaces.into_iter().find_map(|s| {
-        let t = hit(app, s, x, y);
+    surfaces.push((shell.canvas, (x, y)));
+    surfaces.into_iter().find_map(|(s, (lx, ly))| {
+        let t = hit(app, s, lx, ly);
         matches!(
             t,
             HitTarget::Status(_)
@@ -660,8 +666,14 @@ fn bar_hit_under(app: &App, overlay: SurfaceId, x: f64, y: f64) -> Option<(Surfa
                 | HitTarget::Workspace(_)
                 | HitTarget::Launcher
         )
-        .then_some((s, t))
+        .then_some((s, t, (lx, ly)))
     })
+}
+
+/// Output point (`x`, `y`) relative to `rect`'s origin, when it lies inside `rect`.
+fn point_in(rect: ui::geometry::Rect, x: f64, y: f64) -> Option<(f64, f64)> {
+    rect.contains(x as f32, y as f32)
+        .then_some((x - rect.x as f64, y - rect.y as f64))
 }
 
 /// Run action `idx` of notification `id` (a toast button, or `edex-de ipc action toast-open`).
@@ -1234,6 +1246,17 @@ mod tests {
             repeat: false,
             modifiers: platform::Modifiers::default(),
         }
+    }
+
+    #[test]
+    fn a_point_over_a_bottom_bar_maps_into_the_bar_surface() {
+        use ui::geometry::Rect;
+        let bottom = Rect::new(0.0, 1050.0, 1920.0, 30.0);
+        assert_eq!(point_in(bottom, 500.0, 1060.0), Some((500.0, 10.0)));
+        assert_eq!(point_in(bottom, 500.0, 10.0), None);
+        let top = Rect::new(0.0, 0.0, 1920.0, 30.0);
+        assert_eq!(point_in(top, 500.0, 10.0), Some((500.0, 10.0)));
+        assert_eq!(point_in(top, 500.0, 30.0), None);
     }
 
     #[test]
