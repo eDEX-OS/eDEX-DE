@@ -317,21 +317,31 @@ pub fn media(ctx: &mut Ctx, r: Rect, state: &ShellState) {
     let bw = line * 2.0;
     let by = r.y + line * 2.6;
     let bx = tx + (r.right() - tx - bw * 3.0 - 16.0) / 2.0;
-    for (i, (g, item)) in [
-        (glyph::PREV, SidebarItem::MediaPrev),
+    // Buttons the player does not support stay in place (stable layout) but are dimmed and
+    // not clickable.
+    for (i, (g, item, enabled)) in [
+        (glyph::PREV, SidebarItem::MediaPrev, m.can_prev),
         (
             if m.playing { glyph::PAUSE } else { glyph::PLAY },
             SidebarItem::MediaToggle,
+            m.can_toggle,
         ),
-        (glyph::NEXT, SidebarItem::MediaNext),
+        (glyph::NEXT, SidebarItem::MediaNext, m.can_next),
     ]
     .into_iter()
     .enumerate()
     {
         let b = Rect::new(bx + i as f32 * (bw + 8.0), by, bw, line * 1.2);
+        let color = if enabled {
+            t.border
+        } else {
+            with_alpha(t.text_dim, 0.4)
+        };
         ctx.scene
-            .text_aligned(b, ctx.font(), t.border, Align::Center, g.to_string());
-        ctx.hits.push(b, HitTarget::Sidebar(item));
+            .text_aligned(b, ctx.font(), color, Align::Center, g.to_string());
+        if enabled {
+            ctx.hits.push(b, HitTarget::Sidebar(item));
+        }
     }
 }
 
@@ -601,7 +611,13 @@ pub fn draw_gallery(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     let rows = n.div_ceil(cols);
     let gap = line;
     let w = (screen.w * 0.86).min(1600.0);
-    let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+    // Narrower cards when the rows would not fit the screen's height (many saved presets, a
+    // short screen): cards below the bottom edge could not be reached.
+    let max_ch = (screen.h - line * 4.0 - gap * (rows as f32 - 1.0)) / rows as f32;
+    let cw = ((w - gap * (cols as f32 - 1.0)) / cols as f32)
+        .min((max_ch - line * 3.6) * 16.0 / 10.0)
+        .max(line * 4.0);
+    let w = cw * cols as f32 + gap * (cols as f32 - 1.0);
     let img_h = cw * 10.0 / 16.0;
     let ch = img_h + line * 3.6;
     let h = ch * rows as f32 + gap * (rows as f32 - 1.0) + line * 2.0;
@@ -697,7 +713,8 @@ pub fn draw_overview(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
     let avail_h = screen.h - 2.0 * margin - line * 2.0;
     let mut tw = (avail_w - gap * (cols as f32 - 1.0)) / cols as f32;
     let mut th = tw / aspect;
-    let max_th = (avail_h - gap * (rows as f32 - 1.0)) / rows as f32;
+    // Each row is a tile plus its workspace label line below it.
+    let max_th = (avail_h - (gap + line) * rows as f32 + gap) / rows as f32;
     if th > max_th {
         th = max_th;
         tw = th * aspect;
@@ -784,6 +801,62 @@ pub fn draw_overview(ctx: &mut Ctx, screen: Rect, state: &ShellState) {
 mod tests {
     use super::*;
 
+    fn state() -> ShellState {
+        ShellState::new(
+            crate::theme::builtin_tron(),
+            crate::layout::Metrics::default(),
+        )
+    }
+
+    #[test]
+    fn gallery_cards_fit_a_short_screen() {
+        let mut s = state();
+        s.overlay = Some(crate::state::OverlayKind::Gallery);
+        s.gallery = (0..10)
+            .map(|i| crate::state::GalleryItem {
+                id: format!("p{i}"),
+                name: format!("Preset {i}"),
+                description: "d".into(),
+                active: false,
+                image: None,
+            })
+            .collect();
+        let r = crate::shell::render_overlay(&s, 1366.0, 768.0).unwrap();
+        for i in 0..10 {
+            let card = r.hits.rect_of(HitTarget::OverlayItem(i)).unwrap();
+            assert!(
+                card.y >= 0.0 && card.bottom() <= 768.0,
+                "card {i}: {card:?}"
+            );
+            assert!(
+                card.x >= 0.0 && card.right() <= 1366.0,
+                "card {i}: {card:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn overview_labels_fit_a_short_screen() {
+        let mut s = state();
+        s.overlay = Some(crate::state::OverlayKind::Overview);
+        s.overview.aspect = 16.0 / 9.0;
+        s.overview.workspaces = (1..=10)
+            .map(|id| crate::state::OverviewWorkspace {
+                id,
+                active: id == 1,
+                windows: Vec::new(),
+            })
+            .collect();
+        let line = s.metrics.line;
+        // Wide and short (a rotated or stacked monitor): the height limits the tiles.
+        let r = crate::shell::render_overlay(&s, 1920.0, 400.0).unwrap();
+        let last = r
+            .hits
+            .rect_of(HitTarget::OverlayItem(OVERVIEW_WS | 10))
+            .unwrap();
+        assert!(last.bottom() + 2.0 + line <= 400.0, "{last:?}");
+    }
+
     #[test]
     fn month_grid_starts_on_monday() {
         // 1 December 2026 is a Tuesday.
@@ -797,5 +870,82 @@ mod tests {
         assert_eq!(title, "FEBRUARY 2027");
         assert_eq!(cells.iter().flatten().count(), 28);
         assert_eq!(month_grid(d, -12).0, "DECEMBER 2025");
+    }
+
+    /// Draw the media card and return the clickable control targets plus the glyph colours of
+    /// the three buttons (prev, toggle, next).
+    fn draw_media(m: crate::state::MediaView) -> (Vec<SidebarItem>, Vec<crate::geometry::Color>) {
+        let theme = crate::theme::builtin_tron();
+        let metrics = crate::layout::Metrics::default();
+        let mut scene = crate::scene::Scene::new(800.0, 600.0, [0.0; 4]);
+        let mut hits = crate::hit::HitMap::default();
+        let mut state = ShellState::new(theme.clone(), metrics);
+        state.media = Some(m);
+        let r = Rect::new(0.0, 0.0, 400.0, 120.0);
+        {
+            let mut ctx = Ctx {
+                scene: &mut scene,
+                hits: &mut hits,
+                theme: &theme,
+                metrics: &metrics,
+                pulse: 0.0,
+            };
+            media(&mut ctx, r, &state);
+        }
+        let items = [
+            SidebarItem::MediaPrev,
+            SidebarItem::MediaToggle,
+            SidebarItem::MediaNext,
+        ]
+        .into_iter()
+        .filter(|i| hits.rect_of(HitTarget::Sidebar(*i)).is_some())
+        .collect();
+        let glyphs = [glyph::PREV, glyph::PAUSE, glyph::NEXT];
+        let colors = glyphs
+            .iter()
+            .map(|g| {
+                scene
+                    .texts
+                    .iter()
+                    .find(|t| t.spans.iter().any(|s| s.text == *g))
+                    .map(|t| t.spans[0].color)
+                    .expect("button glyph drawn")
+            })
+            .collect();
+        (items, colors)
+    }
+
+    #[test]
+    fn unsupported_media_buttons_are_dimmed_and_not_clickable() {
+        let base = crate::state::MediaView {
+            player: "radio".into(),
+            title: "Live".into(),
+            playing: true,
+            ..Default::default()
+        };
+        let all = crate::state::MediaView {
+            can_prev: true,
+            can_next: true,
+            can_toggle: true,
+            ..base.clone()
+        };
+        let (items, on) = draw_media(all);
+        assert_eq!(
+            items,
+            vec![
+                SidebarItem::MediaPrev,
+                SidebarItem::MediaToggle,
+                SidebarItem::MediaNext
+            ]
+        );
+        // A live stream that can only pause: prev/next stay drawn (stable layout) but dimmed.
+        let (items, off) = draw_media(crate::state::MediaView {
+            can_toggle: true,
+            ..base
+        });
+        assert_eq!(items, vec![SidebarItem::MediaToggle]);
+        assert_eq!(off[1], on[1]);
+        assert_ne!(off[0], on[0]);
+        assert_ne!(off[2], on[2]);
     }
 }

@@ -623,18 +623,53 @@ fn publish_accent(path: &Path, accent: &str) {
     }
 }
 
+/// The newest value handed to a background worker, and a lock that runs those workers one at
+/// a time.
+struct Latest<T> {
+    value: Mutex<Option<T>>,
+    work: Mutex<()>,
+}
+
+impl<T: PartialEq + Clone> Latest<T> {
+    const fn new() -> Self {
+        Latest {
+            value: Mutex::new(None),
+            work: Mutex::new(()),
+        }
+    }
+
+    /// Record `v` as the newest; false when it already was (nothing to do).
+    fn set(&self, v: &T) -> bool {
+        let mut cur = self.value.lock().unwrap_or_else(|e| e.into_inner());
+        if cur.as_ref() == Some(v) {
+            return false;
+        }
+        *cur = Some(v.clone());
+        true
+    }
+
+    /// Wait for the previous worker, then hold the work lock if `v` is still the newest
+    /// (`None`: a newer value came in, whose worker does the job).
+    fn work(&self, v: &T) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let guard = self.work.lock().unwrap_or_else(|e| e.into_inner());
+        let cur = self.value.lock().unwrap_or_else(|e| e.into_inner());
+        (cur.as_ref() == Some(v)).then_some(guard)
+    }
+}
+
 /// Called whenever the shell's theme may have changed: publish it, keep the host manifests
 /// current and, after `brave-setup`, repack the theme extension for Brave's next start.
 pub fn sync(info: ThemeInfo) {
-    static LAST: Mutex<Option<ThemeInfo>> = Mutex::new(None);
-    {
-        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if last.as_ref() == Some(&info) {
-            return;
-        }
-        *last = Some(info.clone());
+    static LATEST: Latest<ThemeInfo> = Latest::new();
+    if !LATEST.set(&info) {
+        return;
     }
     std::thread::spawn(move || {
+        // One worker at a time, and only for the newest theme: an older worker finishing last
+        // would otherwise leave Brave (and the new-tab page) on the previous theme.
+        let Some(_work) = LATEST.work(&info) else {
+            return;
+        };
         publish(&info);
         let data = data_dir();
         let record = load_record();
@@ -807,6 +842,28 @@ mod tests {
             .as_str()
             .unwrap()
             .ends_with("edex-newtab.crx"));
+    }
+
+    #[test]
+    fn only_the_newest_theme_is_worked_on() {
+        let l: Latest<u32> = Latest::new();
+        assert!(l.set(&1));
+        assert!(!l.set(&1), "unchanged: no worker");
+        // Theme 2 arrives while the worker for 1 has not started yet: 1 is skipped.
+        assert!(l.set(&2));
+        assert!(l.work(&1).is_none());
+        let g = l.work(&2).expect("newest runs");
+        drop(g);
+        // A worker that started (holds the lock) keeps it; the next one waits, then runs.
+        let g = l.work(&2).unwrap();
+        assert!(l.set(&3));
+        let t = std::thread::scope(|s| {
+            let h = s.spawn(|| l.work(&3).is_some());
+            std::thread::sleep(Duration::from_millis(20));
+            drop(g);
+            h.join().unwrap()
+        });
+        assert!(t);
     }
 
     #[test]

@@ -174,6 +174,31 @@ struct PendingPair {
     reply: oneshot::Sender<Option<PairResult>>,
 }
 
+#[derive(Debug, PartialEq)]
+enum Health {
+    Fine,
+    Ping,
+    Dead,
+}
+
+/// §5.4 on one link, with the peer pinging every `every`: dead after 2 intervals + 5 s without a
+/// frame; a ping of our own only when nothing was received (and we didn't ping) for an interval.
+/// So while the phone's ping/pong flows, the laptop adds none (no second radio wake on the phone).
+fn link_health(now: Instant, last_rx: Instant, last_ping: Instant, every: Duration) -> Health {
+    if now.duration_since(last_rx) > every * 2 + Duration::from_secs(5) {
+        Health::Dead
+    } else if now.duration_since(last_rx.max(last_ping)) >= every {
+        Health::Ping
+    } else {
+        Health::Fine
+    }
+}
+
+/// The phone's announced keepalive, within sane bounds.
+fn peer_keepalive(keepalive_s: u64) -> Duration {
+    Duration::from_secs(keepalive_s.clamp(5, 900))
+}
+
 pub struct Manager {
     cfg: Config,
     store: Store,
@@ -191,6 +216,9 @@ pub struct Manager {
     /// learns a new LAN address (another Wi-Fi, DHCP renew) without a new pairing offer.
     announced: Option<LinkCandidates>,
     next_addr_check: Instant,
+    /// The phone's keepalive interval from its `link.policy` (§6.5), per paired phone; until it
+    /// says, `cfg.keepalive`.
+    peer_keepalive: HashMap<String, Duration>,
 }
 
 /// Handles the rest of the daemon uses.
@@ -247,6 +275,7 @@ impl Manager {
                 ringer: None,
                 announced: None,
                 next_addr_check: Instant::now(),
+                peer_keepalive: HashMap::new(),
             },
             shared,
             rx,
@@ -479,6 +508,12 @@ impl Manager {
                 .await;
             }
             Message::Pong(_) | Message::Ack(_) => {}
+            Message::LinkPolicy(p) => {
+                self.peer_keepalive
+                    .insert(fp.clone(), peer_keepalive(p.keepalive_s));
+                let (t, b) = Message::LinkPolicy(p).to_parts();
+                self.emit("phone", json!({"t": t, "b": b, "link": kind.as_str()}));
+            }
             Message::ClipSet(c) => {
                 if self.cfg.desktop_actions {
                     actions::set_clipboard(&c.text);
@@ -563,6 +598,7 @@ impl Manager {
     }
 
     async fn remove_pair(&mut self, fp: &str) {
+        self.peer_keepalive.remove(fp);
         self.store.state.pairs.retain(|p| p.fp != fp);
         self.sessions.remove(fp);
         self.active.remove(fp);
@@ -671,16 +707,22 @@ impl Manager {
             self.next_addr_check = now + Duration::from_secs(10);
             self.check_addresses().await;
         }
-        let dead_after = self.cfg.keepalive * 2 + Duration::from_secs(5);
         let mut dead = Vec::new();
         let mut pings = Vec::new();
         for (id, l) in self.links.iter_mut() {
-            if now.duration_since(l.last_rx) > dead_after {
-                dead.push(*id);
-            } else if now.duration_since(l.last_ping) >= self.cfg.keepalive {
-                l.last_ping = now;
-                l.ping_n = l.ping_n.wrapping_add(1);
-                pings.push((*id, l.ping_n));
+            let every = self
+                .peer_keepalive
+                .get(&l.fp)
+                .copied()
+                .unwrap_or(self.cfg.keepalive);
+            match link_health(now, l.last_rx, l.last_ping, every) {
+                Health::Dead => dead.push(*id),
+                Health::Ping => {
+                    l.last_ping = now;
+                    l.ping_n = l.ping_n.wrapping_add(1);
+                    pings.push((*id, l.ping_n));
+                }
+                Health::Fine => {}
             }
         }
         for (id, n) in pings {
@@ -960,4 +1002,47 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     }
     mgr.run(rx).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_laptop_pings_only_when_the_phone_went_quiet() {
+        let t0 = Instant::now();
+        let every = Duration::from_secs(240);
+        let s = Duration::from_secs;
+        // The phone pinged 10 s ago: nothing to do, even though our last ping is old.
+        assert_eq!(
+            link_health(t0 + s(300), t0 + s(290), t0, every),
+            Health::Fine
+        );
+        // Quiet for an interval: one ping, then wait for an answer instead of pinging again.
+        assert_eq!(link_health(t0 + s(240), t0, t0, every), Health::Ping);
+        assert_eq!(
+            link_health(t0 + s(300), t0, t0 + s(240), every),
+            Health::Fine
+        );
+        assert_eq!(
+            link_health(t0 + s(480), t0, t0 + s(240), every),
+            Health::Ping
+        );
+        // Dead-link timing is unchanged: 2 intervals + 5 s.
+        assert_eq!(
+            link_health(t0 + s(485), t0, t0 + s(480), every),
+            Health::Fine
+        );
+        assert_eq!(
+            link_health(t0 + s(486), t0, t0 + s(480), every),
+            Health::Dead
+        );
+    }
+
+    #[test]
+    fn the_phone_keepalive_is_bounded() {
+        assert_eq!(peer_keepalive(240), Duration::from_secs(240));
+        assert_eq!(peer_keepalive(0), Duration::from_secs(5));
+        assert_eq!(peer_keepalive(u64::MAX), Duration::from_secs(900));
+    }
 }

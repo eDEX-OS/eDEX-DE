@@ -91,7 +91,8 @@ pub fn draw_in(ctx: &mut Ctx, rect: Rect, inner: Rect, state: &ShellState) {
         .hline(list.x, list.y - 3.0, list.w, with_alpha(t.border, 0.3));
     let row_h = line;
     let rows = (list.h / row_h).floor().max(1.0) as usize;
-    let _ = rows;
+    // Scrolling and selection follow what fits here (see `FilesystemPanel::rows`).
+    fs.view_rows.set(rows);
 
     if let Some(err) = &fs.error {
         ctx.scene.paragraph(
@@ -176,10 +177,10 @@ pub fn draw_in(ctx: &mut Ctx, rect: Rect, inner: Rect, state: &ShellState) {
         );
     }
     // Scroll indicator
-    if fs.entries.len() > fs.max_visible {
+    if fs.entries.len() > rows {
         let track = Rect::new(list.right() - 3.0, list.y, 3.0, list.h);
         ctx.scene.fill(track, with_alpha(t.border, 0.15));
-        let frac_h = (fs.max_visible as f32 / fs.entries.len() as f32).clamp(0.05, 1.0);
+        let frac_h = (rows as f32 / fs.entries.len() as f32).clamp(0.05, 1.0);
         let frac_y = fs.scroll_offset as f32 / fs.entries.len() as f32;
         ctx.scene.fill(
             Rect::new(track.x, track.y + track.h * frac_y, 3.0, track.h * frac_h),

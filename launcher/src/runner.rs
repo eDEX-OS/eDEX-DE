@@ -150,13 +150,60 @@ fn hyprland_sdl_wayland_only(c: &Command) -> bool {
         .any(|(k, v)| k == "SDL_VIDEODRIVER" && v.is_some_and(|v| v == "wayland"))
 }
 
+/// Split a command line into shell words, honouring quotes and backslashes (enough to find the
+/// program; no expansion).
+fn shell_words(cmd: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur: Option<String> = None;
+    let mut chars = cmd.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {
+                if let Some(w) = cur.take() {
+                    words.push(w);
+                }
+            }
+            '\'' => {
+                let w = cur.get_or_insert_with(String::new);
+                w.extend(chars.by_ref().take_while(|c| *c != '\''));
+            }
+            '"' => {
+                let w = cur.get_or_insert_with(String::new);
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => w.extend(chars.next()),
+                        c => w.push(c),
+                    }
+                }
+            }
+            '\\' => cur.get_or_insert_with(String::new).extend(chars.next()),
+            c => cur.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(cur);
+    words
+}
+
 /// A journal tag for a command: `edex-app-<program>`.
 pub fn log_tag(cmd: &str) -> String {
-    let prog = cmd
-        .split_whitespace()
-        .filter(|w| !w.contains('=') && *w != "env" && *w != "cd" && *w != "&&")
-        .find(|w| !w.starts_with('\''))
-        .unwrap_or("app");
+    let words = shell_words(cmd);
+    let mut it = words.iter().map(String::as_str);
+    let mut prog = "app";
+    while let Some(w) = it.next() {
+        match w {
+            // `cd <dir> && …` from a desktop entry's `Path=`: the directory is not the program.
+            "cd" => {
+                it.next();
+            }
+            "env" | "&&" => {}
+            w if w.contains('=') => {}
+            w => {
+                prog = w;
+                break;
+            }
+        }
+    }
     let base = prog.rsplit('/').next().unwrap_or(prog);
     let clean: String = base
         .chars()
@@ -385,6 +432,17 @@ mod tests {
         assert_eq!(log_tag("/usr/bin/steam -silent"), "edex-app-steam");
         assert_eq!(log_tag("env A=1 B=2 /usr/bin/steam"), "edex-app-steam");
         assert_eq!(log_tag("cd '/tmp' && kitty -e htop"), "edex-app-kitty");
+        // A working directory with spaces (or a quote) is one word, not the program.
+        assert_eq!(
+            log_tag("cd '/home/me/My Games' && /opt/game/run --x"),
+            "edex-app-run"
+        );
+        assert_eq!(
+            log_tag("cd '/a b/it'\\''s' && env A=1 steam"),
+            "edex-app-steam"
+        );
+        assert_eq!(log_tag("'/opt/My App/app' %U"), "edex-app-app");
+        assert_eq!(log_tag(""), "edex-app-app");
     }
 
     #[test]

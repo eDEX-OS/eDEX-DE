@@ -319,10 +319,14 @@ pub fn render(
 }
 
 /// Ours to overwrite: missing, or carrying the eDEX marker.
+/// A file that exists but cannot be read as text (not UTF-8, no permission) is the user's.
 fn writable(path: &Path) -> bool {
-    match std::fs::read_to_string(path) {
-        Ok(s) => s.lines().next().is_some_and(|l| l.contains(MARK)),
-        Err(_) => true,
+    match std::fs::read(path) {
+        Ok(b) => {
+            let first = b.split(|&c| c == b'\n').next().unwrap_or_default();
+            String::from_utf8_lossy(first).contains(MARK)
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
@@ -483,5 +487,11 @@ mod tests {
         std::fs::write(&ours, format!("# {MARK}\n[Settings]\n")).unwrap();
         assert!(writable(&ours));
         assert!(writable(&dir.path().join("missing.conf")));
+        // A user file that is not valid UTF-8 (a Latin-1 font name, say) is not ours either.
+        let latin1 = dir.path().join("kdeglobals");
+        std::fs::write(&latin1, b"[General]\nfont=Caf\xe9 Sans,10\n").unwrap();
+        assert!(!writable(&latin1));
+        // Neither is something we cannot read as a file.
+        assert!(!writable(dir.path()));
     }
 }

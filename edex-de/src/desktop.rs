@@ -44,6 +44,15 @@ impl DesktopState {
     pub fn store(&mut self) -> &PresetStore {
         self.store.get_or_insert_with(PresetStore::default)
     }
+
+    /// Recompute [`Self::saving`] from the active preset and the power source. True when it
+    /// changed.
+    pub fn update_saving(&mut self) -> bool {
+        let saving = self.preset.power.battery_saver && self.on_battery;
+        let changed = saving != self.saving;
+        self.saving = saving;
+        changed
+    }
 }
 
 /// Resolve the configured preset and mirror it into the config (theme, fonts, WM look).
@@ -52,6 +61,8 @@ pub fn load_preset(app: &mut App) {
     let preset = app.desktop.store().resolve_or_default(&id);
     info!(preset = %id, name = %preset.name, mode = %preset.layout.mode, "look preset");
     app.desktop.preset = preset.clone();
+    // A different preset may turn the battery saver on or off while unplugged.
+    app.desktop.update_saving();
     app.config.apply_preset(&effective(app));
 }
 
@@ -256,11 +267,9 @@ pub fn poll_power_source(app: &mut App) -> bool {
         return false;
     }
     app.desktop.on_battery = on_battery;
-    let saving = app.desktop.preset.power.battery_saver && on_battery;
-    let changed = saving != app.desktop.saving;
-    app.desktop.saving = saving;
+    let changed = app.desktop.update_saving();
     if changed {
-        info!(saving, "battery saver");
+        info!(saving = app.desktop.saving, "battery saver");
     }
     changed
 }
@@ -466,6 +475,13 @@ pub fn sync_media(app: &mut App) {
             position: Some(p.position_now().as_secs_f64()),
             length: p.length.map(|l| l.as_secs_f64()),
             art: art.clone(),
+            can_prev: p.can_go_previous,
+            can_next: p.can_go_next,
+            can_toggle: if p.status == desktop_bus::PlaybackStatus::Playing {
+                p.can_pause
+            } else {
+                p.can_play
+            },
         })
     });
     app.state.media = view;
@@ -1202,17 +1218,7 @@ pub fn prepare_overview(app: &mut App) {
         .iter()
         .find(|m| m.focused)
         .or(hs.monitors.first());
-    let (mx, my, mw, mh) = mon
-        .map(|m| {
-            let s = if m.scale > 0.0 { m.scale } else { 1.0 };
-            let (w, h) = if m.transform % 2 == 1 {
-                (m.height, m.width)
-            } else {
-                (m.width, m.height)
-            };
-            (m.x as f32, m.y as f32, w as f32 / s, h as f32 / s)
-        })
-        .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
+    let (_, _, mw, mh) = mon.map(monitor_box).unwrap_or(DEFAULT_BOX);
     let active_ws = mon.map(|m| m.active_workspace).unwrap_or(1);
     let highest = hs
         .clients
@@ -1241,12 +1247,7 @@ pub fn prepare_overview(app: &mut App) {
                         address: c.address.clone(),
                         class: c.class.clone(),
                         title: c.title.clone(),
-                        rect: [
-                            ((c.at[0] as f32 - mx) / mw).clamp(0.0, 1.0),
-                            ((c.at[1] as f32 - my) / mh).clamp(0.0, 1.0),
-                            (c.size[0] as f32 / mw).clamp(0.02, 1.0),
-                            (c.size[1] as f32 / mh).clamp(0.02, 1.0),
-                        ],
+                        rect: overview_rect(c, &hs.monitors, mon),
                         focused: hs.active_address.as_deref() == Some(c.address.as_str()),
                         icon: Some(format!("icon:{icon}")),
                     }
@@ -1269,6 +1270,49 @@ pub fn prepare_overview(app: &mut App) {
         workspaces,
         aspect: mw / mh.max(1.0),
     };
+}
+
+/// Fallback monitor box (x, y, logical width, logical height).
+const DEFAULT_BOX: (f32, f32, f32, f32) = (0.0, 0.0, 1920.0, 1080.0);
+
+/// A monitor's position and logical size (scale and rotation applied).
+fn monitor_box(m: &hypr::model::MonitorInfo) -> (f32, f32, f32, f32) {
+    let s = if m.scale > 0.0 { m.scale } else { 1.0 };
+    let (w, h) = if m.transform % 2 == 1 {
+        (m.height, m.width)
+    } else {
+        (m.width, m.height)
+    };
+    (
+        m.x as f32,
+        m.y as f32,
+        (w as f32 / s).max(1.0),
+        (h as f32 / s).max(1.0),
+    )
+}
+
+/// A window's place in its workspace tile as fractions of the tile, relative to the monitor
+/// the window is on (not the focused one: windows of another monitor's workspaces all landed
+/// on the tile's edge), and kept inside the tile so it does not cover the next one.
+fn overview_rect(
+    c: &hypr::model::ClientInfo,
+    monitors: &[hypr::model::MonitorInfo],
+    focused: Option<&hypr::model::MonitorInfo>,
+) -> [f32; 4] {
+    let (mx, my, mw, mh) = monitors
+        .iter()
+        .find(|m| m.id == c.monitor)
+        .or(focused)
+        .map(monitor_box)
+        .unwrap_or(DEFAULT_BOX);
+    let w = (c.size[0] as f32 / mw).clamp(0.02, 1.0);
+    let h = (c.size[1] as f32 / mh).clamp(0.02, 1.0);
+    [
+        ((c.at[0] as f32 - mx) / mw).clamp(0.0, 1.0 - w),
+        ((c.at[1] as f32 - my) / mh).clamp(0.0, 1.0 - h),
+        w,
+        h,
+    ]
 }
 
 pub fn overview_click(app: &mut App, platform: &mut Platform<AppEvent>, id: u32) {
@@ -1339,8 +1383,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overview_windows_sit_on_their_own_monitor_inside_the_tile() {
+        let mon = |id, x, focused| hypr::model::MonitorInfo {
+            id,
+            x,
+            width: 1920,
+            height: 1080,
+            scale: 1.0,
+            focused,
+            ..Default::default()
+        };
+        let monitors = [mon(0, 0, true), mon(1, 1920, false)];
+        let client = |at: [i32; 2], size: [i32; 2], monitor| hypr::model::ClientInfo {
+            address: "0x1".into(),
+            class: "c".into(),
+            title: "t".into(),
+            workspace_id: 6,
+            workspace: "6".into(),
+            floating: false,
+            fullscreen: 0,
+            at,
+            size,
+            monitor,
+        };
+        // Left half of the second monitor.
+        let r = overview_rect(
+            &client([1920, 0], [960, 1080], 1),
+            &monitors,
+            Some(&monitors[0]),
+        );
+        assert_eq!(r, [0.0, 0.0, 0.5, 1.0]);
+        // A window hanging off the right edge stays inside its tile.
+        let r = overview_rect(
+            &client([1500, 100], [960, 540], 0),
+            &monitors,
+            Some(&monitors[0]),
+        );
+        assert!(r[0] + r[2] <= 1.0 && r[1] + r[3] <= 1.0, "{r:?}");
+    }
+
+    #[test]
     fn desktop_overlays() {
         assert!(is_desktop_overlay(OverlayKind::Terminal));
         assert!(!is_desktop_overlay(OverlayKind::Settings));
+    }
+
+    #[test]
+    fn switching_presets_unplugged_updates_the_battery_saver() {
+        let mut d = DesktopState {
+            on_battery: true,
+            ..Default::default()
+        };
+        d.preset.power.battery_saver = false;
+        assert!(!d.update_saving());
+        assert!(!d.saving);
+        // A preset with the saver while unplugged: saving must turn on, or committing the
+        // config would bake the stripped effects into a "(custom)" preset.
+        d.preset.power.battery_saver = true;
+        assert!(d.update_saving());
+        assert!(d.saving);
+        // Back to a preset without the saver: off again (classic edits customise again).
+        d.preset.power.battery_saver = false;
+        assert!(d.update_saving());
+        assert!(!d.saving);
+        // Plugged in: never saving.
+        d.on_battery = false;
+        d.preset.power.battery_saver = true;
+        assert!(!d.update_saving());
+        assert!(!d.saving);
     }
 }

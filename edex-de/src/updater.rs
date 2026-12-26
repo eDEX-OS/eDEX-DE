@@ -9,6 +9,9 @@ use crate::{app::App, events::AppEvent};
 
 /// How often automatic checks run.
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
+/// How soon a failed automatic check is retried (the first one at login often runs before the
+/// network is up).
+const RETRY_AFTER_ERROR: Duration = Duration::from_secs(10 * 60);
 const AUR_INFO: &str = "https://aur.archlinux.org/rpc/v5/info?arg[]=edex-de";
 
 #[derive(Debug, Default)]
@@ -131,13 +134,20 @@ pub fn tick(app: &mut App) {
     if !app.config.updates.auto_check {
         return;
     }
-    let due = app
-        .updates
-        .last_check
-        .is_none_or(|t| t.elapsed() >= CHECK_EVERY);
-    if due && !app.updates.checking {
+    if check_due(&app.updates) && !app.updates.checking {
         check(app);
     }
+}
+
+/// Whether the automatic check should run now: never checked, six hours since the last check,
+/// or ten minutes after a failed one.
+fn check_due(u: &Updates) -> bool {
+    let every = if u.error.is_some() {
+        RETRY_AFTER_ERROR
+    } else {
+        CHECK_EVERY
+    };
+    u.last_check.is_none_or(|t| t.elapsed() >= every)
 }
 
 /// Install the latest version with the AUR helper in a terminal tab (the helper asks for the
@@ -233,5 +243,22 @@ mod tests {
         // Same version written with or without a trailing ".0": no update offered.
         assert!(!newer("4.15.0", "4.15"));
         assert!(!newer("4.15", "4.15.0"));
+    }
+
+    #[test]
+    fn failed_checks_are_retried_soon() {
+        let mut u = Updates::default();
+        assert!(check_due(&u), "first check runs at once");
+        let Some(ago) = Instant::now().checked_sub(RETRY_AFTER_ERROR + Duration::from_secs(1))
+        else {
+            return;
+        };
+        u.last_check = Some(ago);
+        assert!(!check_due(&u), "a good check waits six hours");
+        // The login check failed (no network yet): retried after minutes, not hours.
+        u.error = Some("cannot reach the AUR".into());
+        assert!(check_due(&u));
+        u.last_check = Some(Instant::now());
+        assert!(!check_due(&u));
     }
 }

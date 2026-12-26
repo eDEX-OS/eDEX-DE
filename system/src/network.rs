@@ -166,17 +166,29 @@ pub fn query(r: &dyn CommandRunner, rescan: bool) -> NetworkState {
 }
 
 pub fn wifi_connect(r: &dyn CommandRunner, ssid: &str, password: Option<&str>) -> Result<()> {
-    let mut args = vec!["device", "wifi", "connect", ssid];
-    if let Some(p) = password {
-        args.extend(["password", p]);
+    let Some(p) = password.filter(|p| !p.is_empty()) else {
+        return r
+            .run_ok("nmcli", &["device", "wifi", "connect", ssid])
+            .map(|_| ());
+    };
+    // The password never goes on the command line, where any local user can read it in the
+    // process list: `--ask` makes nmcli prompt for it, and the prompt reads our stdin.
+    let args = ["--ask", "device", "wifi", "connect", ssid];
+    let out = r.run_with_stdin("nmcli", &args, &format!("{p}\n"))?;
+    if out.ok() {
+        return Ok(());
     }
-    // The error quotes the command line, which is shown on screen: keep the password out of it.
-    r.run_ok("nmcli", &args)
-        .map(|_| ())
-        .map_err(|e| match password {
-            Some(p) if !p.is_empty() => anyhow!("{}", format!("{e:#}").replace(p, "********")),
-            _ => e,
-        })
+    let msg = if out.stderr.trim().is_empty() {
+        out.stdout.trim()
+    } else {
+        out.stderr.trim()
+    };
+    // The error is shown on screen, and nmcli may echo what it read at its prompt.
+    Err(anyhow!(
+        "nmcli {}: {}",
+        args.join(" "),
+        msg.replace(p, "********")
+    ))
 }
 
 impl Connection {
@@ -376,15 +388,16 @@ pub fn wireguard_create(r: &dyn CommandRunner, spec: &WireguardSpec) -> Result<S
     Ok(out.stdout.trim().to_string())
 }
 
-/// Turn NetworkManager's automatic activation of a connection on or off.
-pub fn connection_autoconnect(r: &dyn CommandRunner, name: &str, on: bool) -> Result<()> {
+/// Turn NetworkManager's automatic activation of a connection on or off. `key` is a UUID
+/// (preferred: names can repeat) or a name.
+pub fn connection_autoconnect(r: &dyn CommandRunner, key: &str, on: bool) -> Result<()> {
     r.run_ok(
         "nmcli",
         &[
             "connection",
             "modify",
-            "id",
-            name,
+            selector(key),
+            key,
             "connection.autoconnect",
             if on { "yes" } else { "no" },
         ],
@@ -615,16 +628,26 @@ mod tests {
 
     #[test]
     fn wrong_wifi_password_is_not_shown_in_the_error() {
-        let r = FakeRunner::default().with_status("nmcli", 4, "");
+        let r = FakeRunner::default().with_status("nmcli", 4, "Password: s3cr:t\\pw\nError: bad");
         let e = wifi_connect(&r, "Home", Some("s3cr:t\\pw")).unwrap_err();
         let text = format!("{e:#}");
         assert!(!text.contains("s3cr"), "{text}");
-        assert!(text.contains("connect Home password ********"), "{text}");
-        // The real password still reaches nmcli.
-        assert_eq!(
-            r.calls(),
-            ["nmcli device wifi connect Home password s3cr:t\\pw"]
-        );
+        assert!(text.contains("connect Home: Password: ********"), "{text}");
+    }
+
+    #[test]
+    fn wifi_password_goes_to_stdin_not_argv() {
+        let r = FakeRunner::default().with("nmcli", "");
+        wifi_connect(&r, "Home", Some("s3cr:t\\pw")).unwrap();
+        let calls = r.calls();
+        assert_eq!(calls, ["nmcli --ask device wifi connect Home"]);
+        assert!(!calls[0].contains("s3cr"));
+        assert_eq!(r.stdins(), ["s3cr:t\\pw\n"]);
+        // No password: no prompt, so nmcli fails rather than waiting for input.
+        let r = FakeRunner::default().with("nmcli", "");
+        wifi_connect(&r, "Cafe", None).unwrap();
+        assert_eq!(r.calls(), ["nmcli device wifi connect Cafe"]);
+        assert!(r.stdins().is_empty());
     }
 
     #[test]
@@ -687,5 +710,19 @@ mod tests {
             &"nmcli connection modify id ProtonVPN-Seattle connection.autoconnect no".to_string()
         ));
         assert!(calls.contains(&"nmcli connection down id ProtonVPN-Seattle".to_string()));
+    }
+
+    #[test]
+    fn autoconnect_targets_the_uuid_when_given_one() {
+        let r = FakeRunner::default().with("nmcli", "");
+        connection_autoconnect(&r, "11111111-2222-3333-4444-555555555555", true).unwrap();
+        connection_autoconnect(&r, "Home VPN", false).unwrap();
+        assert_eq!(
+            r.calls(),
+            vec![
+                "nmcli connection modify uuid 11111111-2222-3333-4444-555555555555 connection.autoconnect yes".to_string(),
+                "nmcli connection modify id Home VPN connection.autoconnect no".to_string(),
+            ]
+        );
     }
 }

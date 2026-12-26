@@ -474,9 +474,35 @@ fn handle(
         ],
         Q::FprintQuery { user } => vec![SysReply::Fprint(fprint::query(&user))],
         Q::FprintEnroll { user, finger } => {
-            let s2 = sink.clone();
-            let res = fprint::enroll(&user, &finger, &move |p| s2(SysReply::FprintProgress(p)));
-            vec![done("fprint", res), SysReply::Fprint(fprint::query(&user))]
+            // On its own thread: enrolment waits for the user to touch the reader (up to a
+            // minute of idleness), and every other settings action would queue behind it.
+            static ENROLLING: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            use std::sync::atomic::Ordering;
+            if ENROLLING.swap(true, Ordering::SeqCst) {
+                return vec![done(
+                    "fprint",
+                    Err(anyhow::anyhow!("an enrolment is already running")),
+                )];
+            }
+            let sink = sink.clone();
+            let spawned = thread::Builder::new()
+                .name("edex-fprint".into())
+                .spawn(move || {
+                    let s2 = sink.clone();
+                    let res =
+                        fprint::enroll(&user, &finger, &move |p| s2(SysReply::FprintProgress(p)));
+                    ENROLLING.store(false, Ordering::SeqCst);
+                    sink(done("fprint", res));
+                    sink(SysReply::Fprint(fprint::query(&user)));
+                });
+            match spawned {
+                Ok(_) => vec![],
+                Err(e) => {
+                    ENROLLING.store(false, Ordering::SeqCst);
+                    vec![done("fprint", Err(e.into()))]
+                }
+            }
         }
         Q::FprintDeleteAll { user } => vec![
             done("fprint", fprint::delete_all(&user)),

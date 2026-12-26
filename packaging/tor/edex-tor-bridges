@@ -8,6 +8,9 @@ set -euo pipefail
 TORRC_D=/etc/tor/torrc.d
 CONF=$TORRC_D/40-bridges.conf
 SNOWFLAKE=/usr/share/edex-de/tor/snowflake-bridges.conf
+# The account tor runs as: the torrc's User line (tor on Arch, debian-tor on Debian/Ubuntu).
+TOR_USER=$(sed -n 's/^User[[:space:]]\+//p' /usr/share/edex-de/tor/torrc 2>/dev/null | head -n1 || true)
+TOR_USER=${TOR_USER:-tor}
 
 [ "$(id -u)" -eq 0 ] || { echo "must run as root" >&2; exit 1; }
 mkdir -p "$TORRC_D"
@@ -53,6 +56,6 @@ case "${1:-}" in
         echo "usage: edex-tor-bridges obfs4 --stdin | snowflake | clear" >&2
         exit 2 ;;
 esac
-[ -f "$CONF" ] && { chown root:tor "$CONF" 2>/dev/null || true; chmod 640 "$CONF"; }
+[ -f "$CONF" ] && { chown "root:$TOR_USER" "$CONF" 2>/dev/null || true; chmod 640 "$CONF"; }
 reload
 echo "bridges: ${1}"

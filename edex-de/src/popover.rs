@@ -218,7 +218,9 @@ pub fn click(app: &mut App, platform: &mut Platform<AppEvent>, target: HitTarget
                 crate::overlays::dnd_timed(app, platform, true)
             }
             HitTarget::OverlayItem(id) => {
-                if let Some(i) = app.state.notifications.rows.iter().position(|r| r.id == id) {
+                if let Some(i) =
+                    ui::overlays::notifications::row_of_hit(id, app.state.notifications.rows.len())
+                {
                     app.state.notifications.selected = i;
                 }
             }

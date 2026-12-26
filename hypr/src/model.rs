@@ -227,9 +227,12 @@ impl HyprState {
                 // The window list needs the full client record.
                 true
             }
-            HyprEvent::CloseWindow(_)
-            | HyprEvent::MoveWindow { .. }
-            | HyprEvent::FloatingMode { .. } => true,
+            HyprEvent::CloseWindow(addr) => {
+                // Forget it, or the urgent list grows for the whole session.
+                self.urgent_windows.retain(|a| !same_address(a, addr));
+                true
+            }
+            HyprEvent::MoveWindow { .. } | HyprEvent::FloatingMode { .. } => true,
             HyprEvent::ActiveLayout { keyboard, layout } => {
                 // Virtual keyboards (wtype, Wispr Flow's paste) report "error": the bar then
                 // showed ERR after every paste. Only real layouts count.
@@ -411,6 +414,20 @@ impl HyprState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_a_window_forgets_its_urgency() {
+        let mut st = HyprState::default();
+        st.apply(&HyprEvent::Urgent("a1".into()));
+        st.apply(&HyprEvent::Urgent("b2".into()));
+        st.apply(&HyprEvent::Urgent("a1".into()));
+        assert_eq!(st.urgent_windows, ["a1", "b2"]);
+        assert!(st.apply(&HyprEvent::CloseWindow("a1".into())));
+        assert_eq!(st.urgent_windows, ["b2"]);
+        st.urgent_windows.push("0xc3".into());
+        st.apply(&HyprEvent::CloseWindow("c3".into()));
+        assert_eq!(st.urgent_windows, ["b2"]);
+    }
 
     #[test]
     fn events_update_state() {

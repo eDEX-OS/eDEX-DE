@@ -138,6 +138,24 @@ impl TextCache {
             };
             buffer.set_rich_text(font_system, spans, &base, Shaping::Advanced, align);
             buffer.shape_until_scroll(font_system, false);
+            if !spec.wrap && align.is_some() {
+                // Without a width cosmic-text aligns each line only against itself, so a
+                // multi-line block ends up with all lines flush left. Re-lay it out at the
+                // widest line's width so each line is aligned within the block; `area` then
+                // positions the block in the bounds.
+                let widest = buffer
+                    .layout_runs()
+                    .map(|r| r.line_w)
+                    .fold(0.0f32, f32::max);
+                if widest > 0.0 && buffer.lines.len() > 1 {
+                    buffer.set_size(
+                        font_system,
+                        Some(widest),
+                        Some(spec.bounds.h.max(spec.line_height)),
+                    );
+                    buffer.shape_until_scroll(font_system, false);
+                }
+            }
             Cached {
                 buffer,
                 last_used: gen,
@@ -258,5 +276,82 @@ pub fn measure_avg(
         w / n
     } else {
         size * 0.6
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ui::geometry::Rect;
+    use ui::scene::TextSpan;
+
+    fn spec(text: &str, align: Align) -> TextSpec {
+        TextSpec {
+            bounds: Rect {
+                x: 10.0,
+                y: 0.0,
+                w: 400.0,
+                h: 100.0,
+            },
+            size: 16.0,
+            line_height: 20.0,
+            spans: vec![TextSpan {
+                text: text.to_string(),
+                color: [1.0; 4],
+                bold: false,
+                italic: false,
+            }],
+            align,
+            wrap: false,
+            mono: false,
+        }
+    }
+
+    /// (start x, end x) of each laid-out line, relative to the buffer origin.
+    fn line_extents(cache: &TextCache, key: u64) -> Vec<(f32, f32)> {
+        cache.entries[&key]
+            .buffer
+            .layout_runs()
+            .map(|r| {
+                let x0 = r.glyphs.iter().map(|g| g.x).fold(f32::INFINITY, f32::min);
+                (x0, x0 + r.line_w)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn non_wrapping_multiline_text_aligns_each_line() {
+        // Uses whatever fonts the machine has; with none there is nothing to measure.
+        let mut fs = FontSystem::new();
+        let mut cache = TextCache::new(None);
+        for align in [Align::Center, Align::Right] {
+            let s = spec("ab\nabcdefghijkl", align);
+            let key = cache.prepare(&mut fs, &s);
+            let lines = line_extents(&cache, key);
+            assert_eq!(lines.len(), 2);
+            let (short, long) = (lines[0], lines[1]);
+            if short.1 - short.0 <= 0.0 || long.1 - long.0 <= short.1 - short.0 {
+                eprintln!("no usable fonts; skipping");
+                return;
+            }
+            match align {
+                Align::Center => {
+                    let c = |l: (f32, f32)| (l.0 + l.1) / 2.0;
+                    assert!((c(short) - c(long)).abs() < 0.5, "{lines:?}");
+                }
+                _ => assert!((short.1 - long.1).abs() < 0.5, "{lines:?}"),
+            }
+            // The block itself is still positioned within the bounds by its widest line.
+            let area = cache.area(key, &s, 1.0, (1000, 1000)).unwrap();
+            let expect = match align {
+                Align::Center => 10.0 + (400.0 - (long.1 - long.0)) / 2.0,
+                _ => 10.0 + 400.0 - (long.1 - long.0),
+            };
+            assert!(
+                (area.left - expect).abs() < 0.5,
+                "{} vs {expect}",
+                area.left
+            );
+        }
     }
 }

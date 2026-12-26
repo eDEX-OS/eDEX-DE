@@ -290,6 +290,13 @@ engine is Google Messages pairing, which does not use this protocol)
 Text WebSocket messages are JSON control; **binary** messages are the forwarded byte stream (the inner
 TLS). The relay never stores messages.
 
+*Connection health (no wire change):* WebSocket ping/pong is below this layer. The relay pings a
+connection nothing was received from for 330 s and closes it when nothing arrives within 30 s more
+(then tells the other side `present: false`); a connection that neither authenticates nor sends
+`rendezvous` within 15 s is closed. A device's reconnect replaces and closes its old connection
+without a new epoch. The laptop pings the relay after 270 s without sending, so the proxy in front
+(idle timeout ≥ 600 s) keeps its socket while no phone is present.
+
 ### 10.1 Authentication
 1. relay → `{"t":"challenge","nonce":"<b64url 32 bytes>"}`
 2. client → `{"t":"auth","cert":"<b64url DER certificate>","sig":"<b64url DER ECDSA-SHA256 signature>"}`

@@ -110,6 +110,13 @@ pub fn refresh_privacy(app: &mut App) {
 
 /// Rebuild the toast list in the shell state from the notification store.
 pub fn sync_toasts(app: &mut App) {
+    // Toasts pushed out by newer ones (every push is followed by a sync) are closed too: tell
+    // their senders, or they wait forever for a NotificationClosed.
+    for id in app.store.take_evicted() {
+        if let Some(s) = &app.notif_server {
+            s.emit_closed(id, notifications::server::CLOSE_UNDEFINED);
+        }
+    }
     let old = std::mem::take(&mut app.state.toasts);
     app.state.toasts = app
         .store
@@ -224,6 +231,13 @@ pub fn notification_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: 
     app.sync_toast_surface(platform);
 }
 
+/// Whether a UPower battery state means "on external power" for the bar's charging glyph.
+/// "pending charge" is plugged in but held below full by a charge limit; it must agree with
+/// sysmon's sysfs reading ("Not charging"), which also feeds the bar, or the glyph flickers.
+fn upower_plugged(state: &str) -> bool {
+    matches!(state, "charging" | "full" | "pending charge")
+}
+
 pub fn system_reply(app: &mut App, platform: &mut Platform<AppEvent>, reply: SysReply) {
     let mut rebuild = true;
     match reply {
@@ -254,8 +268,7 @@ pub fn system_reply(app: &mut App, platform: &mut Platform<AppEvent>, reply: Sys
         SysReply::Power(p) => {
             if p.battery_present {
                 app.state.status.battery_pct = Some(p.battery_percent.round() as u8);
-                app.state.status.battery_charging =
-                    p.battery_state == "charging" || p.battery_state == "full";
+                app.state.status.battery_charging = upower_plugged(&p.battery_state);
             }
             app.sys.power = p;
         }
@@ -295,6 +308,10 @@ pub fn system_reply(app: &mut App, platform: &mut Platform<AppEvent>, reply: Sys
             if what == "tor" {
                 app.pscratch.tor_switching = None;
             }
+            // Finished either way (a timed-out enrolment too): drop the "touch the reader" line.
+            if what == "fprint" {
+                app.sys.fprint_progress = None;
+            }
             if ok {
                 app.sys.last_error = None;
                 app.state.settings.status = None;
@@ -307,9 +324,6 @@ pub fn system_reply(app: &mut App, platform: &mut Platform<AppEvent>, reply: Sys
                     ),
                     _ => None,
                 };
-                if what == "fprint" {
-                    app.sys.fprint_progress = None;
-                }
             } else {
                 warn!(%what, %message, "system action failed");
                 let msg = format!("{what}: {message}");
@@ -346,4 +360,20 @@ pub fn system_reply(app: &mut App, platform: &mut Platform<AppEvent>, reply: Sys
 pub fn audio_request(app: &mut App, req: SysRequest) {
     app.system.send(req);
     app.system.send(SysRequest::AudioQuery);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::upower_plugged;
+
+    #[test]
+    fn upower_charge_limit_counts_as_plugged_in() {
+        assert!(upower_plugged("charging"));
+        assert!(upower_plugged("full"));
+        assert!(upower_plugged("pending charge"));
+        assert!(!upower_plugged("discharging"));
+        assert!(!upower_plugged("pending discharge"));
+        assert!(!upower_plugged("empty"));
+        assert!(!upower_plugged("unknown"));
+    }
 }

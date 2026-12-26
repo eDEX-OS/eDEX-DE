@@ -244,6 +244,7 @@ fn main() {
         }
         _ => {
             init_logging();
+            install_term_handler();
             match app::run(app::RunOptions {
                 config_path: cli.config.unwrap_or_else(settings::config_path),
                 no_hypr: cli.no_hypr,
@@ -259,6 +260,37 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+static TERM_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn on_term_signal(_: libc::c_int) {
+    // A second signal while the shell is still saving ends it at once.
+    if TERM_REQUESTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        unsafe { libc::_exit(1) };
+    }
+}
+
+/// SIGTERM (`systemctl --user stop edex-de` at logout) and SIGINT end the main loop cleanly,
+/// so notes and launcher history are saved instead of the process dying mid-way. A handler
+/// (not a blocked mask + signalfd) because handlers reset on exec: launched apps and the
+/// terminal's shell must keep the default signal behaviour.
+fn install_term_handler() {
+    for sig in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: plain sigaction with an async-signal-safe handler (atomic swap, _exit).
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = on_term_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            sa.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
+    }
+}
+
+/// Whether SIGTERM/SIGINT asked the shell to exit.
+pub fn term_requested() -> bool {
+    TERM_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 fn init_logging() {
@@ -320,3 +352,42 @@ pub fn app_terminal_config(app: &app::App) -> terminal::TerminalConfig {
 
 #[allow(dead_code)]
 fn _assert_result(_: Result<()>) {}
+
+#[cfg(test)]
+mod term_tests {
+    #[test]
+    fn sigterm_requests_a_clean_exit() {
+        super::install_term_handler();
+        assert!(!super::term_requested());
+        // SAFETY: raising a signal whose handler was just installed.
+        unsafe { libc::raise(libc::SIGTERM) };
+        assert!(super::term_requested());
+    }
+
+    /// Every variable the session imports into the systemd user manager is unset at logout.
+    #[test]
+    fn session_unsets_every_imported_variable() {
+        let autostart = include_str!("../../share/hypr/edex/autostart.lua");
+        let session = include_str!("../../packaging/session/edex-session");
+        let imported: Vec<&str> = autostart
+            .lines()
+            .take_while(|l| !l.contains("hl.on("))
+            .filter(|l| l.contains("vars =") || l.trim_start().starts_with(".. \""))
+            .flat_map(|l| l.split('"').nth(1).unwrap_or("").split_whitespace())
+            .collect();
+        assert!(imported.contains(&"WAYLAND_DISPLAY") && imported.contains(&"TERMINAL"));
+        let unset: Vec<&str> = session
+            .lines()
+            .find_map(|l| l.strip_prefix("SESSION_VARS=\""))
+            .expect("SESSION_VARS")
+            .trim_end_matches('"')
+            .split_whitespace()
+            .collect();
+        for v in imported {
+            assert!(
+                unset.contains(&v),
+                "{v} is imported but not unset at logout"
+            );
+        }
+    }
+}

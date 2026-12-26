@@ -116,6 +116,12 @@ pub struct MediaView {
     pub length: Option<f64>,
     /// Key into `ShellState::icons` of the album art, when there is one.
     pub art: Option<String>,
+    /// What the player supports (MPRIS `CanGoPrevious` / `CanGoNext` / `CanPlay` or
+    /// `CanPause`); unsupported buttons are drawn dimmed and not clickable.
+    pub can_prev: bool,
+    pub can_next: bool,
+    /// Play when paused (`CanPlay`), pause when playing (`CanPause`).
+    pub can_toggle: bool,
 }
 
 /// A status notifier (tray) item.

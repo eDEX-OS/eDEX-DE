@@ -115,6 +115,9 @@ systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 systemd-tmpfiles --create edex-de-tor.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sat Dec 26 2026 eDEX-OS <edex-de@github.com> - 4.15.2-1
+- Link relay keepalive, Wi-Fi password off the command line, terminal and notification fixes, clean logout
+
 * Fri Dec 25 2026 eDEX-OS <edex-de@github.com> - 4.15.1-1
 - Terminal scrolling and selection fixes, stuck modifiers, settings and battery fixes, Link resume; Tor modes and Link texts in the RPM
 

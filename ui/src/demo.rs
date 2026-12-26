@@ -59,6 +59,9 @@ pub fn state(look: Look, theme: Theme, metrics: Metrics) -> ShellState {
         position: Some(64.0),
         length: Some(104.0),
         art: None,
+        can_prev: true,
+        can_next: true,
+        can_toggle: true,
     });
     s.tray = vec![
         TrayView {
@@ -577,6 +580,7 @@ fn filesystem() -> FilesystemPanel {
         drop_target: None,
         show_dotfiles: false,
         max_visible: 30,
+        view_rows: Default::default(),
         error: None,
     }
 }

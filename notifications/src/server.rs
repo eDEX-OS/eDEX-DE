@@ -1,7 +1,7 @@
 //! D-Bus server implementing the Desktop Notifications Specification 1.2.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicU32, Ordering},
         Arc, Mutex,
@@ -24,6 +24,7 @@ use crate::store::{Notification, Urgency};
 pub const CLOSE_EXPIRED: u32 = 1;
 pub const CLOSE_DISMISSED: u32 = 2;
 pub const CLOSE_REQUESTED: u32 = 3;
+pub const CLOSE_UNDEFINED: u32 = 4;
 
 const BUS_NAME: &str = "org.freedesktop.Notifications";
 const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
@@ -36,9 +37,14 @@ pub enum ServerEvent {
 
 pub type EventSink = Arc<dyn Fn(ServerEvent) + Send + Sync>;
 
+/// Ids handed out by `Notify` that have not been reported closed yet, so `CloseNotification`
+/// can answer an unknown id with an error (spec 1.2).
+type LiveIds = Arc<Mutex<HashSet<u32>>>;
+
 struct Interface {
     sink: EventSink,
     next_id: Arc<AtomicU32>,
+    live: LiveIds,
 }
 
 fn hint_u8(hints: &HashMap<String, OwnedValue>, key: &str) -> Option<u8> {
@@ -220,12 +226,19 @@ impl Interface {
             created: Instant::now(),
             wall_time: 0,
         };
+        self.live.lock().unwrap().insert(id);
         (self.sink)(ServerEvent::New(notification));
         id
     }
 
-    fn close_notification(&self, id: u32) {
+    /// Spec 1.2: "If the notification no longer exists, an empty D-BUS Error message is sent
+    /// back."
+    fn close_notification(&self, id: u32) -> zbus::fdo::Result<()> {
+        if !self.live.lock().unwrap().contains(&id) {
+            return Err(zbus::fdo::Error::Failed(String::new()));
+        }
         (self.sink)(ServerEvent::CloseRequested(id));
+        Ok(())
     }
 
     fn get_server_information(&self) -> (&'static str, &'static str, &'static str, &'static str) {
@@ -251,6 +264,7 @@ impl Interface {
 pub struct NotificationServer {
     connection: Connection,
     _next_id: Arc<AtomicU32>,
+    live: LiveIds,
     owned: Arc<Mutex<bool>>,
 }
 
@@ -259,6 +273,7 @@ impl NotificationServer {
     /// already owns the name (we never queue behind it).
     pub fn start(sink: EventSink) -> Result<Self> {
         let next_id = Arc::new(AtomicU32::new(1));
+        let live = LiveIds::default();
         let connection = Connection::session().context("connecting to the session bus")?;
         connection
             .object_server()
@@ -267,6 +282,7 @@ impl NotificationServer {
                 Interface {
                     sink,
                     next_id: next_id.clone(),
+                    live: live.clone(),
                 },
             )
             .context("registering the notifications object")?;
@@ -276,6 +292,7 @@ impl NotificationServer {
                 Ok(Self {
                     connection,
                     _next_id: next_id,
+                    live,
                     owned: Arc::new(Mutex::new(true)),
                 })
             }
@@ -295,6 +312,7 @@ impl NotificationServer {
     }
 
     pub fn emit_closed(&self, id: u32, reason: u32) {
+        self.live.lock().unwrap().remove(&id);
         if let Ok(emitter) = self.emitter() {
             let _ = zbus::block_on(Interface::notification_closed(&emitter, id, reason));
         }
@@ -321,6 +339,28 @@ mod tests {
         sync::mpsc,
         time::Duration,
     };
+
+    #[test]
+    fn closing_an_unknown_notification_is_an_error() {
+        let (tx, rx) = mpsc::channel();
+        let sink: EventSink = Arc::new(move |e| {
+            let _ = tx.send(e);
+        });
+        let iface = Interface {
+            sink,
+            next_id: Arc::new(AtomicU32::new(1)),
+            live: LiveIds::default(),
+        };
+        assert!(iface.close_notification(42).is_err());
+        let id = iface.notify("app", 0, "", "s", "b", vec![], HashMap::new(), -1);
+        assert!(matches!(rx.try_recv(), Ok(ServerEvent::New(_))));
+        assert!(iface.close_notification(id).is_ok());
+        assert!(matches!(rx.try_recv(), Ok(ServerEvent::CloseRequested(i)) if i == id));
+        // Once reported closed (what `NotificationServer::emit_closed` does) it is unknown.
+        iface.live.lock().unwrap().remove(&id);
+        assert!(iface.close_notification(id).is_err());
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn strips_markup() {

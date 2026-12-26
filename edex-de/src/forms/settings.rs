@@ -555,20 +555,35 @@ fn ensure_monitor_draft(app: &mut App) {
     s.mon_disabled = d.disabled;
 }
 
-fn input(app: &App) -> Form {
-    let c = &app.config;
-    let layouts: Vec<String> = app
-        .sys
-        .layouts
+/// The layout picker's entries and selection. A configured layout that is not in the list
+/// (e.g. a "us,de" multi-layout) gets an extra last entry showing it, so the picker never
+/// pretends the first layout is in use; picking that entry changes nothing.
+fn layout_choices(layouts: &[system::input::LayoutInfo], current: &str) -> (Vec<String>, usize) {
+    let mut options: Vec<String> = layouts
         .iter()
         .map(|l| format!("{} — {}", l.code, l.description))
         .collect();
-    let sel = app
-        .sys
-        .layouts
-        .iter()
-        .position(|l| l.code == c.input.kb_layout)
-        .unwrap_or(0);
+    let sel = match layouts.iter().position(|l| l.code == current) {
+        Some(i) => i,
+        None => {
+            options.push(if current.is_empty() {
+                "(not set — Hyprland default)".to_string()
+            } else {
+                format!("custom: {current}")
+            });
+            options.len() - 1
+        }
+    };
+    (options, sel)
+}
+
+fn input(app: &App) -> Form {
+    let c = &app.config;
+    let (layouts, sel) = if app.sys.layouts.is_empty() {
+        (Vec::new(), 0)
+    } else {
+        layout_choices(&app.sys.layouts, &c.input.kb_layout)
+    };
     Form::default()
         .section(
             "Keyboard",
@@ -981,7 +996,7 @@ fn bluetooth(app: &App) -> Form {
     let mut form = Form::default();
     // A device asking to pair: the code shown here must match the one on the device.
     if let Some((p, at)) = &app.scratch.bt_prompt {
-        if at.elapsed() < std::time::Duration::from_secs(28) {
+        if at.elapsed() < std::time::Duration::from_secs(28) && !p.is_closed() {
             let mut v = vec![info(0, "Device", p.name.clone())];
             if let Some(code) = p.code {
                 v.push(info(
@@ -1110,11 +1125,10 @@ pub fn bt_prompt(
 /// Once a second: the discoverable countdown and an unanswered pairing request.
 pub fn bt_tick(app: &mut App) {
     let counting = app.sys.bluetooth.discoverable && app.scratch.bt_visible_until.is_some();
-    let expired = app
-        .scratch
-        .bt_prompt
-        .as_ref()
-        .is_some_and(|(_, at)| at.elapsed() >= std::time::Duration::from_secs(28));
+    let expired = app.scratch.bt_prompt.as_ref().is_some_and(|(p, at)| {
+        // Cancelled by the other device, or out of time.
+        p.is_closed() || at.elapsed() >= std::time::Duration::from_secs(28)
+    });
     if expired {
         app.scratch.bt_prompt = None;
     }
@@ -2017,16 +2031,21 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
             }
             id::KB_LAYOUT => {
                 match &ch {
+                    // Past the list: the "custom" entry for the configured value; keep it.
                     Change::Choice(i) => {
                         if let Some(l) = app.sys.layouts.get(*i) {
                             c.input.kb_layout = l.code.clone();
+                            save = true;
+                            hypr = true;
                         }
                     }
-                    Change::Text(t) => c.input.kb_layout = t.clone(),
+                    Change::Text(t) => {
+                        c.input.kb_layout = t.clone();
+                        save = true;
+                        hypr = true;
+                    }
                     _ => {}
                 }
-                save = true;
-                hypr = true;
             }
             id::KB_VARIANT => {
                 if let Some(t) = f_text(&ch) {
@@ -2764,7 +2783,26 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
 
 #[cfg(test)]
 mod bind_tests {
-    use super::{bind_action, full_name_draft, SettingsScratch};
+    use super::{bind_action, full_name_draft, layout_choices, SettingsScratch};
+
+    #[test]
+    fn layout_picker_shows_a_layout_missing_from_the_list() {
+        let l = |code: &str, d: &str| system::input::LayoutInfo {
+            code: code.into(),
+            description: d.into(),
+        };
+        let list = [l("us", "English (US)"), l("de", "German")];
+        // Listed: selected in place, no extra entry.
+        let (opts, sel) = layout_choices(&list, "de");
+        assert_eq!((opts.len(), sel), (2, 1));
+        // Multi-layout: shown as its own last entry, not as "us".
+        let (opts, sel) = layout_choices(&list, "us,de");
+        assert_eq!(opts.len(), 3);
+        assert_eq!(sel, 2);
+        assert_eq!(opts[2], "custom: us,de");
+        let (opts, sel) = layout_choices(&list, "");
+        assert_eq!((opts.len(), sel), (3, 2));
+    }
 
     #[test]
     fn full_name_draft_belongs_to_one_account() {

@@ -33,6 +33,9 @@ override_dh_auto_install:
 	install -Dm644 packaging/polkit/50-edex-greeter-power.rules debian/edex-de/usr/share/polkit-1/rules.d/50-edex-greeter-power.rules
 	install -Dm644 packaging/greeter/greeter.toml debian/edex-de/etc/edex-greeter/greeter.toml
 	install -Dm644 packaging/greetd/config.toml debian/edex-de/usr/share/edex-de/greetd/config.toml
+	# Debian/Ubuntu's greetd runs the greeter as _greetd (Arch: greeter).
+	sed -i 's/^user = "greeter"$$/user = "_greetd"/' debian/edex-de/usr/share/edex-de/greetd/config.toml
+	sed -i 's/ greeter greeter / _greetd _greetd /' debian/edex-de/usr/share/edex-de/greetd/edex-greeter.tmpfiles
 	install -dm755 debian/edex-de/usr/share/edex-de/themes debian/edex-de/usr/share/edex-de/hypr debian/edex-de/usr/share/edex-de/backgrounds
 	install -m644 themes/*.toml debian/edex-de/usr/share/edex-de/themes/
 	cp -r share/hypr/. debian/edex-de/usr/share/edex-de/hypr/
@@ -51,6 +54,9 @@ override_dh_auto_install:
 	install -Dm644 -t debian/edex-de/usr/share/edex-de/tor packaging/tor/torrc packaging/tor/transparent.nft packaging/tor/snowflake-bridges.conf
 	install -Dm644 -t debian/edex-de/usr/lib/systemd/system packaging/tor/edex-tor.service packaging/tor/edex-tor-mode.service
 	install -Dm644 packaging/tor/edex-de-tor.tmpfiles debian/edex-de/usr/lib/tmpfiles.d/edex-de-tor.conf
+	# Debian's tor package runs tor as debian-tor (Arch: tor); edex-tor-mode reads the torrc's User line.
+	sed -i 's/^User tor$$/User debian-tor/' debian/edex-de/usr/share/edex-de/tor/torrc
+	sed -i 's/ tor tor / debian-tor debian-tor /; s/ root tor / root debian-tor /' debian/edex-de/usr/lib/tmpfiles.d/edex-de-tor.conf
 	install -Dm644 packaging/tor/50-edex-de-tor.rules debian/edex-de/usr/share/polkit-1/rules.d/50-edex-de-tor.rules
 
 # Nothing is enabled or started on install (same as the AUR package): edex-brave-policy.path is

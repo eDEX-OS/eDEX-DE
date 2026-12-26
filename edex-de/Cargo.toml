@@ -14,6 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 zbus = { workspace = true }
+# The Bluetooth agent waits for the answer without blocking its D-Bus connection.
+async-io = { workspace = true }
 platform = { path = "../platform" }
 renderer = { path = "../renderer" }
 ui = { path = "../ui" }
