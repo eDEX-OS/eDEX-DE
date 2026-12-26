@@ -666,3 +666,58 @@ fn failures_read_grant_and_reauth() {
     let f = Fail::from(&aetheris_client::Error::Unauthorized, false);
     assert!(!f.grant);
 }
+
+fn audit_rows(ts: &[f64]) -> Value {
+    json!({ "rows": ts.iter().map(|t| json!({"ts": t, "action": "x"})).collect::<Vec<_>>() })
+}
+
+fn audit_ts(m: &Model) -> Vec<f64> {
+    m.audit
+        .ready()
+        .and_then(|v| v.get("rows"))
+        .and_then(Value::as_array)
+        .map(|r| r.iter().filter_map(|x| x["ts"].as_f64()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn an_older_audit_page_for_a_replaced_load_is_dropped() {
+    let mut m = Model {
+        audit_gen: 1,
+        ..Default::default()
+    };
+    m.audit_result(1, false, Ok(audit_rows(&[30.0, 20.0])));
+    assert_eq!(audit_ts(&m), vec![30.0, 20.0]);
+    // "Older" was asked for under load 1, then the filter changed (load 2) and its answer came
+    // first: the late older page of the old filter must not land under the new rows.
+    m.audit_gen = 2;
+    m.audit_result(2, false, Ok(audit_rows(&[25.0])));
+    m.audit_result(1, true, Ok(audit_rows(&[10.0, 5.0])));
+    assert_eq!(audit_ts(&m), vec![25.0]);
+    // The current load's older page appends once and frees the button.
+    m.audit_older_busy = true;
+    m.audit_result(2, true, Ok(audit_rows(&[15.0])));
+    assert_eq!(audit_ts(&m), vec![25.0, 15.0]);
+    assert!(!m.audit_older_busy && !m.audit_more);
+    // An older page arriving while a fresh load is still loading is dropped too.
+    m.audit = Load::Loading;
+    m.audit_result(2, true, Ok(audit_rows(&[1.0])));
+    assert_eq!(m.audit, Load::Loading);
+}
+
+#[test]
+fn taking_owner_settings_from_this_desktop_asks_first() {
+    let mut m = model();
+    m.me = Some((3, "nullsector".into()));
+    let off = Change::Toggle(false);
+    assert!(m.needs_confirm(&Action::Grant(3, "admin"), &off));
+    assert!(confirm_text(&m, &Action::Grant(3, "admin")).contains("passkey"));
+    // Other scopes, other devices and switching it on go straight through.
+    assert!(!m.needs_confirm(&Action::Grant(3, "exec"), &off));
+    assert!(!m.needs_confirm(&Action::Grant(4, "admin"), &off));
+    assert!(!m.needs_confirm(&Action::Grant(3, "admin"), &Change::Toggle(true)));
+    assert!(m.needs_confirm(&Action::Unpair(4), &Change::Button));
+    // Unpairing this desktop says so.
+    assert!(confirm_text(&m, &Action::Unpair(3)).contains("this desktop"));
+    assert!(!confirm_text(&m, &Action::Unpair(4)).contains("this desktop"));
+}
