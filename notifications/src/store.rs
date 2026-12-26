@@ -8,6 +8,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::image::NotifImage;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 pub enum Urgency {
     Low = 0,
@@ -44,6 +46,8 @@ pub struct Notification {
     /// `resident` hint: stays on screen after one of its actions is invoked.
     pub resident: bool,
     pub desktop_entry: Option<String>,
+    /// Image to draw on the toast (from the image hints or `app_icon`).
+    pub image: Option<NotifImage>,
     pub created: Instant,
     pub wall_time: u64,
 }
@@ -56,6 +60,14 @@ pub struct HistoryEntry {
     pub body: String,
     pub urgency: Urgency,
     pub time: u64,
+    /// The notification's image. Paths and icon names are saved with the history; inline
+    /// pixels only live for this session.
+    #[serde(default, skip_serializing_if = "not_saved")]
+    pub image: Option<NotifImage>,
+}
+
+fn not_saved(image: &Option<NotifImage>) -> bool {
+    image.as_ref().is_none_or(NotifImage::is_raw)
 }
 
 pub struct NotificationStore {
@@ -142,6 +154,7 @@ impl NotificationStore {
                 body: n.body.clone(),
                 urgency: n.urgency,
                 time: n.wall_time,
+                image: n.image.clone(),
             });
             while self.history.len() > self.history_limit {
                 self.history.pop_back();
@@ -294,6 +307,7 @@ mod tests {
             transient: false,
             resident: false,
             desktop_entry: None,
+            image: None,
             created: Instant::now(),
             wall_time: 0,
         }
@@ -412,6 +426,7 @@ mod tests {
             body: String::new(),
             urgency: Urgency::Normal,
             time: 0,
+            image: None,
         });
         s.push(n(1, "new", Urgency::Normal, None));
         assert_eq!(s.history.len(), 2);
@@ -443,7 +458,34 @@ mod tests {
             body: String::new(),
             urgency: Urgency::Normal,
             time: 0,
+            image: None,
         });
         assert_eq!(fresh.local_id(base), base + 1);
+    }
+
+    #[test]
+    fn history_saves_image_refs_but_not_pixels() {
+        use crate::image::{raw_to_rgba, NotifImage};
+        let dir = std::env::temp_dir().join(format!("edex-notif-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.json");
+        let mut s = NotificationStore::default();
+        let mut a = n(1, "a", Urgency::Normal, None);
+        a.image = Some(NotifImage::Ref("dialog-information".into()));
+        let mut b = n(2, "b", Urgency::Normal, None);
+        b.image = raw_to_rgba(1, 1, 3, false, 8, 3, &[1, 2, 3]).map(NotifImage::Raw);
+        s.push(a);
+        s.push(b);
+        assert!(s.history[0].image.as_ref().is_some_and(NotifImage::is_raw));
+        s.save_history(&path);
+        let mut loaded = NotificationStore::default();
+        loaded.load_history(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(loaded.history.len(), 2);
+        assert_eq!(loaded.history[0].image, None);
+        assert_eq!(
+            loaded.history[1].image,
+            Some(NotifImage::Ref("dialog-information".into()))
+        );
     }
 }

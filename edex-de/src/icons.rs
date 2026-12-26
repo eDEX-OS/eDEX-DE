@@ -26,6 +26,9 @@ pub enum IconSource {
     Url(String),
 }
 
+/// Icon themes searched for named icons, before their parents and hicolor.
+pub const ICON_THEMES: &[&str] = &["Papirus-Dark", "breeze-dark", "Adwaita"];
+
 /// Requests icons once per key; a single worker thread does the lookups.
 pub struct IconLoader {
     tx: mpsc::Sender<(String, IconSource, u32)>,
@@ -71,9 +74,7 @@ fn load(src: &IconSource, size: u32) -> Option<ImageData> {
                 .find(|p| p.exists());
             match direct {
                 Some(p) => p,
-                None => {
-                    launcher::lookup_icon(name, size, &["Papirus-Dark", "breeze-dark", "Adwaita"])?
-                }
+                None => launcher::lookup_icon(name, size, ICON_THEMES)?,
             }
         }
     };

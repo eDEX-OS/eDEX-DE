@@ -31,7 +31,7 @@ const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
 
 #[derive(Clone, Debug)]
 pub enum ServerEvent {
-    New(Notification),
+    New(Box<Notification>),
     CloseRequested(u32),
 }
 
@@ -177,7 +177,15 @@ fn decode_entities(s: &str) -> String {
 #[interface(name = "org.freedesktop.Notifications")]
 impl Interface {
     fn get_capabilities(&self) -> Vec<&'static str> {
-        vec!["body", "body-markup", "actions", "persistence"]
+        // "icon-static": one frame of the notification image is drawn on the toast and in the
+        // history. Not "body-images": `<img>` in the body is stripped, not drawn.
+        vec![
+            "body",
+            "body-markup",
+            "actions",
+            "persistence",
+            "icon-static",
+        ]
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -223,11 +231,12 @@ impl Interface {
             transient: hint_bool(&hints, "transient").unwrap_or(false),
             resident: hint_bool(&hints, "resident").unwrap_or(false),
             desktop_entry: hint_str(&hints, "desktop-entry"),
+            image: crate::image::from_hints(&hints, app_icon),
             created: Instant::now(),
             wall_time: 0,
         };
         self.live.lock().unwrap().insert(id);
-        (self.sink)(ServerEvent::New(notification));
+        (self.sink)(ServerEvent::New(Box::new(notification)));
         id
     }
 
@@ -360,6 +369,39 @@ mod tests {
         iface.live.lock().unwrap().remove(&id);
         assert!(iface.close_notification(id).is_err());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn notify_picks_up_the_image_and_capabilities_say_so() {
+        let (tx, rx) = mpsc::channel();
+        let sink: EventSink = Arc::new(move |e| {
+            let _ = tx.send(e);
+        });
+        let iface = Interface {
+            sink,
+            next_id: Arc::new(AtomicU32::new(1)),
+            live: LiveIds::default(),
+        };
+        let caps = iface.get_capabilities();
+        assert!(caps.contains(&"icon-static"));
+        assert!(!caps.contains(&"body-images"));
+        iface.notify(
+            "app",
+            0,
+            "mail-unread",
+            "s",
+            "b",
+            vec![],
+            HashMap::new(),
+            -1,
+        );
+        let Ok(ServerEvent::New(n)) = rx.try_recv() else {
+            panic!("no notification");
+        };
+        assert_eq!(
+            n.image,
+            Some(crate::image::NotifImage::Ref("mail-unread".into()))
+        );
     }
 
     #[test]

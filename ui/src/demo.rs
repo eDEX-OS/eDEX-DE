@@ -413,6 +413,7 @@ fn notifications() -> NotificationsView {
         body: body.into(),
         time: time.into(),
         urgency,
+        image: None,
     };
     NotificationsView {
         rows: vec![

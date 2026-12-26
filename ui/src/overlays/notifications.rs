@@ -128,9 +128,23 @@ pub fn draw_list(ctx: &mut Ctx, inner: Rect, state: &ShellState) {
             if urgent { t.error } else { t.border },
         );
         ctx.hits.push(r, HitTarget::OverlayItem(HIT_ROW + i as u32));
+        // The notification image on the left; the text moves over when there is one.
+        let tx = match row.image.as_ref().and_then(|k| state.icons.get(k)) {
+            Some(img) => {
+                let d = (r.h - 8.0).clamp(16.0, 40.0);
+                ctx.scene.image(
+                    Rect::new(r.x + 10.0, r.y + (r.h - d) / 2.0, d, d),
+                    img,
+                    crate::scene::ImageOptions::icon(),
+                );
+                r.x + 10.0 + d + 10.0
+            }
+            None => r.x + 10.0,
+        };
+        let tw = r.right() - 10.0 - tx;
         let s = ctx.small();
         ctx.scene.text_bold(
-            Rect::new(r.x + 10.0, r.y + 4.0, r.w * 0.6, line),
+            Rect::new(tx, r.y + 4.0, tw * 0.6, line),
             s,
             t.border,
             Align::Left,
@@ -144,12 +158,12 @@ pub fn draw_list(ctx: &mut Ctx, inner: Rect, state: &ShellState) {
             row.time.clone(),
         );
         ctx.label(
-            Rect::new(r.x + 10.0, r.y + 4.0 + line, r.w - 20.0, line),
+            Rect::new(tx, r.y + 4.0 + line, tw, line),
             &row.summary,
             t.text_primary,
         );
         ctx.label_small(
-            Rect::new(r.x + 10.0, r.y + 4.0 + line * 2.0, r.w - 20.0, line),
+            Rect::new(tx, r.y + 4.0 + line * 2.0, tw, line),
             &row.body,
             t.text_secondary,
         );
@@ -176,6 +190,7 @@ mod tests {
             body: String::new(),
             time: String::new(),
             urgency: 1,
+            image: None,
         };
         // Id 3 today and an older id 3 from before a restart.
         state.notifications.rows = vec![row(3, "new"), row(5, "other"), row(3, "old")];
@@ -188,5 +203,36 @@ mod tests {
         assert_eq!(row_of_hit(HIT_ROW + 3, 3), None);
         assert_eq!(row_of_hit(HIT_CLEAR_ALL, 3), None);
         assert_eq!(row_of_hit(7, 3), None);
+    }
+
+    #[test]
+    fn history_row_image_is_drawn_before_the_text() {
+        let mut state = ShellState::new(builtin_tron(), Metrics::default());
+        state.overlay = Some(OverlayKind::Notifications);
+        let img = std::sync::Arc::new(crate::scene::ImageData::new(1, 1, vec![255u8; 4]));
+        state.icons.insert("notif:9".into(), img);
+        state.notifications.rows = vec![NotificationRow {
+            id: 9,
+            app: "mail".into(),
+            summary: "hello there".into(),
+            body: String::new(),
+            time: String::new(),
+            urgency: 1,
+            image: Some("notif:9".into()),
+        }];
+        let r = crate::shell::render_overlay(&state, 1920.0, 1080.0).unwrap();
+        assert_eq!(r.scene.images.len(), 1);
+        let pic = r.scene.images[0].rect;
+        let summary = r
+            .scene
+            .texts
+            .iter()
+            .find(|t| t.spans.iter().any(|s| s.text.contains("hello")))
+            .unwrap();
+        assert!(summary.bounds.x >= pic.right());
+        // An image key that is not loaded draws nothing and keeps the plain layout.
+        state.icons.clear();
+        let r = crate::shell::render_overlay(&state, 1920.0, 1080.0).unwrap();
+        assert!(r.scene.images.is_empty());
     }
 }
