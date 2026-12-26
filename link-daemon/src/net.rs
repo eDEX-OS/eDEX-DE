@@ -306,6 +306,16 @@ pub async fn advertise_mdns(
     }
 }
 
+/// Container, VM and bridge interfaces (and plain tun/tap): the phone can't reach them, and it
+/// tries each advertised address for 4 s before falling back to the relay. Tailscale (its own
+/// `tailscale*` tun) is announced separately as `tailnet`.
+fn virtual_iface(name: &str) -> bool {
+    const PREFIXES: [&str; 11] = [
+        "docker", "br-", "veth", "virbr", "vmnet", "lxc", "podman", "cni", "flannel", "tun", "tap",
+    ];
+    PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
 pub fn local_candidates(port: u16) -> LinkCandidates {
     let mut c = LinkCandidates::default();
     let out = std::process::Command::new("ip")
@@ -316,7 +326,11 @@ pub fn local_candidates(port: u16) -> LinkCandidates {
             for iface in v.as_array().into_iter().flatten() {
                 let name = iface["ifname"].as_str().unwrap_or_default();
                 // p2p-* interfaces are Wi-Fi Direct groups (announced as `p2p`, not `lan`).
-                if name == "lo" || name.starts_with("p2p-") || iface["operstate"] == "DOWN" {
+                if name == "lo"
+                    || name.starts_with("p2p-")
+                    || virtual_iface(name)
+                    || iface["operstate"] == "DOWN"
+                {
                     continue;
                 }
                 for a in iface["addr_info"].as_array().into_iter().flatten() {
@@ -363,6 +377,28 @@ pub fn local_candidates(port: u16) -> LinkCandidates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_interfaces_are_not_candidates() {
+        for name in [
+            "docker0",
+            "br-3f2a1b",
+            "veth12ab",
+            "virbr0",
+            "vmnet8",
+            "lxcbr0",
+            "podman0",
+            "cni0",
+            "flannel.1",
+            "tun0",
+            "tap0",
+        ] {
+            assert!(virtual_iface(name), "{name}");
+        }
+        for name in ["wlan0", "wlp2s0", "eth0", "enp3s0", "tailscale0", "wg0"] {
+            assert!(!virtual_iface(name), "{name}");
+        }
+    }
 
     #[test]
     fn tailnet_ranges() {
