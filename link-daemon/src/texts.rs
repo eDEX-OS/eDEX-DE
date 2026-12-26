@@ -269,6 +269,13 @@ async fn on_event(
             emit("texts.state", st.clone());
         }
         "message" => emit("texts.message", json!({"message": v["message"]})),
+        // The sidecar's connection to Google stopped for good (credentials rejected, signed out
+        // of the Google account): libgm does not reconnect, so the link is down until a re-pair.
+        "error" if v["fatal"] == true => {
+            let mut s = state.lock().await;
+            s["connected"] = json!(false);
+            emit("texts.state", s.clone());
+        }
         "settings" | "hello" => {}
         _ => {}
     }
@@ -359,5 +366,42 @@ for line in sys.stdin:
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(store.load().as_deref(), Some(r#"{"refreshed":true}"#));
         assert_eq!(t.status().await["connected"], true);
+    }
+
+    /// A fatal listen error (Google rejected the session) marks texts disconnected.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fatal_error_marks_disconnected() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("fake-gm");
+        std::fs::write(
+            &bin,
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    r = json.loads(line)
+    if r["cmd"] == "load":
+        print(json.dumps({"event": "ready", "conversations": 0}), flush=True)
+        print(json.dumps({"event": "error", "error": "listen: 401", "fatal": True}), flush=True)
+"#,
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let store = Arc::new(Mem(std::sync::Mutex::new(Some(r#"{"old": true}"#.into()))));
+        let (events, mut rx) = broadcast::channel(64);
+        let t = Texts::start(bin, store, events);
+        let mut states = vec![];
+        while let Ok(Ok(e)) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+            let e: Value = serde_json::from_str(&e).unwrap();
+            if e["event"] == "texts.state" {
+                states.push(e["connected"].clone());
+            }
+            if e["event"] == "texts.error" {
+                break;
+            }
+        }
+        assert_eq!(states, vec![json!(true), json!(false)]);
+        assert_eq!(t.status().await["connected"], false);
+        assert_eq!(t.status().await["paired"], true);
     }
 }
