@@ -807,4 +807,105 @@ mod tests {
             .count();
         assert_eq!(starts, 1);
     }
+
+    fn many_users(n: usize) -> Vec<User> {
+        (0..n)
+            .map(|i| User {
+                name: format!("user{i}"),
+                real_name: format!("User {i}"),
+                uid: 1000 + i as u32,
+            })
+            .collect()
+    }
+
+    fn rect_of(r: &screen::Rendered, id: u32) -> ::ui::geometry::Rect {
+        r.hits
+            .rect_of(::ui::HitTarget::OverlayItem(id))
+            .unwrap_or_else(|| panic!("no hit region {id}"))
+    }
+
+    #[test]
+    fn login_button_stays_inside_the_panel_with_a_full_user_list() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 1..=6 {
+            let (mut g, _rx) = greeter(None, dir.path().join("state.toml"));
+            g.users = many_users(n);
+            g.phase = Phase::PickUser;
+            let r = screen::render(&g, 1920.0, 1080.0);
+            let submit = rect_of(&r, screen::HIT_SUBMIT);
+            assert!(
+                submit.bottom() <= r.panel.bottom() - 6.0,
+                "{n} users: LOG IN ends at {} below the panel bottom {}",
+                submit.bottom(),
+                r.panel.bottom()
+            );
+        }
+    }
+
+    #[test]
+    fn short_screen_keeps_the_panel_clear_of_the_power_buttons() {
+        let dir = tempfile::tempdir().unwrap();
+        // 1920x1080 at scale 2, 1280x720 at 1.5 style and a plain 1024x600 netbook panel.
+        for (w, h) in [
+            (960.0, 540.0),
+            (1280.0, 720.0),
+            (1024.0, 600.0),
+            (800.0, 480.0),
+        ] {
+            let (mut g, _rx) = greeter(None, dir.path().join("state.toml"));
+            g.users = many_users(4);
+            g.user_idx = 3;
+            g.phase = Phase::PickUser;
+            let r = screen::render(&g, w, h);
+            // Fewer rows may show, but the selected user is always one of them.
+            rect_of(&r, screen::HIT_USER + 3);
+            let submit = rect_of(&r, screen::HIT_SUBMIT);
+            let power = rect_of(&r, screen::HIT_SUSPEND);
+            assert!(
+                r.panel.bottom() <= power.y,
+                "{w}x{h}: panel bottom {} overlaps the power buttons at {}",
+                r.panel.bottom(),
+                power.y
+            );
+            // The LOG IN button is reachable: the topmost hit at its centre is itself.
+            let (cx, cy) = (submit.x + submit.w / 2.0, submit.y + submit.h / 2.0);
+            assert_eq!(
+                r.hits.resolve(cx, cy),
+                ::ui::HitTarget::OverlayItem(screen::HIT_SUBMIT),
+                "{w}x{h}"
+            );
+        }
+    }
+
+    #[test]
+    fn long_names_are_cut_with_an_ellipsis() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut g, _rx) = greeter(None, dir.path().join("state.toml"));
+        g.phase = Phase::PickUser;
+        g.users = vec![User {
+            name: "a-very-long-login-name-for-a-service-account".into(),
+            real_name: "Maximilian Alexander von Hohenzollern-Sigmaringen".into(),
+            uid: 1000,
+        }];
+        g.sessions = vec![Session {
+            id: "long".into(),
+            name: "An Extremely Long Desktop Session Name From A Third Party Package".into(),
+            exec: vec!["true".into()],
+            x11: false,
+        }];
+        let r = screen::render(&g, 1920.0, 1080.0);
+        let texts: Vec<String> = r
+            .scene
+            .texts
+            .iter()
+            .map(|t| t.spans.iter().map(|s| s.text.as_str()).collect())
+            .collect();
+        for start in ["Maximilian", "a-very-long", "An Extremely"] {
+            let t = texts
+                .iter()
+                .find(|t| t.starts_with(start))
+                .unwrap_or_else(|| panic!("{start} not drawn"));
+            assert!(t.ends_with('…'), "{t:?} is not shortened");
+        }
+    }
 }
