@@ -203,6 +203,7 @@ fn notify(app: &mut App, platform: &mut Platform<AppEvent>, source: &str, title:
         transient: false,
         resident: false,
         desktop_entry: None,
+        image: None,
         created: Instant::now(),
         wall_time: 0,
     });

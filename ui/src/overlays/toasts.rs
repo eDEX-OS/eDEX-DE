@@ -1,11 +1,11 @@
 //! Toast notifications and the volume/brightness OSD, drawn on the toast surface.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use crate::{
     geometry::{with_alpha, Rect},
     hit::HitTarget,
-    scene::Align,
+    scene::{Align, ImageData, ImageOptions},
     state::ShellState,
     widgets::Ctx,
 };
@@ -32,14 +32,29 @@ pub fn required_height(state: &ShellState, line: f32) -> f32 {
     h + 8.0
 }
 
-/// Body layout: (wrapped line count, line height) for the toast body in the small font.
-fn body_layout(body: &str, metrics: &crate::layout::Metrics) -> (usize, f32) {
+/// Side of the notification image on a toast (logical pixels).
+fn image_side(line: f32) -> f32 {
+    (line * 2.0).round().clamp(32.0, 48.0)
+}
+
+/// Left offset of the toast's text from the card's edge: past the image when there is one.
+fn text_inset(toast: &crate::state::ToastView, line: f32) -> f32 {
+    if toast.image.is_some() {
+        12.0 + image_side(line) + 10.0
+    } else {
+        12.0
+    }
+}
+
+/// Body layout: (wrapped line count, line height) for the toast body in the small font,
+/// wrapped to `width`.
+fn body_layout(body: &str, metrics: &crate::layout::Metrics, width: f32) -> (usize, f32) {
     if body.trim().is_empty() {
         return (0, 0.0);
     }
     let small = (metrics.ui_font * 0.85).round();
     let cw = crate::widgets::char_w(metrics) * small / metrics.ui_font.max(1.0);
-    let cols = ((TOAST_W - 24.0) / cw.max(1.0)).floor().max(10.0) as usize;
+    let cols = (width / cw.max(1.0)).floor().max(10.0) as usize;
     let mut lines = 0;
     for para in body.lines() {
         let mut col = 0;
@@ -62,14 +77,19 @@ fn toast_height(
     metrics: &crate::layout::Metrics,
     line: f32,
 ) -> f32 {
-    let (n, lh) = body_layout(&toast.body, metrics);
+    let inset = text_inset(toast, line);
+    let (n, lh) = body_layout(&toast.body, metrics, TOAST_W - inset - 12.0);
     let actions = if toast.actions.is_empty() {
         0.0
     } else {
         line * 1.4 + 10.0
     };
-    // app name + summary, body, actions, padding
-    6.0 + line * 2.0 + 4.0 + n as f32 * lh + actions + 10.0
+    // app name + summary, body (at least as tall as the image), actions, padding
+    let mut text = 6.0 + line * 2.0 + 4.0 + n as f32 * lh;
+    if toast.image.is_some() {
+        text = text.max(8.0 + image_side(line) + 4.0);
+    }
+    text + actions + 10.0
 }
 
 pub fn draw(ctx: &mut Ctx, area: Rect, state: &ShellState) {
@@ -138,7 +158,8 @@ pub fn draw(ctx: &mut Ctx, area: Rect, state: &ShellState) {
     for (toast, p, leaving) in list {
         let mark = ctx.scene.mark();
         let hits_before = ctx.hits.len();
-        let h = draw_toast(ctx, toast, x, y);
+        let image = toast.image.as_ref().and_then(|k| state.icons.get(k));
+        let h = draw_toast(ctx, toast, image, x, y);
         if leaving {
             ctx.hits.truncate(hits_before);
         }
@@ -148,7 +169,13 @@ pub fn draw(ctx: &mut Ctx, area: Rect, state: &ShellState) {
 }
 
 /// Draw one toast with its top-left at (`x`, `y`); returns its height.
-fn draw_toast(ctx: &mut Ctx, toast: &crate::state::ToastView, x: f32, y: f32) -> f32 {
+fn draw_toast(
+    ctx: &mut Ctx,
+    toast: &crate::state::ToastView,
+    image: Option<&Arc<ImageData>>,
+    x: f32,
+    y: f32,
+) -> f32 {
     let t = ctx.theme;
     let line = ctx.line();
     let h = toast_height(toast, ctx.metrics, line);
@@ -161,9 +188,18 @@ fn draw_toast(ctx: &mut Ctx, toast: &crate::state::ToastView, x: f32, y: f32) ->
     ctx.scene.panel(r, t.panel_bg, accent, 1.0, 0.4);
     ctx.scene.fill(Rect::new(r.x, r.y, 3.0, r.h), accent);
     ctx.hits.push(r, HitTarget::Toast(toast.id));
+    let inset = text_inset(toast, line);
+    if let Some(img) = image {
+        let d = image_side(line);
+        ctx.scene.image(
+            Rect::new(r.x + 12.0, r.y + 8.0, d, d),
+            img,
+            ImageOptions::icon(),
+        );
+    }
     let s = ctx.small();
     ctx.scene.text_bold(
-        Rect::new(r.x + 12.0, r.y + 6.0, r.w - 40.0, line),
+        Rect::new(r.x + inset, r.y + 6.0, r.w - inset - 28.0, line),
         s,
         accent,
         Align::Left,
@@ -174,23 +210,26 @@ fn draw_toast(ctx: &mut Ctx, toast: &crate::state::ToastView, x: f32, y: f32) ->
         .text_aligned(close, ctx.metrics.ui_font, t.text_dim, Align::Center, "×");
     ctx.hits.push(close, HitTarget::Toast(toast.id));
     ctx.scene.text_bold(
-        Rect::new(r.x + 12.0, r.y + 6.0 + line, r.w - 24.0, line),
+        Rect::new(r.x + inset, r.y + 6.0 + line, r.w - inset - 12.0, line),
         ctx.metrics.ui_font,
         t.text_primary,
         Align::Left,
         toast.summary.clone(),
     );
     let mut by = r.y + 6.0 + line * 2.0 + 4.0;
-    let (n, lh) = body_layout(&toast.body, ctx.metrics);
+    let (n, lh) = body_layout(&toast.body, ctx.metrics, r.w - inset - 12.0);
     if n > 0 {
         let body_h = n as f32 * lh;
         ctx.scene.paragraph(
-            Rect::new(r.x + 12.0, by, r.w - 24.0, body_h),
+            Rect::new(r.x + inset, by, r.w - inset - 12.0, body_h),
             s,
             t.text_secondary,
             toast.body.clone(),
         );
         by += body_h;
+    }
+    if toast.image.is_some() {
+        by = by.max(r.y + 8.0 + image_side(line) + 4.0);
     }
     if !toast.actions.is_empty() {
         let mut ax = r.x + 12.0;
@@ -317,6 +356,7 @@ mod tests {
             urgency: 1,
             progress: 0.0,
             actions,
+            image: None,
         }
     }
 
@@ -372,5 +412,34 @@ mod tests {
             .any(|t| t.spans.iter().any(|s| s.text == "summary")));
         // Leaving toasts are not clickable.
         assert!(r.hits.rect_of(HitTarget::Toast(3)).is_none());
+    }
+
+    #[test]
+    fn toast_image_is_drawn_left_of_the_text() {
+        let mut state = ShellState::new(builtin_tron(), Metrics::default());
+        state.animations = false;
+        let img = Arc::new(ImageData::new(2, 2, vec![255u8; 16]));
+        state.icons.insert("notif:1".into(), img.clone());
+        let mut with = toast(1, Vec::new());
+        with.image = Some("notif:1".into());
+        state.toasts = vec![with.clone()];
+        let r = crate::shell::render_toasts(&state, 400.0, 300.0).expect("drawn");
+        assert_eq!(r.scene.images.len(), 1);
+        let pic = r.scene.images[0].rect;
+        assert!((32.0..=48.0).contains(&pic.w) && pic.w == pic.h);
+        let summary = r
+            .scene
+            .texts
+            .iter()
+            .find(|t| t.spans.iter().any(|s| s.text == "summary"))
+            .unwrap();
+        assert!(summary.bounds.x >= pic.right(), "text overlaps the image");
+        let card = r.hits.rect_of(HitTarget::Toast(1)).unwrap();
+        assert!(pic.bottom() <= card.bottom());
+
+        // Without the image the text starts at the usual inset and nothing is drawn.
+        state.toasts = vec![toast(1, Vec::new())];
+        let plain = crate::shell::render_toasts(&state, 400.0, 300.0).unwrap();
+        assert!(plain.scene.images.is_empty());
     }
 }

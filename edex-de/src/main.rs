@@ -18,6 +18,7 @@ mod input;
 mod ipc_handler;
 mod link;
 mod notes;
+mod notif_image;
 mod overlays;
 mod panels;
 mod popover;

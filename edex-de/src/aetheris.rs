@@ -1039,6 +1039,7 @@ fn deliver(app: &mut App, platform: &mut Platform<AppEvent>, t: PendingToast, ho
         transient: false,
         resident: false,
         desktop_entry: None,
+        image: None,
         created: Instant::now(),
         wall_time: 0,
     };
@@ -2026,6 +2027,7 @@ mod tests {
             transient: false,
             resident: false,
             desktop_entry: None,
+            image: None,
             created: Instant::now(),
             wall_time: 0,
         };

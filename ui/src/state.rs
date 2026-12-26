@@ -910,6 +910,8 @@ pub struct ToastView {
     pub urgency: u8,
     pub progress: f32,
     pub actions: Vec<(String, String)>,
+    /// Key of the notification image in `ShellState::icons`, set once it is loaded.
+    pub image: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -928,6 +930,8 @@ pub struct NotificationRow {
     pub body: String,
     pub time: String,
     pub urgency: u8,
+    /// Key of the notification image in `ShellState::icons`, set once it is loaded.
+    pub image: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
