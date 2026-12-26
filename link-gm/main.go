@@ -64,8 +64,11 @@ type sidecar struct {
 	sims []*gmproto.SIMCard
 	// a Google pairing is waiting for a BotGuard token (pair_google retry)
 	attestPending bool
-	ctx           context.Context
-	cancel        context.CancelFunc
+	// message ids already announced, so a status change (delivered, read on the phone) or a
+	// replay after a reconnect does not notify again
+	seen   *seenSet
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func (s *sidecar) newClient(auth *libgm.AuthData) {
@@ -103,18 +106,67 @@ func (s *sidecar) onEvent(evt any) {
 		}
 		emit("settings", "", map[string]any{"own_numbers": own, "sims": len(e.GetSIMCards())})
 	case *libgm.WrappedMessage:
-		emit("message", "", map[string]any{"message": messageJSON(e.Message)})
+		m := messageJSON(e.Message)
+		s.mu.Lock()
+		m["notify"] = s.seen.shouldNotify(e.Message, e.IsOld)
+		s.mu.Unlock()
+		emit("message", "", map[string]any{"message": m})
 	case *events.PhoneNotResponding:
 		emit("phone", "", map[string]any{"responding": false})
 	case *events.PhoneRespondingAgain:
 		emit("phone", "", map[string]any{"responding": true})
 	case *events.ListenFatalError:
 		emit("error", "", map[string]any{"error": "listen: " + e.Error.Error(), "fatal": true})
+	case *events.GaiaLoggedOut:
+		emit("error", "", map[string]any{"error": "signed out of the Google account; pair again", "fatal": true})
 	case *gmproto.RevokePairData:
 		emit("unpaired", "", map[string]any{"by": "phone"})
 	default:
 		s.log.Debug().Type("type", evt).Msg("event")
 	}
+}
+
+// seenSet remembers the last max message ids (oldest forgotten first).
+type seenSet struct {
+	ids   map[string]struct{}
+	order []string
+	max   int
+}
+
+func newSeenSet(max int) *seenSet {
+	return &seenSet{ids: make(map[string]struct{}, max), max: max}
+}
+
+// add records id and reports whether it was new.
+func (s *seenSet) add(id string) bool {
+	if _, ok := s.ids[id]; ok {
+		return false
+	}
+	if len(s.order) >= s.max {
+		delete(s.ids, s.order[0])
+		s.order = s.order[1:]
+	}
+	s.ids[id] = struct{}{}
+	s.order = append(s.order, id)
+	return true
+}
+
+// shouldNotify: only the first event of an incoming message that is not a replay of an old,
+// already delivered event and has not been read on the phone yet. Google sends a message again
+// on every status change, and replays unacknowledged events whenever the long poll restarts.
+func (s *seenSet) shouldNotify(m *gmproto.Message, old bool) bool {
+	id := m.GetMessageID()
+	if id == "" {
+		return !old && !m.GetSenderParticipant().GetIsMe()
+	}
+	isNew := s.add(id)
+	if old || m.GetSenderParticipant().GetIsMe() {
+		return false
+	}
+	if m.GetMessageStatus().GetStatus() == gmproto.MessageStatusType_INCOMING_DISPLAYED {
+		return false
+	}
+	return isNew
 }
 
 func messageJSON(m *gmproto.Message) map[string]any {
@@ -358,8 +410,12 @@ func (s *sidecar) send(id, conv, to, text string) {
 	} else {
 		c, err = s.cli.GetConversation(s.ctx, conv)
 	}
-	if err != nil || c == nil {
+	if err != nil {
 		emit("sent", id, map[string]any{"ok": false, "error": fmt.Sprintf("conversation: %v", err)})
+		return
+	}
+	if c == nil {
+		emit("sent", id, map[string]any{"ok": false, "error": "conversation: Google found no conversation for that number"})
 		return
 	}
 	tmp := "tmp_" + uuid.NewString()[:12]
@@ -403,7 +459,7 @@ func main() {
 	if os.Getenv("EDEX_LINK_GM_DEBUG") != "" {
 		level = zerolog.DebugLevel
 	}
-	s := &sidecar{log: zerolog.New(os.Stderr).Level(level).With().Timestamp().Logger()}
+	s := &sidecar{log: zerolog.New(os.Stderr).Level(level).With().Timestamp().Logger(), seen: newSeenSet(2048)}
 	s.ctx, s.cancel = context.WithCancel(s.log.WithContext(context.Background()))
 	emit("hello", "", map[string]any{"version": "0.1.0", "libgm": "v0.2612.0"})
 	in := bufio.NewScanner(os.Stdin)

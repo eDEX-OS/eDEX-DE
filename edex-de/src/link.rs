@@ -343,12 +343,14 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
                     None => app.state.link.messages.push(msg),
                 }
             }
-            // A message already read on the phone (a repeat after a reconnect) needs no toast.
+            // A message already read on the phone (a repeat after a reconnect) needs no toast;
+            // `notify` (from the sidecar) is false for status changes and replays.
             let unread = m["status"] != "INCOMING_DISPLAYED";
             if !from_me
                 && !text.is_empty()
                 && seen.is_none()
                 && unread
+                && m["notify"] != false
                 && first_notice(&mut app.link.notified, &msg_id)
             {
                 let name = app
