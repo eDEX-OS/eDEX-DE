@@ -308,6 +308,10 @@ pub fn system_reply(app: &mut App, platform: &mut Platform<AppEvent>, reply: Sys
             if what == "tor" {
                 app.pscratch.tor_switching = None;
             }
+            // Finished either way (a timed-out enrolment too): drop the "touch the reader" line.
+            if what == "fprint" {
+                app.sys.fprint_progress = None;
+            }
             if ok {
                 app.sys.last_error = None;
                 app.state.settings.status = None;
@@ -320,9 +324,6 @@ pub fn system_reply(app: &mut App, platform: &mut Platform<AppEvent>, reply: Sys
                     ),
                     _ => None,
                 };
-                if what == "fprint" {
-                    app.sys.fprint_progress = None;
-                }
             } else {
                 warn!(%what, %message, "system action failed");
                 let msg = format!("{what}: {message}");

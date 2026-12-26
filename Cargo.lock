@@ -856,6 +856,7 @@ version = "4.15.1"
 dependencies = [
  "aetheris-client",
  "anyhow",
+ "async-io",
  "aws-lc-rs",
  "base64 0.22.1",
  "calloop",
