@@ -166,14 +166,29 @@ pub fn query(r: &dyn CommandRunner, rescan: bool) -> NetworkState {
 }
 
 pub fn wifi_connect(r: &dyn CommandRunner, ssid: &str, password: Option<&str>) -> Result<()> {
+    connect(r, ssid, password, false)
+}
+
+/// Join a network that does not broadcast its name; nmcli works out the security itself.
+pub fn wifi_connect_hidden(
+    r: &dyn CommandRunner,
+    ssid: &str,
+    password: Option<&str>,
+) -> Result<()> {
+    connect(r, ssid, password, true)
+}
+
+fn connect(r: &dyn CommandRunner, ssid: &str, password: Option<&str>, hidden: bool) -> Result<()> {
+    let mut args = vec!["device", "wifi", "connect", ssid];
+    if hidden {
+        args.extend(["hidden", "yes"]);
+    }
     let Some(p) = password.filter(|p| !p.is_empty()) else {
-        return r
-            .run_ok("nmcli", &["device", "wifi", "connect", ssid])
-            .map(|_| ());
+        return r.run_ok("nmcli", &args).map(|_| ());
     };
     // The password never goes on the command line, where any local user can read it in the
     // process list: `--ask` makes nmcli prompt for it, and the prompt reads our stdin.
-    let args = ["--ask", "device", "wifi", "connect", ssid];
+    args.insert(0, "--ask");
     let out = r.run_with_stdin("nmcli", &args, &format!("{p}\n"))?;
     if out.ok() {
         return Ok(());
@@ -647,6 +662,31 @@ mod tests {
         let r = FakeRunner::default().with("nmcli", "");
         wifi_connect(&r, "Cafe", None).unwrap();
         assert_eq!(r.calls(), ["nmcli device wifi connect Cafe"]);
+        assert!(r.stdins().is_empty());
+    }
+
+    #[test]
+    fn hidden_wifi_password_goes_to_stdin_and_is_redacted() {
+        let r = FakeRunner::default().with("nmcli", "");
+        wifi_connect_hidden(&r, "Secret Net", Some("s3cr:t\\pw")).unwrap();
+        assert_eq!(
+            r.calls(),
+            ["nmcli --ask device wifi connect Secret Net hidden yes"]
+        );
+        assert_eq!(r.stdins(), ["s3cr:t\\pw\n"]);
+        let r = FakeRunner::default().with_status(
+            "nmcli",
+            4,
+            "Password: s3cr:t\\pw\nError: no network",
+        );
+        let e = wifi_connect_hidden(&r, "Secret Net", Some("s3cr:t\\pw")).unwrap_err();
+        let text = format!("{e:#}");
+        assert!(!text.contains("s3cr"), "{text}");
+        assert!(text.contains("hidden yes: Password: ********"), "{text}");
+        // Open hidden network: no prompt, nothing on stdin.
+        let r = FakeRunner::default().with("nmcli", "");
+        wifi_connect_hidden(&r, "Lab", None).unwrap();
+        assert_eq!(r.calls(), ["nmcli device wifi connect Lab hidden yes"]);
         assert!(r.stdins().is_empty());
     }
 
