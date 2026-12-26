@@ -814,11 +814,14 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
             }
             // A message already read on the phone (a repeat after a reconnect) needs no toast;
             // `notify` (from the sidecar) is false for status changes and replays.
-            let unread = m["status"] != "INCOMING_DISPLAYED";
+            let unread = m["status"] != "INCOMING_DISPLAYED" && m["status"] != "read";
+            // `new` (from the texts hub) is false for messages its cache already had and for
+            // replays; `notify` is the sidecar's own flag where it still arrives.
             if !from_me
                 && !text.is_empty()
                 && seen.is_none()
                 && unread
+                && v["new"] != false
                 && m["notify"] != false
                 && first_notice(&mut app.link.notified, &msg_id)
             {

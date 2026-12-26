@@ -281,7 +281,10 @@ impl Hub {
                     let Ok(m) = serde_json::from_value::<Msg>(v["message"].clone()) else {
                         continue;
                     };
-                    self.incoming(SourceKind::Google, m, v["old"] != true);
+                    // The sidecar's `notify` is false for replays and for messages already read
+                    // on the phone: those are cached but not announced as new.
+                    let live = v["old"] != true && v["message"]["notify"] != false;
+                    self.incoming(SourceKind::Google, m, live);
                 }
                 "conversation" => {
                     if let Ok(c) = serde_json::from_value(v["conversation"].clone()) {
@@ -296,7 +299,14 @@ impl Hub {
                 ),
                 "qr" => self.emit("texts.qr", json!({"url": v["url"]})),
                 "paired" => self.emit("texts.paired", json!({})),
-                "error" => self.emit("texts.error", json!({"error": v["error"]})),
+                "error" => {
+                    if v["fatal"] == true {
+                        // Google rejected the session: an earlier answer no longer means connected.
+                        self.0.sel.lock().await.google_answered = None;
+                        self.reselect(&mut last).await;
+                    }
+                    self.emit("texts.error", json!({"error": v["error"]}));
+                }
                 _ => {}
             }
         }

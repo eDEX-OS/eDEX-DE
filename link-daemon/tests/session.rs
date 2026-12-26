@@ -1080,6 +1080,9 @@ for line in sys.stdin:
     elif c == "push":
         out(event="message", message=msg(6, text="from google", sender_name="",
             attachments=[{"id": "med1", "key": "a2V5", "mime": "image/png", "size": 9, "name": ""}]))
+    elif c == "push_read":
+        # Already read on the phone: the sidecar says not to notify.
+        out(event="message", message=msg(7, text="read there", notify=False))
 "#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1183,6 +1186,7 @@ async fn texts_through_google_messages_win_and_dedupe_notifications() {
     })
     .await;
     assert_eq!(ev["message"]["sender_name"], "Sam", "{ev}");
+    assert_eq!(ev["new"], true, "{ev}");
     let att = next_event(&mut events, 5, |e| e["event"] == "texts.attachment").await;
     let path = att["attachment"]["path"].as_str().unwrap();
     assert!(path.ends_with("google_med1.png"), "{path}");
@@ -1191,6 +1195,14 @@ async fn texts_through_google_messages_win_and_dedupe_notifications() {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
         0o600
     );
+
+    // The sidecar's notify=false (read on the phone, a replay) is cached but not new.
+    hub.google_send_raw(json!({"cmd": "push_read"})).await;
+    let ev = next_event(&mut events, 5, |e| {
+        e["event"] == "texts.message" && e["message"]["id"] == "g7"
+    })
+    .await;
+    assert_eq!(ev["new"], false, "{ev}");
 
     // Notification mirroring: Google Messages' own notifications are dropped, others pass.
     for pkg in [link_daemon::GOOGLE_MESSAGES_PKG, "org.other"] {
