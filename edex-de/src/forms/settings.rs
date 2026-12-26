@@ -109,6 +109,8 @@ mod id {
     pub const CONN_DELETE: u32 = 407;
     pub const VPN_PATH: u32 = 408;
     pub const VPN_IMPORT: u32 = 409;
+    pub const HIDDEN_SSID: u32 = 410;
+    pub const HIDDEN_JOIN: u32 = 411;
     pub const BT_POWER: u32 = 501;
     pub const BT_SCAN: u32 = 502;
     pub const BT_DEVICES: u32 = 503;
@@ -177,6 +179,7 @@ mod id {
 #[derive(Default)]
 pub struct SettingsScratch {
     pub wifi_password: String,
+    pub hidden_ssid: String,
     pub vpn_path: String,
     pub real_name: String,
     /// The account `real_name` was typed (or loaded) for: a draft for another account is not
@@ -878,6 +881,17 @@ fn network(app: &App) -> Form {
                     &s.wifi_password,
                     "leave empty for saved/open networks",
                 ),
+                text(
+                    id::HIDDEN_SSID,
+                    "Hidden network name",
+                    &s.hidden_ssid,
+                    "SSID of a network that does not broadcast it",
+                ),
+                button(
+                    id::HIDDEN_JOIN,
+                    "Join hidden network (uses the password above)",
+                    "JOIN",
+                ),
             ],
         )
         .section(
@@ -924,6 +938,23 @@ fn network(app: &App) -> Form {
                 ),
             ],
         )
+}
+
+/// The SSID and password to join a hidden network with, or why they cannot be used. The name
+/// is kept as typed (SSIDs may start or end with spaces); 802.11 allows at most 32 bytes, and
+/// a WPA passphrase at most 63 characters (64 as a hex key).
+fn hidden_network(ssid: &str, password: &str) -> Result<(String, Option<String>), &'static str> {
+    if ssid.trim().is_empty() {
+        return Err("type the hidden network's name first");
+    }
+    if ssid.len() > 32 {
+        return Err("a Wi-Fi network name is at most 32 bytes");
+    }
+    if password.chars().count() > 64 {
+        return Err("a Wi-Fi password is at most 64 characters");
+    }
+    let pw = (!password.is_empty()).then(|| password.to_string());
+    Ok((ssid.to_string(), pw))
 }
 
 /// Saved connections a person manages: no loopback, bridges (Docker), virtual or tunnel
@@ -2499,6 +2530,23 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
                 }
             }
         }
+        id::HIDDEN_SSID => {
+            if let Some(t) = f_text(&ch) {
+                app.scratch.hidden_ssid = t;
+            }
+        }
+        id::HIDDEN_JOIN => {
+            match hidden_network(&app.scratch.hidden_ssid, &app.scratch.wifi_password) {
+                Ok((ssid, password)) => {
+                    app.state.settings.status = Some(format!("connecting to {ssid}…"));
+                    app.system
+                        .send(SysRequest::WifiConnectHidden { ssid, password });
+                    app.scratch.wifi_password.clear();
+                    app.scratch.hidden_ssid.clear();
+                }
+                Err(e) => app.state.settings.status = Some(e.into()),
+            }
+        }
         id::CONNECTIONS => {
             if let Change::ListAction(i) = ch {
                 if let Some(c) = user_connections(app).get(i).copied().cloned() {
@@ -2879,6 +2927,24 @@ mod bind_tests {
         assert_eq!(monitor_position("auto-"), None);
         assert_eq!(monitor_position("10,"), None);
         assert_eq!(monitor_position("0,0\" })"), None);
+    }
+
+    #[test]
+    fn hidden_network_form_is_checked() {
+        use super::hidden_network;
+        assert_eq!(hidden_network("Lab", ""), Ok(("Lab".to_string(), None)));
+        assert_eq!(
+            hidden_network(" Lab ", "hunter22"),
+            Ok((" Lab ".to_string(), Some("hunter22".to_string())))
+        );
+        assert!(hidden_network("", "hunter22").is_err());
+        assert!(hidden_network("   ", "").is_err());
+        assert!(hidden_network(&"x".repeat(32), "").is_ok());
+        assert!(hidden_network(&"x".repeat(33), "").is_err());
+        // 17 characters but 34 bytes.
+        assert!(hidden_network(&"ä".repeat(17), "").is_err());
+        assert!(hidden_network("Lab", &"a".repeat(64)).is_ok());
+        assert!(hidden_network("Lab", &"a".repeat(65)).is_err());
     }
 
     #[test]
