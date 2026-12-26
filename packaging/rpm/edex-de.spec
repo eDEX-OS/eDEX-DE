@@ -17,6 +17,8 @@ Requires:       hyprland >= 0.55 libxkbcommon wayland-libs vulkan-loader dbus po
 Requires:       xdg-desktop-portal-gtk pipewire wireplumber NetworkManager bluez upower brightnessctl
 Requires:       jetbrains-mono-fonts kitty ranger wl-clipboard wtype grim slurp playerctl libnotify xdg-utils
 Recommends:     hyprlock hypridle cliphist tor nftables acl
+# eDEX Link Google sign-in window (texts pairing): /usr/lib/edex-de/edex-link-signin
+Suggests:       python3 python3-gobject webkit2gtk4.1
 
 %description
 A Rust + wgpu shell drawn on Hyprland's layer shell in the style of eDEX-UI:
@@ -55,6 +57,9 @@ install -Dm644 packaging/tmpfiles/edex-greeter.conf %{buildroot}%{_datadir}/edex
 install -Dm644 packaging/polkit/50-edex-greeter-power.rules %{buildroot}%{_datadir}/polkit-1/rules.d/50-edex-greeter-power.rules
 install -Dm644 packaging/greeter/greeter.toml %{buildroot}%{_sysconfdir}/edex-greeter/greeter.toml
 install -Dm644 packaging/greetd/config.toml %{buildroot}%{_datadir}/edex-de/greetd/config.toml
+# Fedora's greetd runs the greeter as greetd (Arch: greeter).
+sed -i 's/^user = "greeter"$/user = "greetd"/' %{buildroot}%{_datadir}/edex-de/greetd/config.toml
+sed -i 's/ greeter greeter / greetd greetd /' %{buildroot}%{_datadir}/edex-de/greetd/edex-greeter.tmpfiles
 install -dm755 %{buildroot}%{_datadir}/edex-de/themes %{buildroot}%{_datadir}/edex-de/hypr %{buildroot}%{_datadir}/edex-de/backgrounds
 install -m644 themes/*.toml %{buildroot}%{_datadir}/edex-de/themes/
 cp -r share/hypr/. %{buildroot}%{_datadir}/edex-de/hypr/
@@ -74,6 +79,9 @@ install -Dm755 -t %{buildroot}%{_bindir} packaging/tor/edex-tor-mode packaging/t
 install -Dm644 -t %{buildroot}%{_datadir}/edex-de/tor packaging/tor/torrc packaging/tor/transparent.nft packaging/tor/snowflake-bridges.conf
 install -Dm644 -t %{buildroot}%{_unitdir} packaging/tor/edex-tor.service packaging/tor/edex-tor-mode.service
 install -Dm644 packaging/tor/edex-de-tor.tmpfiles %{buildroot}%{_tmpfilesdir}/edex-de-tor.conf
+# Fedora's tor package runs tor as toranon (Arch: tor); edex-tor-mode reads the torrc's User line.
+sed -i 's/^User tor$/User toranon/' %{buildroot}%{_datadir}/edex-de/tor/torrc
+sed -i 's/ tor tor / toranon toranon /; s/ root tor / root toranon /' %{buildroot}%{_tmpfilesdir}/edex-de-tor.conf
 install -Dm644 packaging/tor/50-edex-de-tor.rules %{buildroot}%{_datadir}/polkit-1/rules.d/50-edex-de-tor.rules
 
 %files

@@ -67,6 +67,7 @@ optdepends=(
     'inter-font: the Modern preset UI font'
     'brave-bin: Brave follows the eDEX theme (edex-de brave-setup)'
     'webkit2gtk-4.1: eDEX Link Google sign-in window (texts pairing)'
+    'python: eDEX Link Google sign-in window (texts pairing)'
     'python-gobject: eDEX Link Google sign-in window (texts pairing)'
     'wireguard-tools: create WireGuard tunnels in the privacy panel'
     'libpulse: eDEX Link "find my laptop" ring (paplay)'

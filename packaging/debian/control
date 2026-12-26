@@ -18,7 +18,7 @@ Depends: ${shlibs:Depends}, ${misc:Depends},
 Recommends: hyprlock, hypridle, xdg-desktop-portal-hyprland, cliphist, tor, nftables, acl
 Suggests: greetd, cage, tuigreet, dolphin, xdg-desktop-portal-kde, tailscale, fprintd, power-profiles-daemon, accountsservice, pavucontrol,
  lyrebird, avahi-utils, wireguard-tools, sqlite3, jq, pulseaudio-utils, libxkbcommon-tools,
- wf-recorder, python3-gi, gir1.2-webkit2-4.1
+ wf-recorder, python3, python3-gi, gir1.2-webkit2-4.1
 Description: eDEX-DE - sci-fi desktop shell for Hyprland
  A Rust + wgpu shell drawn on Hyprland's layer shell in the style of eDEX-UI:
  terminal, file browser, system dashboard, on-screen keyboard, launcher,
