@@ -164,8 +164,9 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
         },
         Indicator {
             text: format!(
-                "{net}  ▲{:.0} ▼{:.0} kb/s",
-                state.sysinfo.net_tx_kbps, state.sysinfo.net_rx_kbps
+                "{net}  ▲{} ▼{}",
+                super::sysinfo::fmt_rate(state.sysinfo.net_tx_kbps),
+                super::sysinfo::fmt_rate(state.sysinfo.net_rx_kbps)
             ),
             color: if s.wifi_ssid.is_some() || s.ethernet {
                 t.text_secondary
