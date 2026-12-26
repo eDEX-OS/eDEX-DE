@@ -317,12 +317,110 @@ impl Default for Privacy {
     }
 }
 
-/// eDEX Link: the phone link (daemon `edex-linkd`).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+/// eDEX Link: the phone link (daemon `edex-linkd`). The daemon is a separate process (systemd
+/// user unit): the keys it needs reach it as environment variables through the file
+/// [`Link::daemon_env`] renders (`$XDG_CONFIG_HOME/edex-link/daemon.env`, read by the unit's
+/// `EnvironmentFile=`). The others are acted on by the shell.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Link {
     /// Run `edex-linkd` (texts, notifications, files, clipboard with the paired phone).
     pub enabled: bool,
+    /// TCP port for LAN and Tailscale links (`EDEX_LINK_PORT`).
+    pub port: u16,
+    /// Where files from the phone go; empty = `~/Downloads/eDEX Link` (`EDEX_LINK_DOWNLOAD_DIR`).
+    pub download_dir: String,
+    /// Send the laptop's clipboard to the phone whenever it changes.
+    pub clipboard_auto: bool,
+    /// Pause laptop media while the phone rings.
+    pub call_pause_media: bool,
+    /// Phone apps whose notifications are not shown here (package or app name).
+    pub notif_blocked_apps: Vec<String>,
+    /// A toast when the phone's battery runs low.
+    pub low_battery_toast: bool,
+    /// Advanced: never use these links (`EDEX_LINK_DISABLE=lan,bt,p2p,tailnet,relay`).
+    pub disable_lan: bool,
+    pub disable_bt: bool,
+    pub disable_p2p: bool,
+    pub disable_tailnet: bool,
+    pub disable_relay: bool,
+    /// The answer to "KDE Connect is also running": `""` (not asked), `off` or `keep`.
+    pub kdeconnect: String,
+}
+
+impl Default for Link {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 47820,
+            download_dir: String::new(),
+            clipboard_auto: true,
+            call_pause_media: true,
+            notif_blocked_apps: Vec::new(),
+            low_battery_toast: true,
+            disable_lan: false,
+            disable_bt: false,
+            disable_p2p: false,
+            disable_tailnet: false,
+            disable_relay: false,
+            kdeconnect: String::new(),
+        }
+    }
+}
+
+impl Link {
+    /// The links turned off under Advanced, in `EDEX_LINK_DISABLE` order.
+    pub fn disabled_links(&self) -> Vec<&'static str> {
+        [
+            (self.disable_lan, "lan"),
+            (self.disable_bt, "bt"),
+            (self.disable_p2p, "p2p"),
+            (self.disable_tailnet, "tailnet"),
+            (self.disable_relay, "relay"),
+        ]
+        .into_iter()
+        .filter_map(|(off, name)| off.then_some(name))
+        .collect()
+    }
+
+    /// The download folder with `~` expanded (`None`: the daemon's default).
+    pub fn download_dir_expanded(&self, home: &str) -> Option<String> {
+        let d = self.download_dir.trim();
+        if d.is_empty() {
+            return None;
+        }
+        Some(match d.strip_prefix("~/") {
+            Some(rest) => format!("{}/{rest}", home.trim_end_matches('/')),
+            None if d == "~" => home.to_string(),
+            None => d.to_string(),
+        })
+    }
+
+    /// Whether `app` (package or display name) is on the blocked list (case-insensitive).
+    pub fn notif_blocked(&self, pkg: &str, app: &str) -> bool {
+        self.notif_blocked_apps.iter().any(|b| {
+            let b = b.trim();
+            !b.is_empty() && (b.eq_ignore_ascii_case(pkg) || b.eq_ignore_ascii_case(app))
+        })
+    }
+
+    /// The daemon's environment file (systemd `EnvironmentFile=` syntax).
+    pub fn daemon_env(&self, home: &str) -> String {
+        let mut out = String::from(
+            "# Written by eDEX-DE from [link] in config.toml; edits here are replaced.\n",
+        );
+        out.push_str(&format!("EDEX_LINK_PORT={}\n", self.port));
+        out.push_str(&format!(
+            "EDEX_LINK_DISABLE={}\n",
+            self.disabled_links().join(",")
+        ));
+        if let Some(d) = self.download_dir_expanded(home) {
+            // Quoted: systemd keeps spaces inside double quotes; escape the two specials.
+            let q = d.replace('\\', "\\\\").replace('"', "\\\"");
+            out.push_str(&format!("EDEX_LINK_DOWNLOAD_DIR=\"{q}\"\n"));
+        }
+        out
+    }
 }
 
 /// Wispr Flow dictation. Wispr runs stock (its own hotkey, recording and text insertion); eDEX
@@ -665,6 +763,12 @@ impl Config {
         self.notifications.max_visible = self.notifications.max_visible.clamp(1, 10);
         self.aetheris.rail_width = sane_width(self.aetheris.rail_width);
         self.aetheris.inspector_width = sane_width(self.aetheris.inspector_width);
+        if self.link.port < 1024 {
+            self.link.port = 47820;
+        }
+        if !["", "off", "keep"].contains(&self.link.kdeconnect.as_str()) {
+            self.link.kdeconnect = String::new();
+        }
     }
 }
 
@@ -777,5 +881,83 @@ paste = 3
         c.sanitize();
         assert_eq!(c.aetheris.rail_width, None);
         assert_eq!(c.aetheris.inspector_width, Some(4000.0));
+    }
+
+    #[test]
+    fn link_defaults() {
+        let l = Link::default();
+        assert!(!l.enabled);
+        assert_eq!(l.port, 47820);
+        assert_eq!(l.download_dir, "");
+        assert!(l.clipboard_auto && l.call_pause_media && l.low_battery_toast);
+        assert!(l.notif_blocked_apps.is_empty());
+        assert!(l.disabled_links().is_empty());
+        assert_eq!(l.kdeconnect, "");
+    }
+
+    #[test]
+    fn old_link_section_still_loads() {
+        // A 4.13 config: only `enabled` under [link].
+        let c: Config = toml::from_str("[link]\nenabled = true\n").unwrap();
+        assert!(c.link.enabled);
+        assert_eq!(c.link.port, 47820);
+        assert!(c.link.clipboard_auto);
+        // No [link] at all.
+        let c: Config = toml::from_str("[wm]\ngaps_in = 3\n").unwrap();
+        assert_eq!(c.link, Link::default());
+    }
+
+    #[test]
+    fn link_roundtrip() {
+        let mut c = Config::default();
+        c.link.enabled = true;
+        c.link.port = 47900;
+        c.link.download_dir = "~/Phone".into();
+        c.link.clipboard_auto = false;
+        c.link.notif_blocked_apps = vec!["com.whatsapp".into(), "Gmail".into()];
+        c.link.disable_bt = true;
+        c.link.disable_relay = true;
+        c.link.kdeconnect = "off".into();
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(text.contains("[link]"));
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back, c);
+    }
+
+    #[test]
+    fn link_daemon_env() {
+        let mut l = Link::default();
+        let env = l.daemon_env("/home/u");
+        assert!(env.contains("EDEX_LINK_PORT=47820\n"));
+        assert!(env.contains("EDEX_LINK_DISABLE=\n"));
+        assert!(!env.contains("DOWNLOAD"));
+        l.disable_lan = true;
+        l.disable_p2p = true;
+        l.disable_relay = true;
+        l.download_dir = "~/Phone \"files\"".into();
+        let env = l.daemon_env("/home/u/");
+        assert!(env.contains("EDEX_LINK_DISABLE=lan,p2p,relay\n"));
+        assert!(env.contains("EDEX_LINK_DOWNLOAD_DIR=\"/home/u/Phone \\\"files\\\"\"\n"));
+    }
+
+    #[test]
+    fn link_blocked_apps() {
+        let l = Link {
+            notif_blocked_apps: vec!["com.whatsapp".into(), " gmail ".into()],
+            ..Default::default()
+        };
+        assert!(l.notif_blocked("com.whatsapp", "WhatsApp"));
+        assert!(l.notif_blocked("com.google.android.gm", "Gmail"));
+        assert!(!l.notif_blocked("org.thoughtcrime.securesms", "Signal"));
+    }
+
+    #[test]
+    fn sanitize_link() {
+        let mut c = Config::default();
+        c.link.port = 80;
+        c.link.kdeconnect = "maybe".into();
+        c.sanitize();
+        assert_eq!(c.link.port, 47820);
+        assert_eq!(c.link.kdeconnect, "");
     }
 }

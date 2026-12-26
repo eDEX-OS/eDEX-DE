@@ -107,6 +107,37 @@
   },
   {
     "b": {
+      "mode": "hotspot",
+      "passphrase": "x7Lp2mQe9r",
+      "ssid": "AndroidShare_4821"
+    },
+    "t": "link.p2p.offer"
+  },
+  {
+    "b": {
+      "mode": "hotspot"
+    },
+    "t": "link.p2p.request"
+  },
+  {
+    "b": {},
+    "t": "link.p2p.close"
+  },
+  {
+    "b": {
+      "lan": [],
+      "p2p": [
+        {
+          "host": "192.168.49.1",
+          "port": 47820
+        }
+      ],
+      "tailnet": []
+    },
+    "t": "link.candidates"
+  },
+  {
+    "b": {
       "app": "edex-launcher 0.2.0",
       "code": "7k3mq9xw2p",
       "device_id": "fedcba9876543210fedcba9876543210",

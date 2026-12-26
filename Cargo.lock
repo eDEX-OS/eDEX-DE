@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aetheris-client"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -778,7 +778,7 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
 name = "desktop-bus"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -852,7 +852,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "edex-de"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "aetheris-client",
  "anyhow",
@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "edex-greeter"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "calloop",
@@ -997,6 +997,18 @@ dependencies = [
  "event-listener",
  "pin-project-lite",
 ]
+
+[[package]]
+name = "fallible-iterator"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
+
+[[package]]
+name = "fallible-streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fastrand"
@@ -1397,6 +1409,18 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+dependencies = [
+ "foldhash 0.2.0",
+]
+
+[[package]]
+name = "hashlink"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
+dependencies = [
+ "hashbrown 0.17.1",
+]
 
 [[package]]
 name = "heck"
@@ -1449,7 +1473,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hypr"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1553,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "ipc"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1673,7 +1697,7 @@ dependencies = [
 
 [[package]]
 name = "launcher"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "fuzzy-matcher",
@@ -1725,6 +1749,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libsqlite3-sys"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14a5f01b87b92705d07b433c06f96cbc764637d81a0bffb5734ce17cf0f9a2b3"
+dependencies = [
+ "cc",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
 name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1732,7 +1767,7 @@ checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
 name = "link-daemon"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "aetheris-client",
  "anyhow",
@@ -1742,19 +1777,22 @@ dependencies = [
  "link-net",
  "link-proto",
  "link-relay",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "toml",
  "tracing",
  "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]
 name = "link-net"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "aws-lc-rs",
  "link-proto",
@@ -1772,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "link-proto"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -1783,7 +1821,7 @@ dependencies = [
 
 [[package]]
 name = "link-relay"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1984,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "notifications"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -2275,7 +2313,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "platform"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "calloop",
@@ -2471,7 +2509,7 @@ checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
 
 [[package]]
 name = "raster"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "image",
@@ -2567,7 +2605,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "renderer"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2631,6 +2669,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "rsqlite-vfs"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rusqlite"
+version = "0.41.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da9bba6f3506135e120a6586df05be18b48d18896600646a4bec8f993d91a594"
+dependencies = [
+ "bitflags",
+ "fallible-iterator",
+ "fallible-streaming-iterator",
+ "hashlink",
+ "libsqlite3-sys",
+ "smallvec",
+ "sqlite-wasm-rs",
 ]
 
 [[package]]
@@ -2803,7 +2865,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "insta",
@@ -2994,6 +3056,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqlite-wasm-rs"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6cd504cecbfe7eef649988840f9a6cb768d11085efec138f8e99f160632d867"
+dependencies = [
+ "cc",
+ "rsqlite-vfs",
+]
+
+[[package]]
 name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3122,7 +3194,7 @@ dependencies = [
 
 [[package]]
 name = "sysmon"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "libc",
  "sysinfo",
@@ -3131,7 +3203,7 @@ dependencies = [
 
 [[package]]
 name = "system"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "async-io",
@@ -3164,7 +3236,7 @@ dependencies = [
 
 [[package]]
 name = "terminal"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -3520,7 +3592,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "4.15.3"
+version = "4.16.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3662,6 +3734,12 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version_check"

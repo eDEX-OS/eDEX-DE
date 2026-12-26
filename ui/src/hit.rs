@@ -41,6 +41,8 @@ pub enum BarItem {
     MediaNext,
     Sysmon,
     Aetheris,
+    /// The eDEX Link (phone) mark.
+    Link,
     Window,
     /// "Exclusive fullscreen" button, shown while a window is fullscreen.
     Exclusive,
@@ -204,6 +206,54 @@ pub enum LinkAction {
     Area,
     /// Sign in to Google and pair Google Messages for texts.
     PairTexts,
+    /// Action `a` of mirrored notification `i` (`LinkView::notifs`). An input action opens the
+    /// reply box for it (`LinkView::notif_reply`); with text typed there, it sends the text.
+    NotifAction(usize, usize),
+    /// Dismiss mirrored notification `i` (here and on the phone).
+    NotifDismiss(usize),
+    /// A control for phone media session `i` (`LinkView::media`).
+    Media(usize, LinkMediaKey),
+    /// Seek phone media session `i` to a position in seconds.
+    MediaSeek(usize, u32),
+    /// Stop this laptop ringing (find my laptop).
+    StopLaptopRing,
+    /// Silence the phone's ringing call.
+    SilenceCall,
+    /// The thread's message area (wheel: older messages).
+    Thread,
+    /// Ask for older messages of the open thread.
+    Older,
+    /// Open attachment `.1` of message `.0` (index into `LinkView::messages`).
+    OpenAttachment(usize, usize),
+    /// Stop replying to a notification.
+    CancelReply,
+    /// Power the laptop's Bluetooth adapter on.
+    BluetoothOn,
+    /// KDE Connect prompt: turn its autostart off / keep it.
+    KdeOff,
+    KdeKeep,
+}
+
+/// Media controls for a phone session (`media.control` actions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkMediaKey {
+    Play,
+    Pause,
+    Toggle,
+    Next,
+    Prev,
+}
+
+impl LinkMediaKey {
+    pub fn action(self) -> &'static str {
+        match self {
+            LinkMediaKey::Play => "play",
+            LinkMediaKey::Pause => "pause",
+            LinkMediaKey::Toggle => "toggle",
+            LinkMediaKey::Next => "next",
+            LinkMediaKey::Prev => "prev",
+        }
+    }
 }
 
 /// What a pointer position resolves to.
@@ -226,6 +276,8 @@ pub enum HitTarget {
     WindowClose,
     FilesystemArea,
     FsEntry(usize),
+    /// Row `i` of the FILESYSTEM panel's context menu.
+    FsMenu(usize),
     FsBreadcrumb(usize),
     FsParent,
     /// Open ranger in the file panel's directory.

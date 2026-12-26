@@ -1,5 +1,21 @@
 # Changelog
 
+## 4.16.0 — 2026-12-26
+
+* **eDEX Link 1.2** (needs the eDEX Launcher with Link 1.2 on the phone):
+  * The link keeps its keepalive in step with the phone (longer on Bluetooth or with the screen
+    off), and big files can go over Wi-Fi Direct or the phone's hotspot.
+  * **Bluetooth Low Energy:** the laptop finds the phone faster and stays connected over
+    Bluetooth with less battery use.
+  * **Texts:** one inbox from Google Messages or the phone's own SMS, cached on the laptop, with
+    photos, older messages as you scroll, and fewer false "disconnected" states.
+  * **Link app and bar:** a Link mark in the bar, Link app panes for devices, calls, transfers and
+    texts, "Send to phone" in the file menus, inline replies in phone notifications, phone app
+    icons on toasts, phone media in the MEDIA panel, and a new eDEX Link section in Settings.
+  * Faster fallback to the relay on laptops with Docker or virtual machines (their network
+    addresses are no longer offered to the phone), and control actions no longer wait behind
+    file transfers on the relay.
+
 ## 4.15.3 — 2026-12-25
 
 * **Notifications show images:** the sender's picture or app icon appears beside the text on the

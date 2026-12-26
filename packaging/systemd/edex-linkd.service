@@ -11,6 +11,9 @@ ExecStart=/usr/bin/edex-linkd
 Restart=on-failure
 RestartSec=2
 Environment=EDEX_LINK_LOG=info
+# Settings → eDEX Link (port, download folder, disabled links), written by edex-de from the
+# [link] section of its config.toml. %E is $XDG_CONFIG_HOME. Optional ("-").
+EnvironmentFile=-%E/edex-link/daemon.env
 Slice=app.slice
 
 [Install]

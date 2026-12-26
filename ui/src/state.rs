@@ -122,6 +122,8 @@ pub struct MediaView {
     pub can_next: bool,
     /// Play when paused (`CanPlay`), pause when playing (`CanPause`).
     pub can_toggle: bool,
+    /// A phone media session (its id) rather than a laptop player: the controls go to the phone.
+    pub phone: Option<String>,
 }
 
 /// A status notifier (tray) item.
@@ -637,6 +639,119 @@ pub struct LinkMessage {
     pub text: String,
     pub from_me: bool,
     pub time: i64,
+    pub attachments: Vec<LinkAttachment>,
+}
+
+/// A message attachment; `path` is the local copy once the daemon has downloaded it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkAttachment {
+    /// The daemon's attachment id (`texts.attachment` events and `texts.download` use it).
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub path: Option<String>,
+}
+
+impl LinkAttachment {
+    pub fn is_image(&self) -> bool {
+        self.mime.starts_with("image/")
+    }
+
+    /// Key into `ShellState::icons` for the decoded image.
+    pub fn image_key(&self) -> Option<String> {
+        self.path
+            .as_ref()
+            .filter(|_| self.is_image())
+            .map(|p| format!("link-att:{p}"))
+    }
+}
+
+/// A phone notification mirrored on the laptop (newest first in [`LinkView::notifs`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkNotif {
+    /// The phone's notification key (updates and removals use it).
+    pub key: String,
+    pub pkg: String,
+    pub app: String,
+    pub title: String,
+    pub text: String,
+    /// Posted on the phone (ms since the epoch).
+    pub time: i64,
+    /// Key into `ShellState::icons` of the app icon, when the phone sent one.
+    pub icon: Option<String>,
+    pub actions: Vec<LinkNotifAction>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkNotifAction {
+    pub id: String,
+    pub title: String,
+    /// Takes text (an inline reply).
+    pub input: bool,
+}
+
+/// A file transfer with the phone (from the daemon's `file.*` events).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkTransfer {
+    pub xfer_id: String,
+    pub name: String,
+    /// Phone → laptop.
+    pub incoming: bool,
+    pub size: u64,
+    /// Bytes the receiver holds.
+    pub done: u64,
+    /// `active`, `done`, `failed`, `rejected` or `cancelled`.
+    pub state: String,
+    /// Where a received file was saved.
+    pub path: Option<String>,
+}
+
+impl LinkTransfer {
+    /// 0..1
+    pub fn progress(&self) -> f32 {
+        if self.size == 0 {
+            return if self.state == "done" { 1.0 } else { 0.0 };
+        }
+        (self.done as f64 / self.size as f64).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// A media session playing on the phone (`media.state`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkMediaSession {
+    pub id: String,
+    pub app: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub playing: bool,
+    pub position_ms: i64,
+    pub duration_ms: i64,
+    /// What the session supports: `play`, `pause`, `next`, `prev`, `seek`.
+    pub can: Vec<String>,
+}
+
+/// The phone's `status.device`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkDevice {
+    /// `wifi`, `cell` or `none`.
+    pub network: String,
+    /// 0-4.
+    pub signal: u8,
+    pub carrier: String,
+    pub dnd: bool,
+    /// `normal`, `vibrate` or `silent`.
+    pub ringer: String,
+}
+
+/// The phone's call state (`call.state`), while not idle.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkCall {
+    /// `ringing` or `offhook`.
+    pub state: String,
+    pub name: Option<String>,
+    pub number: Option<String>,
 }
 
 /// What the PHONE panel and the Link app show (filled from `edex-linkd`).
@@ -653,9 +768,12 @@ pub struct LinkView {
     /// An open pairing window: the QR content, and the check code once a phone answered.
     pub pairing_uri: Option<String>,
     pub sas: Option<String>,
-    /// Texts through Google Messages: paired and connected.
+    /// Texts are available (`texts.status.paired`: Google Messages or the phone's SMS
+    /// database) and the source is connected.
     pub texts_paired: bool,
     pub texts_connected: bool,
+    /// Google Messages itself is paired (`google_paired`): the pairing prompt keys on this.
+    pub texts_google_paired: bool,
     /// Texts pairing in progress: the emoji to tap on the phone, once Google shows it.
     pub texts_emoji: Option<String>,
     /// The Google sign-in window is open / pairing runs.
@@ -667,7 +785,119 @@ pub struct LinkView {
     pub caret: usize,
     /// One line of feedback ("sent", "file received …", errors).
     pub status: String,
+    /// The phone rings because we asked it to (find my phone).
     pub ringing: bool,
+    /// Mirrored phone notifications, newest first (at most 50).
+    pub notifs: Vec<LinkNotif>,
+    /// File transfers, newest first (finished ones stay until 20 are listed).
+    pub transfers: Vec<LinkTransfer>,
+    /// Media sessions on the phone.
+    pub media: Vec<LinkMediaSession>,
+    /// Network, signal, do-not-disturb and ringer of the phone.
+    pub device: Option<LinkDevice>,
+    /// The phone reports it is ringing (`find.state`).
+    pub phone_ringing: bool,
+    /// The phone made this laptop ring (find my laptop).
+    pub laptop_ringing: bool,
+    /// A call on the phone (ringing or in progress).
+    pub call: Option<LinkCall>,
+    /// eDEX Link is turned on in Settings (the bar mark hides otherwise).
+    pub enabled: bool,
+    /// The laptop's Bluetooth adapter: `None` = none found, `Some(powered)`.
+    pub bt_adapter: Option<bool>,
+    /// Older messages exist for the open thread (and the cursor to ask for them).
+    pub more: bool,
+    pub cursor: Option<String>,
+    /// Older messages were asked for and haven't come yet.
+    pub loading_older: bool,
+    /// Newest messages scrolled past at the bottom of the thread (wheel up = older).
+    pub scroll: usize,
+    /// The reply box answers this notification (`key`) instead of the open conversation.
+    pub notif_reply: Option<String>,
+    /// KDE Connect runs too: ask once whether to turn its autostart off.
+    pub kde_prompt: bool,
+}
+
+/// What the eDEX Link mark on the bar shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkMark {
+    pub label: String,
+    pub tone: LinkTone,
+    /// A transfer runs: overall progress 0..1.
+    pub progress: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkTone {
+    /// Unpaired or offline.
+    Dim,
+    Connected,
+    /// Connected, phone battery low.
+    Low,
+}
+
+impl LinkView {
+    /// The bar mark for this state (`None`: hidden, eDEX Link is off).
+    pub fn mark(&self) -> Option<LinkMark> {
+        if !self.enabled {
+            return None;
+        }
+        let dim = |label: &str| LinkMark {
+            label: label.into(),
+            tone: LinkTone::Dim,
+            progress: None,
+        };
+        if self.daemon && self.paired.is_none() {
+            return Some(dim("PAIR"));
+        }
+        let Some(link) = self.link.as_deref().filter(|_| self.daemon) else {
+            return Some(dim("offline"));
+        };
+        let via = match link {
+            "lan" => "Wi-Fi",
+            "bt" => "BT",
+            "tailnet" => "Tailnet",
+            "relay" => "Relay",
+            "p2p" => "Wi-Fi Direct",
+            other => other,
+        };
+        let mut label = format!("● {via}");
+        let mut tone = LinkTone::Connected;
+        if let Some((b, charging)) = self.battery {
+            label.push_str(&format!(" {b}%"));
+            if b <= 15 && !charging {
+                tone = LinkTone::Low;
+            }
+        }
+        let active: Vec<&LinkTransfer> = self
+            .transfers
+            .iter()
+            .filter(|t| t.state == "active")
+            .collect();
+        let (size, done) = active.iter().fold((0u64, 0u64), |(s, d), t| {
+            (s + t.size, d + t.done.min(t.size))
+        });
+        let progress = (!active.is_empty()).then_some(if size == 0 {
+            0.0
+        } else {
+            (done as f64 / size as f64) as f32
+        });
+        if let Some(p) = progress {
+            let arrow = if active.iter().all(|t| t.incoming) {
+                "↓"
+            } else if active.iter().all(|t| !t.incoming) {
+                "↑"
+            } else {
+                "↕"
+            };
+            label.push_str(&format!(" {arrow}{:.0}%", p * 100.0));
+        }
+        Some(LinkMark {
+            label,
+            tone,
+            progress,
+        })
+    }
 }
 
 /// The "+" menu of a classic side panel: the panels that can be added (ids).
@@ -912,6 +1142,10 @@ pub struct ToastView {
     pub actions: Vec<(String, String)>,
     /// Key of the notification image in `ShellState::icons`, set once it is loaded.
     pub image: Option<String>,
+    /// Key into `ShellState::icons` of the notification's icon (phone app icons).
+    pub icon: Option<String>,
+    /// An inline reply being typed in this toast: the text so far and the caret (byte offset).
+    pub reply: Option<(String, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1131,5 +1365,92 @@ impl ShellState {
 
     fn boot_start(&self) -> Instant {
         self.now - self.boot.elapsed(self.now)
+    }
+}
+
+#[cfg(test)]
+mod link_mark_tests {
+    use super::*;
+
+    fn label(l: &LinkView) -> Option<(String, LinkTone, Option<f32>)> {
+        l.mark().map(|m| (m.label, m.tone, m.progress))
+    }
+
+    #[test]
+    fn bar_mark_follows_the_link_state() {
+        let mut l = LinkView::default();
+        // eDEX Link off: no mark.
+        assert_eq!(label(&l), None);
+        l.enabled = true;
+        // Daemon not answering yet.
+        assert_eq!(label(&l), Some(("offline".into(), LinkTone::Dim, None)));
+        l.daemon = true;
+        assert_eq!(label(&l), Some(("PAIR".into(), LinkTone::Dim, None)));
+        l.paired = Some("Pixel".into());
+        assert_eq!(label(&l), Some(("offline".into(), LinkTone::Dim, None)));
+        for (link, text) in [
+            ("lan", "● Wi-Fi"),
+            ("bt", "● BT"),
+            ("tailnet", "● Tailnet"),
+            ("relay", "● Relay"),
+            ("p2p", "● Wi-Fi Direct"),
+        ] {
+            l.link = Some(link.into());
+            assert_eq!(label(&l), Some((text.into(), LinkTone::Connected, None)));
+        }
+        l.link = Some("lan".into());
+        l.battery = Some((64, false));
+        assert_eq!(
+            label(&l),
+            Some(("● Wi-Fi 64%".into(), LinkTone::Connected, None))
+        );
+        l.battery = Some((12, false));
+        assert_eq!(label(&l).unwrap().1, LinkTone::Low);
+        l.battery = Some((12, true));
+        assert_eq!(label(&l).unwrap().1, LinkTone::Connected);
+        // The daemon went away: offline again, even with a stale link.
+        l.daemon = false;
+        assert_eq!(label(&l).unwrap().0, "offline");
+    }
+
+    #[test]
+    fn bar_mark_shows_transfer_progress() {
+        let mut l = LinkView {
+            enabled: true,
+            daemon: true,
+            paired: Some("Pixel".into()),
+            link: Some("bt".into()),
+            ..Default::default()
+        };
+        l.transfers.push(LinkTransfer {
+            xfer_id: "a".into(),
+            state: "active".into(),
+            name: "a.jpg".into(),
+            size: 1000,
+            done: 250,
+            incoming: false,
+            ..Default::default()
+        });
+        let m = l.mark().unwrap();
+        assert_eq!(m.label, "● BT ↑25%");
+        assert_eq!(m.progress, Some(0.25));
+        l.transfers.push(LinkTransfer {
+            xfer_id: "b".into(),
+            state: "active".into(),
+            name: "b.pdf".into(),
+            size: 1000,
+            done: 750,
+            incoming: true,
+            ..Default::default()
+        });
+        let m = l.mark().unwrap();
+        assert_eq!(m.label, "● BT ↕50%");
+        assert_eq!(m.progress, Some(0.5));
+        // Finished transfers stay listed but no longer count.
+        l.transfers[0].state = "done".into();
+        let m = l.mark().unwrap();
+        assert_eq!(m.label, "● BT ↓75%");
+        l.transfers[1].state = "failed".into();
+        assert_eq!(l.mark().unwrap().progress, None);
     }
 }

@@ -35,6 +35,44 @@ pub struct FilesystemPanel {
     /// While files are dragged over the panel: `Some(Some(i))` onto folder row `i` (visible
     /// index), `Some(None)` into the current folder.
     pub drop_target: Option<Option<usize>>,
+    /// The right-click menu, when open.
+    pub menu: Option<FsMenu>,
+}
+
+/// The FILESYSTEM panel's context menu, opened on visible row `row`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FsMenu {
+    pub row: usize,
+    pub items: Vec<FsMenuItem>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FsMenuItem {
+    /// eDEX Link: send the file (or the marked files) to the paired phone.
+    SendToPhone,
+    Open,
+    TerminalHere,
+}
+
+impl FsMenuItem {
+    pub fn label(self) -> &'static str {
+        match self {
+            FsMenuItem::SendToPhone => "Send to phone",
+            FsMenuItem::Open => "Open",
+            FsMenuItem::TerminalHere => "Terminal here",
+        }
+    }
+}
+
+/// The context menu for an entry: "Send to phone" only for files while a phone is paired.
+pub fn menu_items(is_dir: bool, phone_paired: bool) -> Vec<FsMenuItem> {
+    let mut v = Vec::new();
+    if !is_dir && phone_paired {
+        v.push(FsMenuItem::SendToPhone);
+    }
+    v.push(FsMenuItem::Open);
+    v.push(FsMenuItem::TerminalHere);
+    v
 }
 
 impl Default for FilesystemPanel {
@@ -63,6 +101,7 @@ impl FilesystemPanel {
             error: None,
             marked: Default::default(),
             drop_target: None,
+            menu: None,
         };
         panel.refresh();
         panel
@@ -348,6 +387,20 @@ pub fn icon_for_entry(entry: &FsEntry) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_to_phone_only_for_files_with_a_paired_phone() {
+        assert_eq!(
+            menu_items(false, true),
+            vec![
+                FsMenuItem::SendToPhone,
+                FsMenuItem::Open,
+                FsMenuItem::TerminalHere
+            ]
+        );
+        assert!(!menu_items(false, false).contains(&FsMenuItem::SendToPhone));
+        assert!(!menu_items(true, true).contains(&FsMenuItem::SendToPhone));
+    }
 
     #[test]
     fn navigates_and_scrolls() {

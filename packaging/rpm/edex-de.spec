@@ -123,6 +123,9 @@ systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 systemd-tmpfiles --create edex-de-tor.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sat Dec 26 2026 eDEX-OS <edex-de@github.com> - 4.16.0-1
+- eDEX Link 1.2: Bluetooth LE, Wi-Fi Direct/hotspot, texts inbox, Link app panes, Send to phone
+
 * Sat Dec 26 2026 eDEX-OS <edex-de@github.com> - 4.15.3-1
 - Notification images, hidden Wi-Fi join, safer self-update, texts/Link and login screen fixes
 
