@@ -295,7 +295,9 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
                     None => app.state.link.messages.push(msg),
                 }
             }
-            if !from_me && !text.is_empty() && seen.is_none() {
+            // `notify` (from the sidecar) is false for status changes of a message already
+            // announced, replays after a reconnect and messages already read on the phone.
+            if !from_me && !text.is_empty() && seen.is_none() && m["notify"] != false {
                 let name = app
                     .state
                     .link
