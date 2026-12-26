@@ -156,13 +156,7 @@ pub fn install(app: &mut App, platform: &mut Platform<AppEvent>) -> Result<(), S
     let Some(h) = helper() else {
         return Err("no AUR helper found (install paru or yay)".into());
     };
-    let script = format!(
-        "echo 'Updating eDEX-DE with {h}…'; echo; \
-         if {h} -Sy --needed --noconfirm edex-de; then edex-de ipc action update-installed; \
-         echo; echo 'Done. eDEX keeps running the old version until you restart it (Settings → About).'; \
-         else echo; echo 'The update failed (see above).'; fi; \
-         echo; read -r -p 'Press Enter to close this tab. ' _"
-    );
+    let script = install_script(h);
     let idx = app
         .terminal
         .new_command_tab("sh", vec!["-c".into(), script], None)
@@ -173,9 +167,31 @@ pub fn install(app: &mut App, platform: &mut Platform<AppEvent>) -> Result<(), S
     Ok(())
 }
 
+/// The shell script the update tab runs. `-S` without `-y`: the AUR helper always asks the AUR
+/// for the current edex-de PKGBUILD, so no refresh is needed to get the new version, while
+/// refreshing the repo databases (`-Sy`) and then installing only edex-de is an Arch partial
+/// upgrade (its repo dependencies would come from the new databases while the rest of the
+/// system stays old). Without the refresh the dependencies match the installed system; if the
+/// new version needs newer ones the install fails and the tab says to update the whole system.
+fn install_script(h: &str) -> String {
+    format!(
+        "echo 'Updating eDEX-DE with {h}…'; echo; \
+         if {h} -S --needed --noconfirm edex-de; then edex-de ipc action update-installed; \
+         echo; echo 'Done. eDEX keeps running the old version until you restart it (Settings → About).'; \
+         else echo; echo 'The update failed (see above). If it needs newer system packages, \
+         update the whole system first ({h} -Syu), then try again.'; fi; \
+         echo; read -r -p 'Press Enter to close this tab. ' _"
+    )
+}
+
 /// The installed package changed (called by the update tab through `edex-de ipc`).
 pub fn installed(app: &mut App, platform: &mut Platform<AppEvent>) {
-    let v = installed_version().unwrap_or_else(|| "a new version".into());
+    // An unreadable version (the new binary fails to start, or prints nothing) is not recorded:
+    // a placeholder would compare as version 0 and keep the Update button up for good.
+    let Some(v) = installed_version() else {
+        tracing::warn!("update finished but `edex-de --version` gave no version");
+        return;
+    };
     if v == running() {
         return;
     }
@@ -198,8 +214,19 @@ fn installed_version() -> Option<String> {
         .arg("--version")
         .output()
         .ok()?;
-    let s = String::from_utf8_lossy(&out.stdout);
-    s.split_whitespace().last().map(str::to_string)
+    if !out.status.success() {
+        return None;
+    }
+    parse_version_output(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// "edex-de 4.7.4\n" → "4.7.4"; anything that does not end in a version number → None.
+fn parse_version_output(s: &str) -> Option<String> {
+    let v = s.split_whitespace().last()?;
+    (v.starts_with(|c: char| c.is_ascii_digit())
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-+_".contains(c)))
+    .then(|| v.to_string())
 }
 
 /// Restart eDEX through its user service (a detached job, so it outlives this process).
@@ -243,6 +270,33 @@ mod tests {
         // Same version written with or without a trailing ".0": no update offered.
         assert!(!newer("4.15.0", "4.15"));
         assert!(!newer("4.15", "4.15.0"));
+    }
+
+    #[test]
+    fn update_is_not_a_partial_upgrade() {
+        for h in ["paru", "yay"] {
+            let s = install_script(h);
+            assert!(s.contains(&format!("{h} -S --needed --noconfirm edex-de;")));
+            // Refreshing the databases while installing one package is a partial upgrade.
+            assert!(!s.contains(&format!("{h} -Sy ")));
+            assert!(!s.contains(&format!("{h} -Syu --")));
+        }
+    }
+
+    #[test]
+    fn reads_installed_version() {
+        assert_eq!(
+            parse_version_output("edex-de 4.15.3\n").as_deref(),
+            Some("4.15.3")
+        );
+        assert_eq!(
+            parse_version_output("edex-de 4.16.0-rc1").as_deref(),
+            Some("4.16.0-rc1")
+        );
+        // A failing or broken binary gives no version (nothing recorded, no stale button).
+        assert_eq!(parse_version_output(""), None);
+        assert_eq!(parse_version_output("error: something\n"), None);
+        assert_eq!(parse_version_output("edex-de"), None);
     }
 
     #[test]
