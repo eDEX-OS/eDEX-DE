@@ -18,6 +18,10 @@ pub struct Pair {
     /// Unix ms of the last time the phone was connected.
     #[serde(default)]
     pub last_seen: i64,
+    /// The phone's Bluetooth address, once it connected over Bluetooth (to remove the bond on
+    /// unpair).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bt_addr: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

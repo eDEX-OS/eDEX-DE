@@ -519,6 +519,7 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, key: &KeyInput) {
                             if let Some(s) = &app.notif_server {
                                 s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
                             }
+                            crate::link::toast_closed(app, platform, id, true);
                         }
                         refresh_notifications(app);
                         crate::status::sync_toasts(app);
@@ -606,6 +607,7 @@ pub fn clear_notifications(app: &mut App, platform: &mut Platform<AppEvent>) {
         if let Some(s) = &app.notif_server {
             s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
         }
+        crate::link::toast_closed(app, platform, id, true);
     }
     app.store.clear_history();
     refresh_notifications(app);
@@ -624,7 +626,17 @@ pub fn click(
     let Some(kind) = app.state.overlay else {
         return;
     };
-    if btn != button::LEFT {
+    // The file list's context menu: a row runs, anywhere else closes it.
+    if let Some(menu) = app.state.filesystem.menu.take() {
+        if let HitTarget::FsMenu(k) = target {
+            crate::input::fs_menu_action(app, &menu, k);
+        }
+        app.mark_overlay_dirty();
+        return;
+    }
+    // Right-click only opens a file's context menu.
+    let fs_right = btn == button::RIGHT && matches!(target, HitTarget::FsEntry(_));
+    if btn != button::LEFT && !fs_right {
         return;
     }
     if ae_settings_shown(app, kind)
@@ -701,6 +713,12 @@ pub fn click(
             _ => {}
         },
         OverlayKind::LeftSidebar | OverlayKind::RightSidebar | OverlayKind::Terminal => {
+            if let (HitTarget::FsEntry(i), true) = (&target, btn == button::RIGHT) {
+                app.state.filesystem.select_visible(*i);
+                crate::input::open_fs_menu(app, *i);
+                app.mark_overlay_dirty();
+                return;
+            }
             match target {
                 HitTarget::Bar(item) => {
                     app.close_overlay(platform);
@@ -824,6 +842,7 @@ pub fn scroll(app: &mut App, lines: i32) {
             app.terminal.scroll(-lines * 3);
         }
         Some(OverlayKind::LeftSidebar) => app.state.filesystem.scroll_by(lines),
+        Some(OverlayKind::LinkApp) => crate::link::scroll(app, lines),
         Some(OverlayKind::RightSidebar) => {
             let v = &mut app.state.notifications;
             v.selected = step(v.selected, lines, v.rows.len());

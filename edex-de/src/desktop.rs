@@ -330,7 +330,17 @@ pub fn sync_status(app: &mut App) {
     };
 }
 
-fn media_cmd_on(app: &App, cmd: &str) {
+fn media_cmd_on(app: &mut App, cmd: &str) {
+    // A phone session in the MEDIA panel: the control goes to the phone.
+    if let Some(id) = app.state.media.as_ref().and_then(|m| m.phone.clone()) {
+        let action = match cmd {
+            "next" => "next",
+            "previous" => "prev",
+            _ => "toggle",
+        };
+        crate::link::phone_media(app, &id, action, None);
+        return;
+    }
     if let Some(bus) = &app.bus {
         match cmd {
             "next" => bus.next(None),
@@ -349,6 +359,7 @@ pub fn on_bus(app: &mut App, ev: desktop_bus::BusEvent) {
         BusEvent::MediaChanged(m) => {
             app.desktop.mpris = Some(m);
             sync_media(app);
+            crate::link::laptop_media_changed(app);
             let _ = PlaybackStatus::Playing;
         }
         BusEvent::TrayChanged(t) => {
@@ -482,9 +493,12 @@ pub fn sync_media(app: &mut App) {
             } else {
                 p.can_play
             },
+            phone: None,
         })
     });
-    app.state.media = view;
+    // Phone media sessions (eDEX Link) are a source too: shown when no laptop player plays.
+    let phone = crate::link::phone_media_view(app, view.as_ref().map(|v| v.playing));
+    app.state.media = phone.or(view);
 }
 
 /// Left click on a tray icon: activate (or open its menu); right click: the menu.
@@ -761,6 +775,18 @@ pub fn bar_click(app: &mut App, platform: &mut Platform<AppEvent>, item: BarItem
                 app.state.left_tab = i;
             }
             app.toggle_overlay(platform, OverlayKind::LeftSidebar);
+        }
+        BarItem::Link => {
+            // Classic: the PHONE side panel (added on the right when missing); desktop mode
+            // has no side panels, so the full Link app.
+            if app.state.look.is_desktop() {
+                app.toggle_overlay(platform, OverlayKind::LinkApp);
+            } else {
+                crate::panels::edit_layout(app, platform, |l| {
+                    l.show_panel("link", false).is_some()
+                });
+                crate::link::opened(app);
+            }
         }
         BarItem::Window => app.open_overlay(platform, OverlayKind::Launcher),
         BarItem::Exclusive => app.toggle_exclusive(platform),

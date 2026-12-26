@@ -2,10 +2,10 @@
 //! process) supervised by the daemon. Its pairing session lives in the Secret Service
 //! (`application=edex-de service=edex-link-gm url=google-messages`), never in files.
 //!
-//! Control commands (JSON over the control socket): `texts.status`, `texts.conversations`
-//! `{limit}`, `texts.messages {conversation, limit}`, `texts.send {conversation | to, text}`,
-//! `texts.pair_google {cookies, botguard, auth_user}`, `texts.unpair`. Events: `texts.state`,
-//! `texts.message`, `texts.emoji` (pairing), `texts.paired`, `texts.error`.
+//! [`Texts`] only runs the sidecar: requests get their answer by id; everything else the sidecar
+//! says (messages, pairing steps, errors nobody waits for) plus `{"event":"state",…}` on every
+//! connection change goes to the `ups` channel, which the texts hub ([`crate::texts_hub`]) turns
+//! into the public `texts.*` events.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex};
 use tracing::{info, warn};
 
 const SECRET_SERVICE: &str = "edex-link-gm";
@@ -92,16 +92,17 @@ pub struct Texts {
     tx: mpsc::Sender<Value>,
     pending: Pending,
     state: Arc<Mutex<Value>>,
+    timeout: Duration,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Texts {
-    /// Start supervising the sidecar at `bin`; events go to `events`.
+    /// Start supervising the sidecar at `bin`; what it says unasked goes to `ups`.
     pub fn start(
         bin: PathBuf,
         store: Arc<dyn SessionStore>,
-        events: broadcast::Sender<String>,
+        ups: mpsc::UnboundedSender<Value>,
     ) -> Texts {
         let (tx, rx) = mpsc::channel::<Value>(64);
         let pending: Pending = Arc::default();
@@ -111,12 +112,23 @@ impl Texts {
         tokio::spawn(supervise(
             bin,
             store,
-            events,
+            ups,
             rx,
             pending.clone(),
             state.clone(),
         ));
-        Texts { tx, pending, state }
+        Texts {
+            tx,
+            pending,
+            state,
+            timeout: REQUEST_TIMEOUT,
+        }
+    }
+
+    /// Shorter request timeout (tests).
+    pub fn with_timeout(mut self, t: Duration) -> Texts {
+        self.timeout = t;
+        self
     }
 
     pub async fn status(&self) -> Value {
@@ -133,7 +145,7 @@ impl Texts {
             self.pending.lock().await.remove(&id);
             return json!({"ok": false, "error": "texts not running"});
         }
-        match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
+        match tokio::time::timeout(self.timeout, rx).await {
             Ok(Ok(v)) => v,
             _ => {
                 self.pending.lock().await.remove(&id);
@@ -151,7 +163,7 @@ impl Texts {
 async fn supervise(
     bin: PathBuf,
     store: Arc<dyn SessionStore>,
-    events: broadcast::Sender<String>,
+    ups: mpsc::UnboundedSender<Value>,
     mut cmds: mpsc::Receiver<Value>,
     pending: Pending,
     state: Arc<Mutex<Value>>,
@@ -185,7 +197,10 @@ async fn supervise(
                 .flatten()
         };
         if let Some(blob) = session.and_then(|b| serde_json::from_str::<Value>(&b).ok()) {
-            state.lock().await["paired"] = json!(true);
+            let mut s = state.lock().await;
+            s["paired"] = json!(true);
+            let _ = ups.send(state_event(&s));
+            drop(s);
             let _ = stdin
                 .write_all(format!("{}\n", json!({"cmd": "load", "session": blob})).as_bytes())
                 .await;
@@ -201,7 +216,7 @@ async fn supervise(
                 line = lines.next_line() => {
                     let Ok(Some(line)) = line else { break };
                     let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-                    on_event(v, &store, &events, &pending, &state).await;
+                    on_event(v, &store, &ups, &pending, &state).await;
                 }
             }
         }
@@ -209,6 +224,7 @@ async fn supervise(
         {
             let mut s = state.lock().await;
             s["connected"] = json!(false);
+            let _ = ups.send(state_event(&s));
         }
         warn!("texts: the sidecar stopped; restarting");
         if started.elapsed() > Duration::from_secs(60) {
@@ -219,68 +235,65 @@ async fn supervise(
     }
 }
 
+fn state_event(s: &Value) -> Value {
+    let mut e = s.clone();
+    e["event"] = json!("state");
+    e
+}
+
 async fn on_event(
     v: Value,
     store: &Arc<dyn SessionStore>,
-    events: &broadcast::Sender<String>,
+    ups: &mpsc::UnboundedSender<Value>,
     pending: &Pending,
     state: &Arc<Mutex<Value>>,
 ) {
     let ev = v["event"].as_str().unwrap_or_default().to_string();
-    let emit = |name: &str, mut body: Value| {
-        body["event"] = json!(name);
-        let _ = events.send(body.to_string());
-    };
     match ev.as_str() {
         // Never published: straight into the keyring.
         "session" => {
             if let Some(blob) = v.get("session").map(|b| b.to_string()) {
                 let s = store.clone();
                 let _ = tokio::task::spawn_blocking(move || s.store(&blob)).await;
-                state.lock().await["paired"] = json!(true);
+                let mut st = state.lock().await;
+                if st["paired"] != true {
+                    st["paired"] = json!(true);
+                    let _ = ups.send(state_event(&st));
+                }
             }
             return;
         }
         "ready" => {
             let mut s = state.lock().await;
             s["connected"] = json!(true);
-            emit("texts.state", s.clone());
+            let _ = ups.send(state_event(&s));
         }
         "phone" => {
             let mut s = state.lock().await;
             s["phone"] = v["responding"].clone();
-            emit("texts.state", s.clone());
+            let _ = ups.send(state_event(&s));
         }
-        "emoji" => emit(
-            "texts.emoji",
-            json!({"emoji": v["emoji"], "image": v["image"]}),
-        ),
-        "qr" => emit("texts.qr", json!({"url": v["url"]})),
-        "paired" => {
-            info!("texts: paired with Google Messages");
-            emit("texts.paired", json!({}));
-        }
+        "paired" => info!("texts: paired with Google Messages"),
         "unpaired" => {
             let s = store.clone();
             let _ = tokio::task::spawn_blocking(move || s.delete()).await;
             let mut st = state.lock().await;
             st["paired"] = json!(false);
             st["connected"] = json!(false);
-            emit("texts.state", st.clone());
+            let _ = ups.send(state_event(&st));
         }
-        "message" => emit("texts.message", json!({"message": v["message"]})),
         // The sidecar's connection to Google stopped for good (credentials rejected, signed out
         // of the Google account): libgm does not reconnect, so the link is down until a re-pair.
+        // The error itself still goes up below (`texts.error`).
         "error" if v["fatal"] == true => {
             let mut s = state.lock().await;
             s["connected"] = json!(false);
-            emit("texts.state", s.clone());
+            let _ = ups.send(state_event(&s));
         }
-        "settings" | "hello" => {}
         _ => {}
     }
     // Answers to requests carry their id; anything nobody waits for (pairing runs without a
-    // waiter) is published, errors included, so nothing is lost silently.
+    // waiter) goes up, errors included, so nothing is lost silently.
     let waiter = match v["id"].as_str() {
         Some(id) => pending.lock().await.remove(id),
         None => None,
@@ -291,11 +304,14 @@ async fn on_event(
             answer["ok"] = json!(ev != "error" && answer.get("ok") != Some(&json!(false)));
             let _ = tx.send(answer);
         }
-        None if ev == "error" => {
-            warn!(error = %v["error"], "texts: sidecar error");
-            emit("texts.error", json!({"error": v["error"]}));
+        None => {
+            if ev == "error" {
+                warn!(error = %v["error"], "texts: sidecar error");
+            }
+            if !matches!(ev.as_str(), "ready" | "phone" | "settings" | "hello") {
+                let _ = ups.send(v);
+            }
         }
-        None => {}
     }
 }
 
@@ -342,8 +358,8 @@ for line in sys.stdin:
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let store = Arc::new(Mem(std::sync::Mutex::new(Some(r#"{"old": true}"#.into()))));
-        let (events, mut rx) = broadcast::channel(64);
-        let t = Texts::start(bin, store.clone(), events);
+        let (ups, mut rx) = mpsc::unbounded_channel();
+        let t = Texts::start(bin, store.clone(), ups);
         let list = t
             .request(json!({"cmd": "conversations", "limit": 10}))
             .await;
@@ -354,10 +370,9 @@ for line in sys.stdin:
             .await;
         assert_eq!(sent["status"], "SUCCESS");
         let mut saw = false;
-        while let Ok(Ok(e)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
-            let e: Value = serde_json::from_str(&e).unwrap();
+        while let Ok(Some(e)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
             assert_ne!(e["event"], "session", "the session is never published");
-            if e["event"] == "texts.message" {
+            if e["event"] == "message" {
                 saw = true;
                 break;
             }
@@ -388,19 +403,19 @@ for line in sys.stdin:
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let store = Arc::new(Mem(std::sync::Mutex::new(Some(r#"{"old": true}"#.into()))));
-        let (events, mut rx) = broadcast::channel(64);
-        let t = Texts::start(bin, store, events);
+        let (ups, mut rx) = mpsc::unbounded_channel();
+        let t = Texts::start(bin, store, ups);
         let mut states = vec![];
-        while let Ok(Ok(e)) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
-            let e: Value = serde_json::from_str(&e).unwrap();
-            if e["event"] == "texts.state" {
+        while let Ok(Some(e)) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+            if e["event"] == "state" {
                 states.push(e["connected"].clone());
             }
-            if e["event"] == "texts.error" {
+            if e["event"] == "error" {
                 break;
             }
         }
-        assert_eq!(states, vec![json!(true), json!(false)]);
+        // (The hub may first hear the starting state, not yet connected.)
+        assert!(states.ends_with(&[json!(true), json!(false)]), "{states:?}");
         assert_eq!(t.status().await["connected"], false);
         assert_eq!(t.status().await["paired"], true);
     }

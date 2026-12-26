@@ -1,7 +1,8 @@
 //! The control socket (`$XDG_RUNTIME_DIR/edex-link.sock`, mode 0600): JSON lines.
 //!
 //! Requests: `{"cmd":"status"}`, `{"cmd":"pair.start"}`, `{"cmd":"pair.confirm"}`,
-//! `{"cmd":"pair.reject"}`, `{"cmd":"unpair"}`, `{"cmd":"send","t":"find.ring","b":{"on":true}}`.
+//! `{"cmd":"pair.reject"}`, `{"cmd":"unpair"}`, `{"cmd":"send","t":"find.ring","b":{"on":true}}`,
+//! `{"cmd":"find.stop"}` (stop "find my laptop" ringing here).
 //! Each gets one JSON answer line. `{"cmd":"subscribe"}` turns the connection into an event
 //! stream (`{"event":"phone","t":…,"b":…}`, `link`, `pair.sas`, `paired`, `unpaired`, …).
 
@@ -72,7 +73,7 @@ async fn client(s: UnixStream, shared: Shared) -> anyhow::Result<()> {
                 }
             }
         }
-        // Texts go straight to the sidecar (they can wait on the phone; the manager must not).
+        // Texts go to the texts hub (they can wait on the phone; the manager must not).
         if let Some(cmd) = req["cmd"].as_str().and_then(|c| c.strip_prefix("texts.")) {
             let answer = texts_command(&shared, cmd, req.clone()).await;
             wr.write_all(format!("{answer}\n").as_bytes()).await?;
@@ -89,25 +90,8 @@ async fn client(s: UnixStream, shared: Shared) -> anyhow::Result<()> {
 }
 
 async fn texts_command(shared: &Shared, cmd: &str, req: Value) -> Value {
-    let Some(t) = &shared.texts else {
-        return json!({"ok": false, "error": "texts are off: edex-link-gm is not installed"});
-    };
-    match cmd {
-        "status" => {
-            let mut s = t.status().await;
-            s["ok"] = json!(true);
-            s
-        }
-        "conversations" => t.request(json!({"cmd": "conversations", "limit": req["limit"].as_i64().unwrap_or(25)})).await,
-        "messages" => t.request(json!({"cmd": "messages", "conversation": req["conversation"], "limit": req["limit"].as_i64().unwrap_or(50)})).await,
-        "send" => t.request(json!({"cmd": "send", "conversation": req["conversation"], "to": req["to"], "text": req["text"]})).await,
-        "unpair" => t.request(json!({"cmd": "unpair"})).await,
-        // Pairing answers on the event stream (texts.emoji / texts.qr, then texts.paired).
-        "pair_google" => {
-            let ok = t.send(json!({"cmd": "pair_google", "id": "pair", "cookies": req["cookies"], "botguard": req["botguard"], "auth_user": req["auth_user"]})).await;
-            json!({"ok": ok})
-        }
-        "pair_qr" => json!({"ok": t.send(json!({"cmd": "pair", "id": "pair"})).await}),
-        other => json!({"ok": false, "error": format!("unknown texts command {other}")}),
+    match &shared.texts {
+        Some(hub) => hub.command(cmd, req).await,
+        None => json!({"ok": false, "error": "texts are off: the texts cache could not be opened"}),
     }
 }

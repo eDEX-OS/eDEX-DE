@@ -17,6 +17,7 @@ mod icons;
 mod input;
 mod ipc_handler;
 mod link;
+mod link_logic;
 mod notes;
 mod notif_image;
 mod overlays;
@@ -77,7 +78,7 @@ enum Cmd {
         /// Preset id (classic, hybrid, modern, minimal or a user preset).
         #[arg(long)]
         preset: String,
-        /// Overlay drawn on top: none|left|right|launcher|terminal|cheatsheet|settings.
+        /// Overlay drawn on top: none|left|right|launcher|terminal|cheatsheet|settings|link.
         #[arg(long, default_value = "none", value_parser = preview::parse_overlay)]
         overlay: ::std::option::Option<ui::state::OverlayKind>,
         /// Output size in physical pixels.

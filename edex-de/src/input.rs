@@ -46,6 +46,11 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, surface: SurfaceId,
     {
         return;
     }
+    // An inline reply typed in a phone toast (the toast surface holds the keyboard meanwhile).
+    if crate::link::replying(app) && platform.surface_role(surface) == Some(SurfaceRole::Toast) {
+        crate::link::reply_key(app, platform, &key);
+        return;
+    }
     if platform.surface_role(surface) == Some(SurfaceRole::Overlay) || app.state.overlay.is_some() {
         crate::overlays::key(app, platform, &key);
         app.mark_overlay_dirty();
@@ -251,6 +256,58 @@ fn filesystem_key(app: &mut App, key: &KeyInput) {
         _ => return,
     }
     app.mark_canvas_dirty();
+}
+
+/// Right-click on visible row `i` (already selected): open the FILESYSTEM context menu when
+/// it is a file and a phone is paired; false otherwise (the plain right-click action runs).
+pub(crate) fn open_fs_menu(app: &mut App, i: usize) -> bool {
+    let fs = &app.state.filesystem;
+    let is_dir = match fs.entries.get(fs.selected) {
+        Some(e) => e.is_dir,
+        None => return false,
+    };
+    let paired = app.state.link.paired.is_some();
+    if is_dir || !paired {
+        return false;
+    }
+    let items = ui::filesystem::menu_items(is_dir, paired);
+    app.state.filesystem.menu = Some(ui::filesystem::FsMenu { row: i, items });
+    true
+}
+
+/// Row `k` of the FILESYSTEM context menu (opened on the selected entry).
+pub(crate) fn fs_menu_action(app: &mut App, menu: &ui::filesystem::FsMenu, k: usize) {
+    let fs = &app.state.filesystem;
+    let Some(entry) = fs.entries.get(fs.selected).cloned() else {
+        return;
+    };
+    match menu.items.get(k) {
+        Some(ui::filesystem::FsMenuItem::SendToPhone) => {
+            // The marked files when the entry is one of them, else just this one.
+            let paths: Vec<std::path::PathBuf> = if fs.marked.contains(&entry.path) {
+                fs.marked.iter().filter(|p| p.is_file()).cloned().collect()
+            } else {
+                vec![entry.path.clone()]
+            };
+            crate::link::send_files(app, &paths);
+        }
+        Some(ui::filesystem::FsMenuItem::Open) => {
+            if entry.is_dir {
+                app.state.filesystem.enter_selected();
+            } else {
+                ui::filesystem::open_external(&entry.path);
+            }
+        }
+        Some(ui::filesystem::FsMenuItem::TerminalHere) => {
+            let cwd = if entry.is_dir {
+                entry.path.clone()
+            } else {
+                app.state.filesystem.cwd.clone()
+            };
+            open_terminal_at(app, cwd);
+        }
+        None => {}
+    }
 }
 
 fn open_terminal_at(app: &mut App, cwd: std::path::PathBuf) {
@@ -700,6 +757,10 @@ pub fn toast_action(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, i
         }
         return true;
     }
+    if key.starts_with("link:") {
+        crate::link::toast_action(app, platform, id, &key);
+        return true;
+    }
     if key.starts_with("ae:") {
         app.store.dismiss(id);
         crate::aetheris::notification_action(app, platform, &key);
@@ -728,6 +789,7 @@ fn toast_click(app: &mut App, platform: &mut Platform<AppEvent>, target: HitTarg
                 if let Some(s) = &app.notif_server {
                     s.emit_closed(id, notifications::server::CLOSE_DISMISSED);
                 }
+                crate::link::toast_closed(app, platform, id, true);
             }
         }
         HitTarget::ToastAction(id, idx) => {
@@ -779,6 +841,14 @@ fn canvas_click(
     if (app.state.panel_menu.is_some() && !on_menu) || (app.state.system_edit.is_some() && !on_edit)
     {
         crate::panels::dismiss(app);
+        return;
+    }
+    // The FILESYSTEM context menu: a click on a row runs it, anywhere else closes it.
+    if let Some(menu) = app.state.filesystem.menu.take() {
+        app.mark_canvas_dirty();
+        if let HitTarget::FsMenu(k) = target {
+            fs_menu_action(app, &menu, k);
+        }
         return;
     }
     let now = Instant::now();
@@ -908,6 +978,10 @@ fn canvas_click(
                     crate::dnd::press(app, surface, x, y, p);
                 }
             }
+            // A file while a phone is paired: the context menu (with "Send to phone").
+            if btn == button::RIGHT && open_fs_menu(app, i) {
+                return;
+            }
             let fs = &mut app.state.filesystem;
             if btn == button::RIGHT {
                 let cwd = fs
@@ -930,6 +1004,8 @@ fn canvas_click(
                 }
             }
         }
+        // Handled above (the open menu takes the click).
+        HitTarget::FsMenu(_) => {}
         HitTarget::FsBreadcrumb(i) => {
             app.state.focus = PanelFocus::Filesystem;
             app.state.filesystem.go_breadcrumb(i);

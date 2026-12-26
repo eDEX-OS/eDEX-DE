@@ -32,6 +32,7 @@ pub mod glyph {
     pub const HEX: &str = "\u{2b21}";
     pub const AETHERIS: &str = "\u{f06a9}";
     pub const APPS: &str = "\u{f003b}";
+    pub const PHONE: &str = "\u{f011c}";
 }
 
 /// One drawn segment: width is measured before placing.
@@ -50,6 +51,8 @@ enum Part {
     Hexes(Vec<(i32, bool, bool)>),
     /// Two mini meters (cpu, ram) 0..1.
     Meters(f32, f32),
+    /// A small progress bar 0..1 (eDEX Link transfers).
+    Progress(f32, Color),
 }
 
 /// Most tray icons shown on the desktop bar before the "+N" overflow.
@@ -134,6 +137,20 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
         .iter()
         .filter_map(|s| segment(s, state, ctx))
         .collect();
+    // The eDEX Link mark shows while Link is on, before the Aetheris mark, unless the layout
+    // places it itself.
+    let placed = [&look.bar_left, &look.bar_center, &look.bar_right]
+        .iter()
+        .any(|g| g.iter().any(|s| s == "link"));
+    if !placed {
+        if let Some(seg) = segment("link", state, ctx) {
+            let at = right
+                .iter()
+                .position(|s| s.target == HitTarget::Bar(BarItem::Aetheris))
+                .unwrap_or(right.len());
+            right.insert(at, seg);
+        }
+    }
     // Privacy: mic / camera in use always show, in red, at the start of the right group.
     let s = &state.status;
     if s.camera_active {
@@ -389,6 +406,18 @@ fn segment(name: &str, state: &ShellState, ctx: &Ctx) -> Option<Seg> {
                 target: HitTarget::Status(StatusItem::Battery),
             }
         }
+        "link" => {
+            let m = state.link.mark()?;
+            let c = link_color(ctx, m.tone);
+            let mut parts = vec![txt(glyph::PHONE.into(), c), txt(m.label, c)];
+            if let Some(p) = m.progress {
+                parts.push(Part::Progress(p, c));
+            }
+            Seg {
+                parts,
+                target: HitTarget::Bar(BarItem::Link),
+            }
+        }
         "aetheris" => {
             // The Aetheris mark (a hex "A" in the eDEX style) coloured by state, so it reads as
             // Aetheris and not as an anonymous dot; unpaired says so and opens pairing.
@@ -420,6 +449,15 @@ fn segment(name: &str, state: &ShellState, ctx: &Ctx) -> Option<Seg> {
     })
 }
 
+/// The eDEX Link mark's colour for its state (shared with the classic top bar).
+pub fn link_color(ctx: &Ctx, tone: crate::state::LinkTone) -> Color {
+    match tone {
+        crate::state::LinkTone::Dim => ctx.theme.text_dim,
+        crate::state::LinkTone::Connected => ctx.theme.accent,
+        crate::state::LinkTone::Low => ctx.theme.warning,
+    }
+}
+
 fn truncate(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
@@ -441,6 +479,7 @@ fn part_w(ctx: &Ctx, p: &Part, h: f32) -> f32 {
         Part::Text(s, _) => text_w(ctx, s),
         Part::Hexes(ws) => ws.len() as f32 * ((h * 0.62).max(18.0).min(h) + 4.0),
         Part::Meters(..) => h * 1.4,
+        Part::Progress(..) => (h * 1.2).round(),
         Part::Mark(_) => (h * 0.66).round(),
         Part::Icon(_) => (h * 0.62).round(),
     }
@@ -552,6 +591,15 @@ fn place(ctx: &mut Ctx, segs: &[Seg], mut x: f32, bar: Rect, gap: f32, limit: Op
                         *ram,
                         with_alpha(t.border, 0.15),
                         t.accent,
+                    );
+                }
+                Part::Progress(frac, c) => {
+                    let mh = (h * 0.18).round().max(3.0);
+                    ctx.scene.bar(
+                        Rect::new(px, bar.y + (h - mh) / 2.0, pw, mh),
+                        *frac,
+                        with_alpha(*c, 0.18),
+                        *c,
                     );
                 }
                 Part::Icon(img) => {

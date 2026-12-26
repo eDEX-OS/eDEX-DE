@@ -130,6 +130,29 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
     );
     right -= kb_w + 16.0;
 
+    // eDEX Link: the phone mark (hidden while Link is off); opens the PHONE panel.
+    if let Some(m) = state.link.mark() {
+        let c = crate::panels::bar::link_color(ctx, m.tone);
+        let s = ctx.small();
+        let text = format!("{} {}", crate::panels::bar::glyph::PHONE, m.label);
+        let tw = ctx.text_w(&text, s).ceil() + 4.0;
+        let pw = if m.progress.is_some() { 30.0 } else { 0.0 };
+        let r = Rect::new(right - tw - pw, rect.y, tw + pw, rect.h);
+        ctx.scene
+            .text_aligned(Rect::new(r.x, ty, tw, line), s, c, Align::Left, text);
+        if let Some(p) = m.progress {
+            let bh = 4.0;
+            ctx.scene.bar(
+                Rect::new(r.x + tw + 2.0, rect.y + (rect.h - bh) / 2.0, pw - 4.0, bh),
+                p,
+                with_alpha(c, 0.18),
+                c,
+            );
+        }
+        ctx.hits.push(r, HitTarget::Bar(crate::hit::BarItem::Link));
+        right -= r.w + 16.0;
+    }
+
     // System tray (StatusNotifierItem): icons right-aligned before the keyboard layout; when
     // they don't fit in a third of the free space, the rest go behind a "+N" chip.
     if !state.tray.is_empty() {

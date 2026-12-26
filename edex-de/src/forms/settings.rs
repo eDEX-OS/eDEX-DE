@@ -90,6 +90,18 @@ mod id {
     pub const WISPR_ON: u32 = 1410;
     pub const WISPR_CAPS: u32 = 1411;
     pub const LINK_ON: u32 = 1420;
+    pub const LINK_DIR: u32 = 1421;
+    pub const LINK_CLIP: u32 = 1422;
+    pub const LINK_CALL: u32 = 1423;
+    pub const LINK_LOWBAT: u32 = 1424;
+    pub const LINK_BLOCKED: u32 = 1425;
+    pub const LINK_ADV: u32 = 1426;
+    pub const LINK_PORT: u32 = 1427;
+    pub const LINK_NO_LAN: u32 = 1428;
+    pub const LINK_NO_BT: u32 = 1429;
+    pub const LINK_NO_P2P: u32 = 1430;
+    pub const LINK_NO_TAILNET: u32 = 1431;
+    pub const LINK_NO_RELAY: u32 = 1432;
     pub const WISPR_HIDE: u32 = 1413;
     pub const UPD_CHECK: u32 = 1401;
     pub const UPD_INSTALL: u32 = 1402;
@@ -205,6 +217,8 @@ pub struct SettingsScratch {
     pub bt_prompt: Option<(crate::bt_agent::Prompt, std::time::Instant)>,
     /// "Make discoverable" ends at this time.
     pub bt_visible_until: Option<std::time::Instant>,
+    /// Settings → Bluetooth → eDEX Link: the Advanced switches are shown.
+    pub link_advanced: bool,
 }
 
 pub fn open(app: &mut App) {
@@ -1196,6 +1210,68 @@ fn link_controls(app: &App) -> Vec<ui::form::Control> {
             (Some(n), Some(k), true) => format!("{n}: connected ({k})"),
         };
         v.push(info(0, "Phone", state));
+        let c = &app.config.link;
+        v.push(text(
+            id::LINK_DIR,
+            "Files from the phone go to",
+            &c.download_dir,
+            "~/Downloads/eDEX Link",
+        ));
+        v.push(toggle(
+            id::LINK_CLIP,
+            "Send the clipboard to the phone automatically",
+            c.clipboard_auto,
+        ));
+        v.push(toggle(
+            id::LINK_CALL,
+            "Pause media while the phone rings",
+            c.call_pause_media,
+        ));
+        v.push(toggle(
+            id::LINK_LOWBAT,
+            "Say when the phone's battery is low",
+            c.low_battery_toast,
+        ));
+        v.push(text(
+            id::LINK_BLOCKED,
+            "Hide notifications from",
+            &c.notif_blocked_apps.join(", "),
+            "apps, e.g. com.whatsapp, Gmail",
+        ));
+        v.push(toggle(id::LINK_ADV, "Advanced", app.scratch.link_advanced));
+        if app.scratch.link_advanced {
+            v.push(text(
+                id::LINK_PORT,
+                "Port (Wi-Fi and Tailscale)",
+                &c.port.to_string(),
+                "47820",
+            ));
+            v.push(toggle(
+                id::LINK_NO_LAN,
+                "Never use Wi-Fi (same network)",
+                c.disable_lan,
+            ));
+            v.push(toggle(id::LINK_NO_BT, "Never use Bluetooth", c.disable_bt));
+            v.push(toggle(
+                id::LINK_NO_P2P,
+                "Never use Wi-Fi Direct / hotspot",
+                c.disable_p2p,
+            ));
+            v.push(toggle(
+                id::LINK_NO_TAILNET,
+                "Never use Tailscale",
+                c.disable_tailnet,
+            ));
+            v.push(toggle(
+                id::LINK_NO_RELAY,
+                "Never use the eDEX relay",
+                c.disable_relay,
+            ));
+            v.push(note(
+                0,
+                "Changes here restart the eDEX Link daemon. With every link off, the phone can't connect.",
+            ));
+        }
     }
     v.push(note(
         0,
@@ -1906,6 +1982,55 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
             app.config.link.enabled = *v;
             app.commit_config(platform, false);
             crate::link::set_enabled(app, *v);
+            rebuild(app);
+            return;
+        }
+        (id::LINK_ADV, Change::Toggle(v)) => {
+            app.scratch.link_advanced = *v;
+            rebuild(app);
+            return;
+        }
+        (
+            id::LINK_DIR
+            | id::LINK_CLIP
+            | id::LINK_CALL
+            | id::LINK_LOWBAT
+            | id::LINK_BLOCKED
+            | id::LINK_PORT
+            | id::LINK_NO_LAN
+            | id::LINK_NO_BT
+            | id::LINK_NO_P2P
+            | id::LINK_NO_TAILNET
+            | id::LINK_NO_RELAY,
+            _,
+        ) => {
+            let l = &mut app.config.link;
+            match (id, &ch) {
+                (id::LINK_DIR, Change::Text(t)) => l.download_dir = t.trim().to_string(),
+                (id::LINK_BLOCKED, Change::Text(t)) => {
+                    l.notif_blocked_apps = t
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                }
+                (id::LINK_PORT, Change::Text(t)) => {
+                    if let Ok(p) = t.trim().parse::<u16>() {
+                        l.port = p;
+                    }
+                }
+                (id::LINK_CLIP, Change::Toggle(v)) => l.clipboard_auto = *v,
+                (id::LINK_CALL, Change::Toggle(v)) => l.call_pause_media = *v,
+                (id::LINK_LOWBAT, Change::Toggle(v)) => l.low_battery_toast = *v,
+                (id::LINK_NO_LAN, Change::Toggle(v)) => l.disable_lan = *v,
+                (id::LINK_NO_BT, Change::Toggle(v)) => l.disable_bt = *v,
+                (id::LINK_NO_P2P, Change::Toggle(v)) => l.disable_p2p = *v,
+                (id::LINK_NO_TAILNET, Change::Toggle(v)) => l.disable_tailnet = *v,
+                (id::LINK_NO_RELAY, Change::Toggle(v)) => l.disable_relay = *v,
+                _ => return,
+            }
+            app.commit_config(platform, false);
+            crate::link::settings_changed(app);
             rebuild(app);
             return;
         }

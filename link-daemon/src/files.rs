@@ -110,6 +110,9 @@ pub struct Files {
     dir: Option<PathBuf>,
     incoming: HashMap<String, Incoming>,
     outgoing: HashMap<String, Outgoing>,
+    /// Files we asked the phone for (`file.get`, e.g. text attachments): xfer_id → the exact
+    /// destination. They land there (not in Downloads) and end with `file.fetched`.
+    expected: HashMap<String, PathBuf>,
 }
 
 impl Files {
@@ -124,6 +127,26 @@ impl Files {
         self.dir.clone().unwrap_or_else(download_dir)
     }
 
+    /// The phone will offer `xfer_id` (we sent `file.get`); store it at `dest`.
+    pub fn expect(&mut self, xfer_id: &str, dest: PathBuf) {
+        self.expected.insert(xfer_id.to_string(), dest);
+    }
+
+    /// Where an offer goes: its folder and the final file name.
+    fn target(&self, o: &FileOffer) -> (PathBuf, String) {
+        match self.expected.get(&o.xfer_id) {
+            Some(dest) => (
+                dest.parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| self.dir()),
+                dest.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| safe_name(&o.name)),
+            ),
+            None => (self.dir(), safe_name(&o.name)),
+        }
+    }
+
     /// `file.offer` from the phone.
     pub fn on_offer(&mut self, o: FileOffer) -> Vec<Out> {
         let reject = |reason: &str| {
@@ -132,11 +155,10 @@ impl Files {
                 reason: reason.into(),
             }))]
         };
-        let dir = self.dir();
+        let (dir, name) = self.target(&o);
         if std::fs::create_dir_all(&dir).is_err() {
             return reject("space");
         }
-        let name = safe_name(&o.name);
         // The .part file carries name, size and hash, so a re-offer of the same content resumes.
         // `sha256` comes from the phone: only its hex digits may reach the path (no `/` or `..`).
         let tag: String = o
@@ -224,6 +246,8 @@ impl Files {
                 xfer_id: h.xfer_id.clone(),
                 received: t.received,
             })));
+            out.push(Out::Event(serde_json::json!({"event": "file.receiving",
+                "xfer_id": h.xfer_id, "received": t.received, "size": t.offer.size})));
         }
         if t.received == t.offer.size {
             out.extend(self.finish(&h.xfer_id));
@@ -238,6 +262,7 @@ impl Files {
         let _ = t.file.sync_all();
         drop(t.file);
         let ok = sha256_file(&t.part).ok().as_deref() == Some(t.offer.sha256.as_str());
+        let expected = self.expected.remove(xfer);
         if !ok {
             let _ = std::fs::remove_file(&t.part);
             return vec![
@@ -248,6 +273,19 @@ impl Files {
                 })),
                 Out::Event(
                     serde_json::json!({"event": "file.failed", "xfer_id": xfer, "error": "sha256"}),
+                ),
+            ];
+        }
+        if let Some(dest) = expected {
+            let _ = std::fs::rename(&t.part, &dest);
+            return vec![
+                Out::Send(Message::FileDone(FileDone {
+                    xfer_id: xfer.into(),
+                    ok: true,
+                    error: None,
+                })),
+                Out::Event(
+                    serde_json::json!({"event": "file.fetched", "xfer_id": xfer, "path": dest, "size": t.offer.size}),
                 ),
             ];
         }
@@ -326,23 +364,56 @@ impl Files {
         }))
     }
 
-    /// The link chunks should go on now (`None`: no link; the senders pause).
-    pub fn set_link(&mut self, link: Option<(mpsc::Sender<LinkOut>, usize)>) {
-        for o in self.outgoing.values() {
-            o.link.send_replace(link.clone());
+    /// Every outgoing transfer that was accepted: `(xfer_id, size, started)`, `started` once the
+    /// receiver confirmed some bytes.
+    pub fn outgoing(&self) -> Vec<(String, u64, bool)> {
+        self.outgoing
+            .iter()
+            .filter_map(|(x, o)| {
+                let acked = (*o.acked.borrow())?;
+                Some((x.clone(), o.size, acked > 0))
+            })
+            .collect()
+    }
+
+    /// The link `xfer`'s chunks go on now, with its chunk size (`None`: the sender pauses). An
+    /// unchanged link doesn't disturb the sender; a new one restarts it from the acknowledged
+    /// offset.
+    pub fn set_link_for(&mut self, xfer: &str, link: Option<(mpsc::Sender<LinkOut>, usize)>) {
+        if let Some(o) = self.outgoing.get(xfer) {
+            o.link.send_if_modified(|cur| {
+                let same = match (&*cur, &link) {
+                    (Some((a, n)), Some((b, m))) => a.same_channel(b) && n == m,
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same {
+                    *cur = link;
+                }
+                !same
+            });
         }
     }
 
-    pub fn on_accept(
-        &mut self,
-        a: FileAccept,
-        link: Option<(mpsc::Sender<LinkOut>, usize)>,
-    ) -> Vec<Out> {
+    /// The same link for every outgoing transfer.
+    pub fn set_all_links(&mut self, link: Option<(mpsc::Sender<LinkOut>, usize)>) {
+        let ids: Vec<String> = self.outgoing.keys().cloned().collect();
+        for x in ids {
+            self.set_link_for(&x, link.clone());
+        }
+    }
+
+    /// Bulk data is moving (or waiting to): a transfer is in progress either way.
+    pub fn active(&self) -> bool {
+        !self.incoming.is_empty() || self.outgoing.values().any(|o| o.task.is_some())
+    }
+
+    /// `file.accept`: start the sender (on no link until the manager picks one).
+    pub fn on_accept(&mut self, a: FileAccept) -> Vec<Out> {
         let Some(o) = self.outgoing.get_mut(&a.xfer_id) else {
             return vec![];
         };
         o.acked.send_replace(Some(a.offset));
-        o.link.send_replace(link);
         if o.task.is_none() {
             o.task = Some(tokio::spawn(sender(
                 a.xfer_id.clone(),
@@ -353,7 +424,8 @@ impl Files {
             )));
         }
         vec![Out::Event(
-            serde_json::json!({"event": "file.sending", "xfer_id": a.xfer_id, "offset": a.offset, "size": o.size}),
+            serde_json::json!({"event": "file.sending", "xfer_id": a.xfer_id, "offset": a.offset, "size": o.size,
+                "name": o.path.file_name().map(|n| n.to_string_lossy().to_string())}),
         )]
     }
 
@@ -383,6 +455,7 @@ impl Files {
 
     pub fn on_cancel(&mut self, xfer: &str) -> Vec<Out> {
         self.end_outgoing(xfer);
+        self.expected.remove(xfer);
         if let Some(t) = self.incoming.remove(xfer) {
             drop(t.file);
             // The .part stays: a later offer of the same file resumes from it.

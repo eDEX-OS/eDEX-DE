@@ -84,6 +84,7 @@ pub fn parse_overlay(s: &str) -> Result<Option<OverlayKind>, String> {
         "settings" => OverlayKind::Settings,
         "notifications" => OverlayKind::Notifications,
         "power" => OverlayKind::Power,
+        "link" => OverlayKind::LinkApp,
         "aetheris" => OverlayKind::AetherisApp,
         other => return Err(format!("unknown overlay {other:?}")),
     }))
@@ -184,6 +185,26 @@ pub fn run(opts: &PreviewOptions) -> Result<()> {
     let metrics = gpu.metrics(preset.typography.ui_size, preset.typography.mono_size);
     let mut state = preview_state(&preset, theme, metrics);
     state.overlay = opts.overlay;
+    // Extra demo states for eDEX Link screenshots: EDEX_PREVIEW_LINK=bt-off,kde,fsmenu,off.
+    let extra = std::env::var("EDEX_PREVIEW_LINK").unwrap_or_default();
+    for w in extra.split(',').map(str::trim) {
+        match w {
+            "bt-off" => state.link.bt_adapter = Some(false),
+            "kde" => state.link.kde_prompt = true,
+            "off" => state.link.enabled = false,
+            "fsmenu" => {
+                let fs = &mut state.filesystem;
+                if let Some(i) = fs.entries.iter().position(|e| !e.is_dir) {
+                    fs.selected = i;
+                    fs.menu = Some(ui::filesystem::FsMenu {
+                        row: i.saturating_sub(fs.scroll_offset),
+                        items: ui::filesystem::menu_items(false, state.link.paired.is_some()),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
     if let Some(side) = &opts.panel_menu {
         state.panel_menu = Some(ui::state::PanelMenu {
             system_insert: None,

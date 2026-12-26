@@ -138,6 +138,9 @@ pub fn sync_toasts(app: &mut App) {
                 .image
                 .as_ref()
                 .and_then(|i| crate::notif_image::ensure(&mut app.state.icons, i)),
+            icon: (!n.icon.is_empty() && app.state.icons.contains_key(&n.icon))
+                .then(|| n.icon.clone()),
+            reply: crate::link::reply_for(&app.link, n.id),
         })
         .collect();
     if app.state.animations {
@@ -266,6 +269,7 @@ pub fn system_reply(app: &mut App, platform: &mut Platform<AppEvent>, reply: Sys
         }
         SysReply::Bluetooth(b) => {
             app.state.status.bluetooth_on = b.powered;
+            app.state.link.bt_adapter = b.available.then_some(b.powered);
             app.state.status.bluetooth_connected = b.devices.iter().filter(|d| d.connected).count();
             app.sys.bluetooth = b;
             app.mark_canvas_dirty();
