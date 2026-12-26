@@ -23,6 +23,30 @@ pub const HIT_POWEROFF: u32 = 12;
 pub struct Rendered {
     pub scene: Scene,
     pub hits: HitMap,
+    /// The AUTHENTICATION panel (layout tests check what lands inside it).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub panel: Rect,
+}
+
+/// Rows of the user list shown at once.
+const VISIBLE_USERS: usize = 4;
+
+/// Height of the AUTHENTICATION panel showing `rows` user rows (None: the user name is typed
+/// in): the frame's title bar and padding plus the rows `render` lays out, at least the
+/// classic 17.5 lines.
+fn panel_height(line: f32, rows: Option<usize>) -> f32 {
+    let who = match rows {
+        Some(n) => {
+            let rows = n as f32;
+            line * (1.0 + rows * 1.6 + 0.4) + rows * 2.0
+        }
+        None => line * 3.2,
+    };
+    // Start offset, prompt, Caps Lock, message, session and submit rows.
+    let content = line * (0.5 + 1.0 + 2.0 + 1.1 + 2.4 + 1.0 + 2.2 + 1.7) + who;
+    // Title bar (line + 1 px, 4 px gap) above, 6 px frame inset and half a line of air below.
+    let frame = line + 1.0 + 4.0 + 6.0 + line * 0.5;
+    (content + frame).max(line * 17.5)
 }
 
 fn hex_grid(scene: &mut Scene, theme: &Theme, w: f32, h: f32, pulse: f32) {
@@ -114,28 +138,40 @@ pub fn render(g: &Greeter, width: f32, height: f32) -> Rendered {
     // Big clock above the login panel.
     let clock_size = (font * 3.4).round();
     let clock_y = bar_h + (height * 0.06).max(line);
-    ctx.scene.text_bold(
-        Rect::new(0.0, clock_y, width, clock_size * 1.3),
-        clock_size,
-        theme.border,
-        Align::Center,
-        g.clock.clone(),
-    );
-    ctx.scene.text_aligned(
-        Rect::new(0.0, clock_y + clock_size * 1.3, width, line),
-        font,
-        theme.text_secondary,
-        Align::Center,
-        g.date.to_uppercase(),
-    );
 
-    // Login panel.
+    // Login panel: tall enough for what it holds (the user list grows it up to four rows).
+    let list = g.cfg.show_users && !g.users.is_empty();
     let pw = (width * 0.42).clamp(420.0, 640.0);
-    let ph = line * 17.5;
     let top = clock_y + clock_size * 1.3 + line * 2.0;
-    let py = top
-        .max((height - ph) / 2.0)
-        .min((height - ph - line * 3.0).max(top));
+    // Keep the panel clear of the power buttons and footer; on a short screen (small
+    // resolution or a large scale) it moves up over the big clock, which is then dropped
+    // (the top bar still shows the time), and the user list shows fewer rows at once.
+    let floor = height - 24.0 - line * 1.6 - 8.0;
+    let room = floor - (bar_h + line * 0.5);
+    let visible = (1..=g.users.len().clamp(1, VISIBLE_USERS))
+        .rev()
+        .find(|&rows| panel_height(line, Some(rows)) <= room)
+        .unwrap_or(1);
+    let ph = panel_height(line, list.then_some(visible));
+    let py = top.max((height - ph) / 2.0).min(floor - ph);
+    let show_clock = py >= top;
+    let py = py.max(bar_h + line * 0.5);
+    if show_clock {
+        ctx.scene.text_bold(
+            Rect::new(0.0, clock_y, width, clock_size * 1.3),
+            clock_size,
+            theme.border,
+            Align::Center,
+            g.clock.clone(),
+        );
+        ctx.scene.text_aligned(
+            Rect::new(0.0, clock_y + clock_size * 1.3, width, line),
+            font,
+            theme.text_secondary,
+            Align::Center,
+            g.date.to_uppercase(),
+        );
+    }
     let panel = Rect::new(((width - pw) / 2.0).round(), py.round(), pw, ph);
     let inner = ctx.frame(panel, Some("AUTHENTICATION"));
     // Scan line sweeping down the panel.
@@ -161,7 +197,7 @@ pub fn render(g: &Greeter, width: f32, height: f32) -> Rendered {
     }
     let mut y = inner.y + line * 0.5;
     // The selected user's monogram in a hexagon, top right of the panel.
-    let who = if g.cfg.show_users && !g.users.is_empty() {
+    let who = if list {
         g.users
             .get(g.user_idx)
             .map(|u| u.real_name.clone())
@@ -184,10 +220,9 @@ pub fn render(g: &Greeter, width: f32, height: f32) -> Rendered {
     }
 
     // User list or user entry.
-    if g.cfg.show_users && !g.users.is_empty() {
+    if list {
         ctx.label_small(Rect::new(inner.x, y, inner.w, line), "USER", theme.text_dim);
         y += line;
-        let visible = 4usize;
         let start = g
             .user_idx
             .saturating_sub(visible - 1)
@@ -196,8 +231,14 @@ pub fn render(g: &Greeter, width: f32, height: f32) -> Rendered {
             let r = Rect::new(inner.x, y, inner.w, line * 1.6);
             let selected = i == g.user_idx;
             ctx.row(r, selected, HitTarget::OverlayItem(HIT_USER + i as u32));
+            // Long names end in an ellipsis instead of being cut at (or, for the
+            // right-aligned login, from the start of) their half of the row.
+            let real_w = r.w * 0.5 - 18.0;
+            let login_w = r.w * 0.5 - 12.0;
+            let real_name = ctx.fit_text(&u.real_name, real_w, font);
+            let login = ctx.fit_text(&u.name, login_w, font * 0.9);
             ctx.scene.text_bold(
-                Rect::new(r.x + 12.0, r.y + line * 0.2, r.w * 0.5, line * 1.2),
+                Rect::new(r.x + 12.0, r.y + line * 0.2, real_w, line * 1.2),
                 font,
                 if selected {
                     theme.text_primary
@@ -205,15 +246,10 @@ pub fn render(g: &Greeter, width: f32, height: f32) -> Rendered {
                     theme.text_secondary
                 },
                 Align::Left,
-                u.real_name.clone(),
+                real_name,
             );
             ctx.scene.text_aligned(
-                Rect::new(
-                    r.x + r.w * 0.5,
-                    r.y + line * 0.2,
-                    r.w * 0.5 - 12.0,
-                    line * 1.2,
-                ),
+                Rect::new(r.x + r.w * 0.5, r.y + line * 0.2, login_w, line * 1.2),
                 font * 0.9,
                 if selected {
                     theme.text_secondary
@@ -221,7 +257,7 @@ pub fn render(g: &Greeter, width: f32, height: f32) -> Rendered {
                     theme.text_dim
                 },
                 Align::Right,
-                u.name.clone(),
+                login,
             );
             y += line * 1.6 + 2.0;
         }
@@ -259,8 +295,7 @@ pub fn render(g: &Greeter, width: f32, height: f32) -> Rendered {
     );
     y += line;
     let r = Rect::new(inner.x, y, inner.w, line * 1.7);
-    let editing = matches!(g.phase, Phase::Prompt)
-        || (g.phase == Phase::PickUser && (g.cfg.show_users && !g.users.is_empty()));
+    let editing = matches!(g.phase, Phase::Prompt) || (g.phase == Phase::PickUser && list);
     ctx.text_input(
         r,
         &g.input,
@@ -326,8 +361,11 @@ pub fn render(g: &Greeter, width: f32, height: f32) -> Rendered {
         false,
         g.sessions.len() > 1,
     );
+    // Centred text wider than its box loses both ends; cut it with an ellipsis instead.
+    let name_w = inner.w - 2.0 * bw - 16.0;
+    let name = ctx.fit_text(&name, name_w, font);
     ctx.scene.text_aligned(
-        Rect::new(inner.x + bw + 8.0, y, inner.w - 2.0 * bw - 16.0, line * 1.5),
+        Rect::new(inner.x + bw + 8.0, y, name_w, line * 1.5),
         font,
         theme.text_primary,
         Align::Center,
@@ -385,7 +423,7 @@ pub fn render(g: &Greeter, width: f32, height: f32) -> Rendered {
         color: theme.border,
         intensity: 0.18,
     });
-    Rendered { scene, hits }
+    Rendered { scene, hits, panel }
 }
 
 fn fmt_gib(kb: u64) -> String {
