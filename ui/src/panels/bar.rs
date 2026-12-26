@@ -155,12 +155,25 @@ pub fn draw(ctx: &mut Ctx, rect: Rect, state: &ShellState) {
         );
     }
 
-    let lw: f32 = widths(ctx, &left, inner.h, gap);
+    // The window title is flexible: it takes whatever the left group leaves before the
+    // centre/right groups, so it must not count towards where the centre goes (a long title
+    // pushed the clock off the right edge of the screen).
+    let fixed_left: Vec<&Seg> = left
+        .iter()
+        .filter(|s| s.target != HitTarget::Bar(BarItem::Window))
+        .collect();
+    let lw: f32 = fixed_left
+        .iter()
+        .map(|s| seg_w(ctx, s, inner.h) + gap)
+        .sum::<f32>();
     let cw: f32 = widths(ctx, &center, inner.h, gap);
     let rw: f32 = widths(ctx, &right, inner.h, gap);
-    // The window title takes whatever the left group leaves before the centre/right groups.
-    let cx = (inner.x + (inner.w - cw) / 2.0).max(inner.x + lw + gap);
-    let left_limit = cx - gap;
+    let cx = (inner.x + (inner.w - cw) / 2.0).max(inner.x + lw);
+    let left_limit = if center.is_empty() {
+        inner.right() - rw
+    } else {
+        cx
+    } - gap;
     place(ctx, &left, inner.x, inner, gap, Some(left_limit));
     place(ctx, &center, cx, inner, gap, None);
     place(ctx, &right, inner.right() - rw, inner, gap, None);
@@ -569,5 +582,35 @@ fn place(ctx: &mut Ctx, segs: &[Seg], mut x: f32, bar: Rect, gap: f32, limit: Op
             px += pw + 6.0;
         }
         x += w + gap;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> ShellState {
+        let mut s = ShellState::new(
+            crate::theme::builtin_tron(),
+            crate::layout::Metrics::default(),
+        );
+        s.clock = "14:27:09".into();
+        s.date = "Thu 17 Dec 2026".into();
+        s
+    }
+
+    #[test]
+    fn a_long_window_title_does_not_push_the_clock_off_centre() {
+        let (w, h) = (1366.0, 30.0);
+        let mut s = state();
+        s.active_window = Some("x".into());
+        let short = crate::shell::render_bar(&s, w, h);
+        let centred = short.hits.rect_of(HitTarget::Clock).unwrap();
+        s.active_window = Some("A very long browser tab title ".repeat(8));
+        let long = crate::shell::render_bar(&s, w, h);
+        let clock = long.hits.rect_of(HitTarget::Clock).unwrap();
+        assert_eq!(clock, centred);
+        let title = long.hits.rect_of(HitTarget::Bar(BarItem::Window)).unwrap();
+        assert!(title.right() <= clock.x, "title {title:?} clock {clock:?}");
     }
 }
