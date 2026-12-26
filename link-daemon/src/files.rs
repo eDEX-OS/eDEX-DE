@@ -21,6 +21,13 @@ use crate::LinkOut;
 
 /// How far a sender may run ahead of the receiver's acknowledged bytes.
 pub const WINDOW: u64 = 8 * 1024 * 1024;
+/// The window on the relay: everything in flight there sits in the relay's and the phone's
+/// WebSocket buffers ahead of control messages, at a fraction of LAN speed. Two `file.progress`
+/// intervals, so the sender still never waits for each acknowledgement.
+pub const RELAY_WINDOW: u64 = 2 * 1024 * 1024;
+
+/// Where a file's chunks go: the link's queue, the chunk size and the send window.
+pub type Lane = (mpsc::Sender<LinkOut>, usize, u64);
 /// `file.progress` at least this often.
 const PROGRESS_EVERY: u64 = 1024 * 1024;
 
@@ -93,7 +100,7 @@ struct Outgoing {
     /// The receiver's acknowledged bytes; `None` until `file.accept`.
     acked: watch::Sender<Option<u64>>,
     /// The link to send chunks on (changes on a switch: the task restarts from `acked`).
-    link: watch::Sender<Option<(mpsc::Sender<LinkOut>, usize)>>,
+    link: watch::Sender<Option<Lane>>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -379,11 +386,11 @@ impl Files {
     /// The link `xfer`'s chunks go on now, with its chunk size (`None`: the sender pauses). An
     /// unchanged link doesn't disturb the sender; a new one restarts it from the acknowledged
     /// offset.
-    pub fn set_link_for(&mut self, xfer: &str, link: Option<(mpsc::Sender<LinkOut>, usize)>) {
+    pub fn set_link_for(&mut self, xfer: &str, link: Option<Lane>) {
         if let Some(o) = self.outgoing.get(xfer) {
             o.link.send_if_modified(|cur| {
                 let same = match (&*cur, &link) {
-                    (Some((a, n)), Some((b, m))) => a.same_channel(b) && n == m,
+                    (Some((a, n, w)), Some((b, m, v))) => a.same_channel(b) && n == m && w == v,
                     (None, None) => true,
                     _ => false,
                 };
@@ -396,7 +403,7 @@ impl Files {
     }
 
     /// The same link for every outgoing transfer.
-    pub fn set_all_links(&mut self, link: Option<(mpsc::Sender<LinkOut>, usize)>) {
+    pub fn set_all_links(&mut self, link: Option<Lane>) {
         let ids: Vec<String> = self.outgoing.keys().cloned().collect();
         for x in ids {
             self.set_link_for(&x, link.clone());
@@ -474,26 +481,26 @@ impl Files {
     }
 }
 
-/// Stream `path` from the acknowledged offset over the current link, within [`WINDOW`]; restart
+/// Stream `path` from the acknowledged offset over the current link, within its window; restart
 /// from the acknowledged offset whenever the link changes.
 async fn sender(
     xfer: String,
     path: PathBuf,
     size: u64,
     mut acked: watch::Receiver<Option<u64>>,
-    mut link: watch::Receiver<Option<(mpsc::Sender<LinkOut>, usize)>>,
+    mut link: watch::Receiver<Option<Lane>>,
 ) {
     let Ok(mut file) = std::fs::File::open(&path) else {
         return;
     };
     let mut next = acked.borrow().unwrap_or(0);
-    let mut current: Option<(mpsc::Sender<LinkOut>, usize)> = None;
+    let mut current: Option<Lane> = None;
     loop {
         // Always follow the manager's current link; on a change, resend from what the receiver
         // confirmed (waiting on `changed()` marks a change seen, so compare the channel itself).
         let latest = link.borrow_and_update().clone();
         let same = match (&latest, &current) {
-            (Some((a, _)), Some((b, _))) => a.same_channel(b),
+            (Some((a, ..)), Some((b, ..))) => a.same_channel(b),
             (None, None) => true,
             _ => false,
         };
@@ -505,13 +512,13 @@ async fn sender(
         if confirmed >= size {
             return;
         }
-        let Some((tx, chunk)) = current.clone() else {
+        let Some((tx, chunk, window)) = current.clone() else {
             if link.changed().await.is_err() {
                 return;
             }
             continue;
         };
-        if next >= size || next >= confirmed + WINDOW {
+        if next >= size || next >= confirmed + window {
             // Wait for progress (or a link change).
             tokio::select! {
                 r = acked.changed() => if r.is_err() { return },

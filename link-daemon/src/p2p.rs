@@ -49,6 +49,16 @@ pub fn chunk_size(k: LinkKind) -> usize {
     }
 }
 
+/// How far a file sender may run ahead of the receiver on a link (smaller on the relay, so
+/// control messages don't wait behind megabytes of file data there).
+pub fn send_window(k: LinkKind) -> u64 {
+    if k == LinkKind::Relay {
+        crate::files::RELAY_WINDOW
+    } else {
+        crate::files::WINDOW
+    }
+}
+
 /// Where a file's chunks go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Plan {
@@ -510,6 +520,10 @@ mod tests {
         );
         assert_eq!(chunk_size(Bt), 16 * 1024);
         assert_eq!(chunk_size(Lan), link_proto::CHUNK);
+        assert_eq!(send_window(Relay), crate::files::RELAY_WINDOW);
+        assert_eq!(send_window(Lan), crate::files::WINDOW);
+        // At least two progress intervals (1 MiB): the sender keeps streaming between them.
+        assert!(send_window(Relay) >= 2 * 1024 * 1024);
     }
 
     fn group() -> GroupInfo {

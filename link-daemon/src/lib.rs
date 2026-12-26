@@ -830,10 +830,13 @@ impl Manager {
         for (xfer, size, started) in self.files.outgoing() {
             let plan = p2p::bulk_plan(&links, size, max, failed, started);
             raise |= plan.raise_p2p;
-            let link = plan
-                .link
-                .and_then(|id| self.links.get(&id))
-                .map(|l| (l.tx.clone(), p2p::chunk_size(l.kind)));
+            let link = plan.link.and_then(|id| self.links.get(&id)).map(|l| {
+                (
+                    l.tx.clone(),
+                    p2p::chunk_size(l.kind),
+                    p2p::send_window(l.kind),
+                )
+            });
             self.files.set_link_for(&xfer, link);
         }
         if raise {

@@ -209,6 +209,27 @@ where
     }
 }
 
+/// A link's outgoing frames in two lanes: control (JSON, close) before file chunks (binary
+/// frames), each in order. The file window bounds the chunk lane.
+#[derive(Default)]
+struct OutQueue {
+    control: std::collections::VecDeque<LinkOut>,
+    bulk: std::collections::VecDeque<LinkOut>,
+}
+
+impl OutQueue {
+    fn push(&mut self, out: LinkOut) {
+        match out {
+            LinkOut::Frame(Frame::Binary { .. }) => self.bulk.push_back(out),
+            _ => self.control.push_back(out),
+        }
+    }
+
+    fn pop(&mut self) -> Option<LinkOut> {
+        self.control.pop_front().or_else(|| self.bulk.pop_front())
+    }
+}
+
 /// A session link: frames to the manager, the manager's frames to the stream.
 pub async fn run_link<R, W>(
     mut rd: R,
@@ -235,7 +256,19 @@ pub async fn run_link<R, W>(
         }
     });
     let writer = async {
-        while let Some(out) = rx.recv().await {
+        let mut q = OutQueue::default();
+        loop {
+            // Take what is already queued so control frames pass the file chunks ahead of them.
+            while let Ok(out) = rx.try_recv() {
+                q.push(out);
+            }
+            let out = match q.pop() {
+                Some(out) => out,
+                None => match rx.recv().await {
+                    Some(out) => out,
+                    None => break,
+                },
+            };
             let r = match out {
                 LinkOut::Json(j) => write_frame(&mut wr, &Frame::Json(j)).await,
                 LinkOut::Frame(f) => write_frame(&mut wr, &f).await,
@@ -377,6 +410,35 @@ pub fn local_candidates(port: u16) -> LinkCandidates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_frames_pass_queued_file_chunks() {
+        let chunk = |n: u64| {
+            LinkOut::Frame(Frame::Binary {
+                header: serde_json::json!({"offset": n}),
+                data: vec![0; 4],
+            })
+        };
+        let mut q = OutQueue::default();
+        q.push(chunk(0));
+        q.push(chunk(1));
+        q.push(LinkOut::Json("p2p.request".into()));
+        q.push(chunk(2));
+        q.push(LinkOut::Json("pong".into()));
+        let order: Vec<String> = std::iter::from_fn(|| q.pop())
+            .map(|o| match o {
+                LinkOut::Json(j) => j,
+                LinkOut::Frame(Frame::Binary { header, .. }) => {
+                    format!("chunk {}", header["offset"])
+                }
+                _ => "other".into(),
+            })
+            .collect();
+        assert_eq!(
+            order,
+            ["p2p.request", "pong", "chunk 0", "chunk 1", "chunk 2"]
+        );
+    }
 
     #[test]
     fn virtual_interfaces_are_not_candidates() {
