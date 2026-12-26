@@ -176,6 +176,24 @@ fn fmt_gib(kb: u64) -> String {
     format!("{:.1} GiB", kb as f64 / (1024.0 * 1024.0))
 }
 
+/// A network rate given in KiB/s, scaled to a readable unit ("312 KiB/s", "11.8 MiB/s"). The
+/// panels used to print the raw KiB/s figure as "kb/s" (kilobits read 8x too low), so a
+/// gigabit download showed as "118000 kb/s".
+pub fn fmt_rate(kib_per_s: f32) -> String {
+    let v = if kib_per_s.is_finite() {
+        kib_per_s.max(0.0)
+    } else {
+        0.0
+    };
+    if v >= 1024.0 * 1024.0 {
+        format!("{:.1} GiB/s", v / (1024.0 * 1024.0))
+    } else if v >= 1024.0 {
+        format!("{:.1} MiB/s", v / 1024.0)
+    } else {
+        format!("{v:.0} KiB/s")
+    }
+}
+
 fn temp_color(t: &crate::theme::Theme, c: f32) -> crate::geometry::Color {
     if c >= 85.0 {
         t.error
@@ -556,7 +574,7 @@ pub fn draw_body(ctx: &mut Ctx, area: Rect, state: &ShellState, editable: bool) 
                         small,
                         t.text_dim,
                         Align::Right,
-                        format!("▲ {:.0} kb/s", si.net_tx_kbps),
+                        format!("▲ {}", fmt_rate(si.net_tx_kbps)),
                     );
                     let rx = Rect::new(body.x, tx.bottom() + 4.0, body.w, graph_h);
                     ctx.scene.sparkline(
@@ -570,7 +588,7 @@ pub fn draw_body(ctx: &mut Ctx, area: Rect, state: &ShellState, editable: bool) 
                         small,
                         t.text_dim,
                         Align::Right,
-                        format!("▼ {:.0} kb/s", si.net_rx_kbps),
+                        format!("▼ {}", fmt_rate(si.net_rx_kbps)),
                     );
                 }
             }
@@ -626,11 +644,9 @@ pub fn draw_body(ctx: &mut Ctx, area: Rect, state: &ShellState, editable: bool) 
                 {
                     for (i, p) in si.processes.iter().take(proc_rows).enumerate() {
                         let y = body.y + i as f32 * line;
-                        let name: String = p
-                            .name
-                            .chars()
-                            .take(((body.w - 110.0) / cw).max(4.0) as usize)
-                            .collect();
+                        // Measured to the name column (the old character count ran 56 px
+                        // into the CPU% column, so long names overprinted it).
+                        let name = ctx.fit_text(&p.name, (body.w - 170.0).max(0.0), small);
                         ctx.label_small(
                             Rect::new(body.x, y, 56.0, line),
                             &p.pid.to_string(),
@@ -739,6 +755,47 @@ mod tests {
         assert!(hits
             .rect_of(HitTarget::Panel(PanelItem::SystemUp(0)))
             .is_none());
+    }
+
+    #[test]
+    fn network_rates_scale_their_unit() {
+        assert_eq!(fmt_rate(312.4), "312 KiB/s");
+        assert_eq!(fmt_rate(120_000.0), "117.2 MiB/s");
+        assert_eq!(fmt_rate(2.0 * 1024.0 * 1024.0), "2.0 GiB/s");
+        assert_eq!(fmt_rate(f32::NAN), "0 KiB/s");
+        assert_eq!(fmt_rate(-5.0), "0 KiB/s");
+    }
+
+    #[test]
+    fn long_process_names_stay_out_of_the_cpu_column() {
+        let mut state = ShellState::new(
+            crate::theme::builtin_edex(),
+            crate::layout::Metrics::default(),
+        );
+        state.sysinfo.processes = vec![crate::state::ProcDisplay {
+            pid: 1,
+            name: "a-very-long-process-name-that-never-ends-at-all-really".into(),
+            cpu_pct: 42.0,
+            mem_str: "1M".into(),
+        }];
+        state.look.system_widgets = vec!["processes".into()];
+        let (scene, _) = render(&state, false);
+        let name = scene
+            .texts
+            .iter()
+            .find(|t| t.spans.iter().any(|s| s.text.starts_with("a-very")))
+            .unwrap();
+        let cpu = scene
+            .texts
+            .iter()
+            .find(|t| t.spans.iter().any(|s| s.text == "42%"))
+            .unwrap();
+        let text: String = name.spans.iter().map(|s| s.text.as_str()).collect();
+        assert!(text.ends_with('…'), "{text}");
+        let size = (state.metrics.ui_font * 0.85).round();
+        let drawn = crate::widgets::text_w(&state.metrics, &text, size);
+        // The CPU% column is 50 px wide and right-aligned; "42%" takes its right part.
+        assert!(name.bounds.x + drawn <= cpu.bounds.x + 2.0, "{drawn}");
     }
 
     #[test]

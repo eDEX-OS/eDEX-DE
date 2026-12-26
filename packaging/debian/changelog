@@ -1,3 +1,10 @@
+edex-de (4.15.3-1) unstable; urgency=medium
+
+  * Notification images, hidden Wi-Fi join, safer self-update, texts and Link fixes,
+    login screen layout, sudo-group admins.
+
+ -- eDEX-OS <edex-de@github.com>  Sat, 26 Dec 2026 05:00:00 +0000
+
 edex-de (4.15.2-1) unstable; urgency=medium
 
   * eDEX Link relay keepalive, Wi-Fi password kept out of the process list, terminal

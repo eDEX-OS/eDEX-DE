@@ -15,7 +15,7 @@ use tracing::{info, warn};
 
 use platform::Platform;
 use ui::hit::LinkAction;
-use ui::state::{LinkConversation, LinkMessage, PanelFocus};
+use ui::state::{LinkConversation, LinkMessage, LinkView, PanelFocus};
 
 use crate::{app::App, events::AppEvent};
 
@@ -39,6 +39,52 @@ type Job = (&'static str, Value);
 #[derive(Default)]
 pub struct Link {
     jobs: Option<mpsc::Sender<Job>>,
+    /// Incoming texts already notified (newest last, bounded): Google sends a message again on
+    /// every status change, and the open thread alone can't tell those repeats apart.
+    notified: std::collections::VecDeque<String>,
+}
+
+/// How many notified message ids are remembered.
+const NOTIFIED_MAX: usize = 256;
+
+/// Remember `id` as notified; false when it already was (or has no id to tell repeats by).
+fn first_notice(seen: &mut std::collections::VecDeque<String>, id: &str) -> bool {
+    if id.is_empty() {
+        return true;
+    }
+    if seen.iter().any(|s| s == id) {
+        return false;
+    }
+    if seen.len() >= NOTIFIED_MAX {
+        seen.pop_front();
+    }
+    seen.push_back(id.to_string());
+    true
+}
+
+/// The daemon went away: what it told us no longer holds (its pairing window, the phone's
+/// battery, the texts connection and a running ring are gone with it).
+fn daemon_down(l: &mut LinkView) {
+    l.daemon = false;
+    l.link = None;
+    l.battery = None;
+    l.pairing_uri = None;
+    l.sas = None;
+    l.texts_connected = false;
+    l.ringing = false;
+}
+
+/// A `texts.messages` answer belongs to the conversation open now (not one clicked away from
+/// while it loaded).
+fn for_open_thread(l: &LinkView, v: &Value) -> bool {
+    let open = l
+        .selected
+        .and_then(|i| l.conversations.get(i))
+        .map(|c| c.id.as_str());
+    match v["conversation"].as_str() {
+        Some(conv) => open == Some(conv),
+        None => open.is_some(),
+    }
 }
 
 fn send_app(tx: &Arc<Mutex<channel::Sender<AppEvent>>>, ev: LinkEvent) {
@@ -79,7 +125,7 @@ pub fn set_enabled(app: &mut App, on: bool) {
     if on {
         start(app);
     } else {
-        app.state.link.daemon = false;
+        daemon_down(&mut app.state.link);
     }
 }
 
@@ -157,6 +203,7 @@ fn notify(app: &mut App, platform: &mut Platform<AppEvent>, source: &str, title:
         transient: false,
         resident: false,
         desktop_entry: None,
+        image: None,
         created: Instant::now(),
         wall_time: 0,
     });
@@ -168,11 +215,11 @@ pub fn on_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: LinkEvent)
     let l = &mut app.state.link;
     match ev {
         LinkEvent::Daemon(up) => {
-            l.daemon = up;
             if up {
+                l.daemon = true;
                 refresh(app);
             } else {
-                l.link = None;
+                daemon_down(l);
             }
         }
         LinkEvent::Event(v) => on_daemon_event(app, platform, v),
@@ -238,6 +285,7 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
         "file.failed" | "file.rejected" => {
             app.state.link.status = "the file transfer failed".into()
         }
+        "file.cancelled" => app.state.link.status = "the file transfer was cancelled".into(),
         "texts.state" => {
             app.state.link.texts_paired = v["paired"] == true;
             let was = app.state.link.texts_connected;
@@ -276,8 +324,9 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
                 .map(|c| c.id.clone());
             // Google sends a message again on every status change (sending, sent, delivered,
             // read), and a message sent from here first under a temporary id: one entry each.
+            let msg_id = m["id"].as_str().unwrap_or_default().to_string();
             let msg = LinkMessage {
-                id: m["id"].as_str().unwrap_or_default().into(),
+                id: msg_id.clone(),
                 tmp_id: m["tmp_id"].as_str().unwrap_or_default().into(),
                 text: text.clone(),
                 from_me,
@@ -295,7 +344,16 @@ fn on_daemon_event(app: &mut App, platform: &mut Platform<AppEvent>, v: Value) {
                     None => app.state.link.messages.push(msg),
                 }
             }
-            if !from_me && !text.is_empty() && seen.is_none() {
+            // A message already read on the phone (a repeat after a reconnect) needs no toast;
+            // `notify` (from the sidecar) is false for status changes and replays.
+            let unread = m["status"] != "INCOMING_DISPLAYED";
+            if !from_me
+                && !text.is_empty()
+                && seen.is_none()
+                && unread
+                && m["notify"] != false
+                && first_notice(&mut app.link.notified, &msg_id)
+            {
                 let name = app
                     .state
                     .link
@@ -371,6 +429,9 @@ fn on_reply(app: &mut App, what: &str, v: Value) {
             l.selected = selected_id.and_then(|id| l.conversations.iter().position(|c| c.id == id));
         }
         "texts.messages" => {
+            if !for_open_thread(l, &v) {
+                return;
+            }
             let mut msgs: Vec<LinkMessage> = v["items"]
                 .as_array()
                 .into_iter()
@@ -618,5 +679,74 @@ mod tests {
         assert!(same_message(&m("tmp_5", "tmp_5"), &m("9", "tmp_5")));
         assert!(!same_message(&m("1", ""), &m("2", "")));
         assert!(!same_message(&m("", ""), &m("", "")));
+    }
+
+    #[test]
+    fn an_incoming_text_is_notified_once() {
+        let mut seen = std::collections::VecDeque::new();
+        assert!(first_notice(&mut seen, "m1"));
+        // The same message again on a status change (delivered, read): no second toast.
+        assert!(!first_notice(&mut seen, "m1"));
+        assert!(first_notice(&mut seen, "m2"));
+        for i in 0..NOTIFIED_MAX * 2 {
+            first_notice(&mut seen, &format!("x{i}"));
+        }
+        assert_eq!(seen.len(), NOTIFIED_MAX, "the memory stays bounded");
+        assert!(
+            first_notice(&mut seen, ""),
+            "no id: nothing to tell repeats by"
+        );
+    }
+
+    #[test]
+    fn a_daemon_restart_drops_its_state() {
+        let mut l = LinkView {
+            daemon: true,
+            paired: Some("Pixel".into()),
+            link: Some("lan".into()),
+            battery: Some((50, false)),
+            pairing_uri: Some("edexlink://pair?v=1".into()),
+            sas: Some("123456".into()),
+            texts_paired: true,
+            texts_connected: true,
+            ringing: true,
+            ..Default::default()
+        };
+        daemon_down(&mut l);
+        assert!(!l.daemon && l.link.is_none() && l.battery.is_none());
+        assert!(
+            l.pairing_uri.is_none() && l.sas.is_none(),
+            "no dead QR code"
+        );
+        assert!(!l.texts_connected && !l.ringing);
+        // What is still true without the daemon (the pairings) stays for the next status.
+        assert_eq!(l.paired.as_deref(), Some("Pixel"));
+        assert!(l.texts_paired);
+    }
+
+    #[test]
+    fn a_late_thread_answer_is_dropped() {
+        let conv = |id: &str| LinkConversation {
+            id: id.into(),
+            ..Default::default()
+        };
+        let mut l = LinkView {
+            conversations: vec![conv("a"), conv("b")],
+            selected: Some(1),
+            ..Default::default()
+        };
+        assert!(for_open_thread(
+            &l,
+            &json!({"conversation": "b", "items": []})
+        ));
+        assert!(!for_open_thread(
+            &l,
+            &json!({"conversation": "a", "items": []})
+        ));
+        l.selected = None;
+        assert!(!for_open_thread(
+            &l,
+            &json!({"conversation": "b", "items": []})
+        ));
     }
 }

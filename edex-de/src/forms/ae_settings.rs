@@ -253,6 +253,10 @@ pub struct Model {
     pub audit: Load,
     /// The last audit page was full (there may be older rows).
     pub audit_more: bool,
+    /// Bumped by every fresh audit load (filter, refresh): answers for an older one are dropped.
+    pub audit_gen: u64,
+    /// An "Older" page is on its way (a second click would append the same page twice).
+    pub audit_older_busy: bool,
     pub audit_guest: usize,
     pub audit_group: usize,
     /// This desktop's own device (id, name), from `/api/device/me`.
@@ -276,6 +280,63 @@ pub struct Model {
 impl Model {
     fn draft(&self, a: &Action) -> Option<&str> {
         self.drafts.get(a).map(String::as_str)
+    }
+
+    /// Whether `a` (with `ch`) asks for a CONFIRM click first: the destructive buttons, and
+    /// taking "Owner settings" away from this desktop itself (it can't be given back from here:
+    /// that needs the passkey on the website).
+    fn needs_confirm(&self, a: &Action, ch: &Change) -> bool {
+        a.destructive()
+            || matches!(
+                (a, ch),
+                (Action::Grant(id, admin::ADMIN_SCOPE), Change::Toggle(false))
+                    if self.me.as_ref().map(|(me, _)| *me) == Some(*id)
+            )
+    }
+
+    /// An audit page arrived (`gen`: the load it answers). Answers for a load that a newer one
+    /// replaced are dropped, so an "Older" page never lands under another filter's rows.
+    fn audit_result(&mut self, gen: u64, append: bool, r: Result<Value, Fail>) {
+        if gen != self.audit_gen {
+            return;
+        }
+        if append {
+            self.audit_older_busy = false;
+        }
+        match r {
+            Ok(v) => {
+                let rows = v
+                    .get("rows")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if append {
+                    let Some(mut all) = self
+                        .audit
+                        .ready()
+                        .and_then(|v| v.get("rows"))
+                        .and_then(Value::as_array)
+                        .cloned()
+                    else {
+                        return;
+                    };
+                    self.audit_more = rows.len() >= AUDIT_PAGE as usize;
+                    all.extend(rows);
+                    self.audit = Load::Ready(json!({ "rows": all }));
+                } else {
+                    self.audit_more = rows.len() >= AUDIT_PAGE as usize;
+                    self.audit = Load::Ready(v);
+                }
+            }
+            Err(f) => {
+                tracing::warn!("aetheris settings: audit: {}", f.msg);
+                self.audit = if f.grant {
+                    Load::Grant
+                } else {
+                    Load::Failed(f.msg)
+                };
+            }
+        }
     }
 }
 
@@ -1802,6 +1863,7 @@ pub fn resolve(m: &Model, action: Action, change: &Change) -> Action {
 /// The question the first click on a destructive button asks.
 fn confirm_text(m: &Model, a: &Action) -> String {
     let s = m.admin.ready().map(admin_state).unwrap_or_default();
+    let me = m.me.as_ref().map(|(id, _)| *id);
     match a {
         Action::Unpair(id) => {
             let name = m
@@ -1810,8 +1872,13 @@ fn confirm_text(m: &Model, a: &Action) -> String {
                 .map(admin::device_rows)
                 .and_then(|r| r.into_iter().find(|d| d.id == *id).map(|d| d.name))
                 .unwrap_or_else(|| "the device".into());
-            format!("Unpair {name}? It signs out at once. Click CONFIRM UNPAIR.")
+            if me == Some(*id) {
+                format!("Unpair {name}? That is this desktop: Aetheris signs out here at once and it has to be paired again. Click CONFIRM UNPAIR.")
+            } else {
+                format!("Unpair {name}? It signs out at once. Click CONFIRM UNPAIR.")
+            }
         }
+        Action::Grant(_, _) => "Take Owner settings away from this desktop? This Settings screen stops working here, and giving it back needs your passkey on the website. Switch it off again to confirm.".into(),
         Action::GroupDelete(gid) => format!(
             "Delete the group {}? Members lose access; the room's history is archived, the agents are untouched. Click CONFIRM DELETE.",
             s.group_name(gid)
@@ -1879,6 +1946,8 @@ pub enum AdminResult {
     /// An audit page (`append`: the "Older" page).
     Audit {
         append: bool,
+        /// The load it answers ([`Model::audit_gen`]).
+        gen: u64,
         r: Result<Value, Fail>,
     },
     Me(Option<(u64, String)>),
@@ -1890,7 +1959,7 @@ impl std::fmt::Debug for AdminResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AdminResult::Loaded(p, r) => write!(f, "Loaded({p:?}, ok={})", r.is_ok()),
-            AdminResult::Audit { append, r } => {
+            AdminResult::Audit { append, r, .. } => {
                 write!(f, "Audit(append={append}, ok={})", r.is_ok())
             }
             AdminResult::Me(m) => write!(f, "Me({:?})", m.as_ref().map(|x| x.0)),
@@ -1974,14 +2043,20 @@ fn load_audit(app: &mut App, append: bool) {
     } else {
         None
     };
-    if append && before.is_none() {
+    if append && (before.is_none() || m.audit_older_busy) {
         return;
     }
-    if !append {
+    if append {
+        m.audit_older_busy = true;
+    } else {
+        m.audit_gen += 1;
+        m.audit_older_busy = false;
         m.audit = Load::Loading;
     }
+    let gen = m.audit_gen;
     spawn(app, move |c| AdminResult::Audit {
         append,
+        gen,
         r: c.audit_page(guest, group.as_deref(), before, AUDIT_PAGE)
             .map_err(|e| Fail::from(&e, true)),
     });
@@ -2050,40 +2125,7 @@ pub fn on_result(app: &mut App, platform: &mut Platform<AppEvent>, r: AdminResul
                 Part::Audit => m.audit = load,
             }
         }
-        AdminResult::Audit { append, r } => {
-            let m = &mut app.ae_admin;
-            match r {
-                Ok(v) => {
-                    let rows = v
-                        .get("rows")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    m.audit_more = rows.len() >= AUDIT_PAGE as usize;
-                    if append {
-                        let mut all = m
-                            .audit
-                            .ready()
-                            .and_then(|v| v.get("rows"))
-                            .and_then(Value::as_array)
-                            .cloned()
-                            .unwrap_or_default();
-                        all.extend(rows);
-                        m.audit = Load::Ready(json!({ "rows": all }));
-                    } else {
-                        m.audit = Load::Ready(v);
-                    }
-                }
-                Err(f) => {
-                    tracing::warn!("aetheris settings: audit: {}", f.msg);
-                    m.audit = if f.grant {
-                        Load::Grant
-                    } else {
-                        Load::Failed(f.msg)
-                    };
-                }
-            }
-        }
+        AdminResult::Audit { append, gen, r } => app.ae_admin.audit_result(gen, append, r),
         AdminResult::Me(me) => app.ae_admin.me = me,
         AdminResult::Done(p, r) => match r {
             Ok(v) => {
@@ -2326,7 +2368,8 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         return;
     };
     let action = resolve(&app.ae_admin, action, &ch);
-    if !action.destructive() {
+    let confirm_first = app.ae_admin.needs_confirm(&action, &ch);
+    if !confirm_first {
         app.ae_admin.confirm = None;
     }
     let m = &mut app.ae_admin;
@@ -2420,7 +2463,7 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         _ => {}
     }
-    if action.destructive() && m.confirm.as_ref() != Some(&action) {
+    if confirm_first && m.confirm.as_ref() != Some(&action) {
         let text = confirm_text(m, &action);
         m.confirm = Some(action);
         status(app, text);

@@ -134,6 +134,10 @@ pub fn sync_toasts(app: &mut App) {
             },
             progress: n.progress.unwrap_or(-1.0),
             actions: n.actions.clone(),
+            image: n
+                .image
+                .as_ref()
+                .and_then(|i| crate::notif_image::ensure(&mut app.state.icons, i)),
         })
         .collect();
     if app.state.animations {
@@ -201,6 +205,7 @@ pub fn push_local_notification_with(
         transient: false,
         resident: false,
         desktop_entry: None,
+        image: None,
         created: Instant::now(),
         wall_time: 0,
     };
@@ -213,7 +218,7 @@ pub fn notification_event(app: &mut App, platform: &mut Platform<AppEvent>, ev: 
     match ev {
         ServerEvent::New(n) => {
             info!(app = %n.app, summary = %n.summary, "notification");
-            app.store.push(n);
+            app.store.push(*n);
             app.smoke_toasts_seen += 1;
         }
         ServerEvent::CloseRequested(id) => {

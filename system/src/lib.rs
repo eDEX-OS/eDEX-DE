@@ -44,6 +44,11 @@ pub enum SysRequest {
         ssid: String,
         password: Option<String>,
     },
+    /// Join a network that does not broadcast its name.
+    WifiConnectHidden {
+        ssid: String,
+        password: Option<String>,
+    },
     ConnectionUp(String),
     ConnectionDown(String),
     ConnectionDelete(String),
@@ -292,6 +297,13 @@ fn handle(
         Q::NetworkQuery { rescan } => vec![SysReply::Network(network::query(r, rescan))],
         Q::WifiConnect { ssid, password } => vec![
             done("wifi", network::wifi_connect(r, &ssid, password.as_deref())),
+            SysReply::Network(network::query(r, false)),
+        ],
+        Q::WifiConnectHidden { ssid, password } => vec![
+            done(
+                "wifi",
+                network::wifi_connect_hidden(r, &ssid, password.as_deref()),
+            ),
             SysReply::Network(network::query(r, false)),
         ],
         Q::ConnectionUp(n) => vec![

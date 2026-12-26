@@ -127,11 +127,13 @@ pub fn refresh_launcher(app: &mut App) {
 }
 
 pub fn refresh_notifications(app: &mut App) {
+    let icons = &mut app.state.icons;
     let rows: Vec<NotificationRow> = app
         .store
         .history
         .iter()
-        .map(|h| NotificationRow {
+        .enumerate()
+        .map(|(i, h)| NotificationRow {
             id: h.id,
             app: h.app.clone(),
             summary: h.summary.clone(),
@@ -140,8 +142,22 @@ pub fn refresh_notifications(app: &mut App) {
                 .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
                 .unwrap_or_default(),
             urgency: h.urgency as u8,
+            image: h
+                .image
+                .as_ref()
+                .filter(|_| i < crate::notif_image::HISTORY_IMAGES)
+                .and_then(|img| crate::notif_image::ensure(icons, img)),
         })
         .collect();
+    // Images no toast (shown or leaving) or row uses any more are dropped.
+    let s = &mut app.state;
+    let live = s
+        .toasts
+        .iter()
+        .chain(s.motion.toasts_out.iter().map(|(_, t, _)| t))
+        .filter_map(|t| t.image.as_deref())
+        .chain(rows.iter().filter_map(|r| r.image.as_deref()));
+    crate::notif_image::prune(&mut s.icons, live);
     let v = &mut app.state.notifications;
     v.rows = rows;
     v.dnd = app.store.dnd;
@@ -888,6 +904,7 @@ mod tests {
             body: String::new(),
             urgency: notifications::Urgency::Normal,
             time: 0,
+            image: None,
         };
         // Id 3 today and an older id 3 from before a restart.
         let mut h: std::collections::VecDeque<_> =

@@ -1,5 +1,36 @@
 # Changelog
 
+## 4.15.3 — 2026-12-25
+
+* **Notifications show images:** the sender's picture or app icon appears beside the text on the
+  pop-up and in the notification history.
+* **Join a hidden Wi-Fi network** from Settings → Network: type its name and password and press
+  JOIN (the password never appears on the command line or in error messages).
+* **Safer updates:** updating eDEX from Settings no longer refreshes the package databases while
+  installing only eDEX (an Arch partial upgrade that could break the system); if newer system
+  packages are needed the tab says to update the whole system first. The Update button no longer
+  sticks when the new version can't be read.
+* **Texts (eDEX Link):** a new text notifies once, not again when it's delivered, read on the
+  phone or the link reconnects; texts show as disconnected when Google rejects the session or
+  you sign out; switching conversations quickly no longer shows one conversation's messages under
+  another; sending to a number Google can't find says so.
+* **eDEX Link:** when the Link service stops or restarts, the PHONE panel drops the old pairing QR
+  code, battery and texts state; a file transfer cancelled on the phone no longer shows "sending
+  the file…" forever.
+* **Login screen:** the panel fits its user list (LOG IN no longer hangs below it), no longer slides
+  under the power buttons on small or high-scale screens, and long names end in "…".
+* **Aetheris Settings:** OLDER clicked twice, or a filter change while rows load, no longer repeats
+  or mixes audit rows; switching Owner settings off for this desktop, or unpairing this desktop,
+  asks first and explains what happens.
+* **Desktop bar:** a long window title no longer pushes the clock off the screen; with the bar at
+  the bottom, clicking another bar item while a popover is open opens it.
+* **Classic layout:** network speeds show the right unit and scale (KiB/s, MiB/s, GiB/s); long
+  process names no longer overlap the CPU% column; the on-screen keyboard's labels match what
+  Caps Lock and Shift actually type.
+* **Debian/Ubuntu and Fedora:** `sudo`-group admins show as admin in Settings → Users; the Fedora
+  RPM runs Tor as `toranon` and the login screen as `greetd`; python3 is listed as optional for
+  the eDEX Link Google sign-in window.
+
 ## 4.15.2 — 2026-12-25
 
 * **eDEX Link relay keepalive:** the laptop stays connected to the relay while no phone is around
