@@ -877,12 +877,10 @@ impl LinkView {
         let (size, done) = active.iter().fold((0u64, 0u64), |(s, d), t| {
             (s + t.size, d + t.done.min(t.size))
         });
-        let progress = (!active.is_empty()).then(|| {
-            if size == 0 {
-                0.0
-            } else {
-                (done as f64 / size as f64) as f32
-            }
+        let progress = (!active.is_empty()).then_some(if size == 0 {
+            0.0
+        } else {
+            (done as f64 / size as f64) as f32
         });
         if let Some(p) = progress {
             let arrow = if active.iter().all(|t| t.incoming) {
