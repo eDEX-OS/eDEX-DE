@@ -1,5 +1,46 @@
 # Changelog
 
+## 4.15.2 — 2026-12-25
+
+* **eDEX Link relay keepalive:** the laptop stays connected to the relay while no phone is around
+  (no more reconnecting every 90 seconds), follows the phone's own keepalive interval instead of
+  waking an idle phone with extra pings, and the relay closes dead or silent connections and a
+  replaced connection when the phone reconnects. Lower relay memory use with slow devices.
+* **Security:** connecting to Wi-Fi no longer exposes the password to other users through the
+  process list.
+* **Terminal:** text after CJK characters or emoji no longer shifts right and the cursor covers the
+  whole wide character; middle/right-button drags in vim/tmux report the right button; apps using
+  UTF-8 mouse mode get correct clicks past column 95; an app reading the clipboard (OSC 52) gets the
+  answer itself instead of it being pasted into the focused Aetheris or Notes panel.
+* **Reliability:** saving config.toml with a syntax error keeps the running settings until it's
+  fixed; eDEX no longer spins a CPU core after Hyprland's event socket closes and reconnects to it;
+  a program that connects to the IPC socket and sends nothing no longer freezes the desktop;
+  logging out no longer loses the last minute of launcher history or unsaved notes, and no longer
+  leaves eDEX/Hyprland variables behind for the next desktop session; huge or very stretched SVG
+  images no longer crash the desktop.
+* **Battery:** plugged in but held below full by a charge limit now shows as plugged in.
+* **Notifications:** apps are told when their notification is pushed off screen or held back by
+  Do Not Disturb, so they don't wait forever; deleting a live notification tells the app;
+  clicking a notification selects that one even when another has the same id.
+* **Settings:** fingerprint enrolment gives up after 60 seconds without a touch and no longer
+  freezes other settings; a Bluetooth pairing cancelled on the other device disappears at once;
+  VPN autoconnect, VPN off and server switching act on the exact tunnel even when names repeat;
+  Input shows a multi-layout keyboard setting (e.g. "custom: us,de") instead of the first entry;
+  switching look presets on battery no longer saves a custom preset with effects turned off.
+* **Desktop:** media controls dim buttons the player doesn't support; the overview shows windows
+  from other monitors in their real place; the look gallery and overview fit short screens;
+  scrolling over a bar popover no longer changes the calendar month; centred multi-line text
+  aligns every line; the files panel scrolls to the last entries and keeps the selection on
+  screen; notes are no longer wiped when notes.md is unreadable; dropping files twice quickly no
+  longer loses the first drop.
+* **Other:** Brave and the new-tab page no longer stay on the previous theme after quick theme
+  changes; Qt/GTK theming no longer overwrites your own non-UTF-8 config files; a failed update
+  check is retried after 10 minutes; apps started from a folder with spaces log under their own
+  name; `edex-de ipc` rejects extra words after a command; Aetheris groups that are each other's
+  parent stay visible; closed windows no longer pile up in the urgent list.
+* **Debian/Ubuntu:** admins in the `sudo` group can switch Tor modes without a password prompt;
+  eDEX's Tor service runs as `debian-tor`; the greeter uses Debian's `_greetd` user.
+
 ## 4.15.1 — 2026-12-25
 
 * **Terminal:** the mouse wheel and Shift+PageUp scroll in the right direction (including in less,

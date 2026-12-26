@@ -1,3 +1,11 @@
+edex-de (4.15.2-1) unstable; urgency=medium
+
+  * eDEX Link relay keepalive, Wi-Fi password kept out of the process list, terminal
+    wide-character and mouse fixes, clean logout, notification close signals, Tor and
+    greeter users on Debian.
+
+ -- eDEX-OS <edex-de@github.com>  Sat, 26 Dec 2026 01:00:00 +0000
+
 edex-de (4.15.1-1) unstable; urgency=medium
 
   * Terminal scrolling direction and selection fixes, stuck modifiers, Aetheris question
