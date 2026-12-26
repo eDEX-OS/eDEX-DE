@@ -1,7 +1,7 @@
 // Let the greeter user suspend, reboot and power off from the login screen
-// ("greeter" on Arch; Debian/Ubuntu's greetd runs it as "_greetd").
+// ("greeter" on Arch, "_greetd" on Debian/Ubuntu, "greetd" on Fedora).
 polkit.addRule(function(action, subject) {
-    if ((subject.user == "greeter" || subject.user == "_greetd") &&
+    if ((subject.user == "greeter" || subject.user == "_greetd" || subject.user == "greetd") &&
         (action.id == "org.freedesktop.login1.power-off" ||
          action.id == "org.freedesktop.login1.reboot" ||
          action.id == "org.freedesktop.login1.suspend" ||

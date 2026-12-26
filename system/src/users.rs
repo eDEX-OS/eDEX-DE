@@ -15,21 +15,26 @@ pub struct UserInfo {
     pub home: String,
 }
 
+/// Groups whose members may administer the machine: `wheel` (Arch, Fedora) and `sudo`
+/// (Debian, Ubuntu).
+const ADMIN_GROUPS: [&str; 2] = ["wheel", "sudo"];
+
+/// Members of the admin groups in an /etc/group text.
+fn admin_members(group: &str) -> Vec<String> {
+    group
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            (f.len() >= 4 && ADMIN_GROUPS.contains(&f[0])).then(|| f[3])
+        })
+        .flat_map(|m| m.split(',').map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_string)
+        .collect()
+}
+
 pub fn query(r: &dyn CommandRunner) -> Vec<UserInfo> {
     let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    let wheel: Vec<String> = std::fs::read_to_string("/etc/group")
-        .ok()
-        .and_then(|g| {
-            g.lines().find(|l| l.starts_with("wheel:")).map(|l| {
-                l.rsplit(':')
-                    .next()
-                    .unwrap_or("")
-                    .split(',')
-                    .map(|s| s.to_string())
-                    .collect()
-            })
-        })
-        .unwrap_or_default();
+    let admins = admin_members(&std::fs::read_to_string("/etc/group").unwrap_or_default());
     let mut users: Vec<UserInfo> = passwd
         .lines()
         .filter_map(|l| {
@@ -46,7 +51,7 @@ pub fn query(r: &dyn CommandRunner) -> Vec<UserInfo> {
                 name: f[0].into(),
                 real_name: f[4].split(',').next().unwrap_or("").into(),
                 uid,
-                admin: wheel.iter().any(|w| w == f[0]),
+                admin: admins.iter().any(|w| w == f[0]),
                 locked: false,
                 shell: f[6].into(),
                 home: f[5].into(),
@@ -74,4 +79,22 @@ pub fn set_locked(r: &dyn CommandRunner, user: &str, locked: bool) -> Result<()>
         &["passwd", if locked { "-l" } else { "-u" }, user],
     )
     .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::admin_members;
+
+    #[test]
+    fn admins_from_wheel_and_sudo() {
+        let arch = "root:x:0:root\nwheel:x:998:alice,bob\nusers:x:984:carol\n";
+        assert_eq!(admin_members(arch), ["alice", "bob"]);
+        let debian = "root:x:0:\nsudo:x:27:dave\nusers:x:100:erin\n";
+        assert_eq!(admin_members(debian), ["dave"]);
+        let both = "wheel:x:10:\nsudo:x:27:frank\n";
+        assert_eq!(admin_members(both), ["frank"]);
+        // A group merely starting with the name ("wheelers") is not an admin group.
+        assert!(admin_members("wheelers:x:1:gina\nsudoers:x:2:hal\n").is_empty());
+        assert!(admin_members("").is_empty());
+    }
 }
