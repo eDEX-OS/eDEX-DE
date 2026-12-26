@@ -41,6 +41,11 @@ use crate::Shared;
 
 /// Google down for this long (paired but not connected) → the phone's SMS database takes over.
 const GOOGLE_GRACE: Duration = Duration::from_secs(60);
+/// libgm's "phone responding" flag often stays false while requests work fine, so a Google answer
+/// (a successful request or an incoming event) within this window also counts as connected.
+const GOOGLE_ANSWER_FRESH: Duration = Duration::from_secs(600);
+/// How often an idle hub asks Google something small to learn whether it answers.
+const GOOGLE_PROBE_EVERY: Duration = Duration::from_secs(30);
 /// Attachments up to this size are fetched as soon as they are seen.
 const AUTO_DOWNLOAD_MAX: u64 = 25 * 1024 * 1024;
 
@@ -48,6 +53,19 @@ struct Sel {
     google: Value,
     google_down_since: Option<Instant>,
     current: Option<SourceKind>,
+    /// Last time Google answered (a request succeeded or it sent an event).
+    google_answered: Option<Instant>,
+    google_probed: Option<Instant>,
+}
+
+impl Sel {
+    /// Google counts as connected when libgm says so or it answered recently.
+    fn google_connected(&self) -> bool {
+        self.google["connected"] == true
+            || self
+                .google_answered
+                .is_some_and(|t| t.elapsed() < GOOGLE_ANSWER_FRESH)
+    }
 }
 
 struct Inner {
@@ -76,9 +94,8 @@ impl Hub {
     ) -> anyhow::Result<Hub> {
         let cache = Cache::open(&state_dir.join("texts.sqlite"))?;
         let (ups_tx, ups) = mpsc::unbounded_channel();
-        let google = sidecar.map(|(bin, store)| GoogleSource {
-            texts: Texts::start(bin, store, ups_tx),
-        });
+        let google =
+            sidecar.map(|(bin, store)| GoogleSource::new(Texts::start(bin, store, ups_tx)));
         let phone = PhoneSource::new(shared.tx.clone(), shared.phone_texts.clone());
         Ok(Hub::with_parts(
             cache,
@@ -110,6 +127,8 @@ impl Hub {
                 google: json!({"paired": false, "connected": false}),
                 google_down_since: None,
                 current: None,
+                google_answered: None,
+                google_probed: None,
             }),
             attachments,
             downloads: Semaphore::new(2),
@@ -148,7 +167,7 @@ impl Hub {
     async fn status_value(&self) -> Value {
         let s = self.0.sel.lock().await;
         let gp = s.google["paired"] == true;
-        let gc = s.google["connected"] == true;
+        let gc = s.google_connected();
         let phone = self.0.phone.ready();
         let (paired, connected) = match s.current {
             Some(SourceKind::Google) => (true, gc),
@@ -172,7 +191,17 @@ impl Hub {
         let new = {
             let mut s = self.0.sel.lock().await;
             let gp = s.google["paired"] == true;
-            let gc = s.google["connected"] == true;
+            let gc = s.google_connected();
+            if gp
+                && !gc
+                && self.0.google.is_some()
+                && s.google_probed
+                    .is_none_or(|t| t.elapsed() >= GOOGLE_PROBE_EVERY)
+            {
+                s.google_probed = Some(Instant::now());
+                let h = self.clone();
+                tokio::spawn(async move { h.probe_google().await });
+            }
             if gc || !gp {
                 s.google_down_since = None;
             } else if s.google_down_since.is_none() {
@@ -206,6 +235,21 @@ impl Hub {
         }
     }
 
+    /// Note that Google answered (the select loop picks it up within 5 s).
+    async fn google_answered(&self) {
+        self.0.sel.lock().await.google_answered = Some(Instant::now());
+    }
+
+    /// Ask Google for one conversation: an answer means it works, whatever libgm's flag says.
+    async fn probe_google(&self) {
+        let Some(g) = self.0.google.as_ref() else {
+            return;
+        };
+        if g.conversations(1).await.is_ok() {
+            self.google_answered().await;
+        }
+    }
+
     async fn select_loop(self, mut phone_ready: watch::Receiver<bool>) {
         let mut last = Value::Null;
         let mut tick = tokio::time::interval(Duration::from_secs(5));
@@ -233,6 +277,7 @@ impl Hub {
                     self.reselect(&mut last).await;
                 }
                 "message" => {
+                    self.google_answered().await;
                     let Ok(m) = serde_json::from_value::<Msg>(v["message"].clone()) else {
                         continue;
                     };
@@ -779,4 +824,30 @@ fn ext_for_mime(mime: &str) -> Option<&'static str> {
         "application/pdf" => "pdf",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sel(connected: bool, answered: Option<Instant>) -> Sel {
+        Sel {
+            google: json!({"paired": true, "connected": connected}),
+            google_down_since: None,
+            current: None,
+            google_answered: answered,
+            google_probed: None,
+        }
+    }
+
+    #[test]
+    fn a_recent_google_answer_counts_as_connected() {
+        assert!(sel(true, None).google_connected());
+        assert!(!sel(false, None).google_connected());
+        assert!(sel(false, Some(Instant::now())).google_connected());
+        let stale = Instant::now().checked_sub(GOOGLE_ANSWER_FRESH + Duration::from_secs(1));
+        if let Some(t) = stale {
+            assert!(!sel(false, Some(t)).google_connected());
+        }
+    }
 }

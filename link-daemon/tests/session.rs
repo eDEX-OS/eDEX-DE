@@ -1011,13 +1011,14 @@ for line in sys.stdin:
     elif c == "conversations":
         out(event="conversations", id=r["id"], items=[{"id": "c1", "name": "Sam", "unread": True, "rcs": True}])
     elif c == "messages":
-        if r.get("cursor_id") == "g3":
-            assert r["cursor_ts"] == 3000000
+        if r.get("cursor_id") == "k3":
+            # Google's own cursor, not the oldest message's id.
+            assert r["cursor_ts"] == 3000001
             out(event="messages", id=r["id"], conversation="c1", items=[msg(2), msg(1)], more=False)
         else:
             out(event="messages", id=r["id"], conversation="c1",
                 items=[msg(4, reactions=[{"emoji": "❤️", "count": 1, "from_me": True}]), msg(3)],
-                more=True, cursor_id="g3", cursor_ts=3000000)
+                more=True, cursor_id="k3", cursor_ts=3000001)
     elif c == "send":
         out(event="sent", id=r["id"], ok=True, status="SUCCESS", conversation="c1", tmp_id="tmp_1")
         out(event="message", message=msg(5, from_me=True, tmp_id="tmp_1", text=r["text"], status="sending"))

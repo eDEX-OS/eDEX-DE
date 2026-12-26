@@ -219,9 +219,24 @@ fn answer_ok(v: &Value) -> anyhow::Result<()> {
 // ---------------------------------------------------------------------------------------------
 // Google Messages
 
+/// (conversation, oldest message id of a page) -> (Google's cursor id, cursor timestamp).
+type GoogleCursors = HashMap<(String, String), (String, i64)>;
+
 #[derive(Clone)]
 pub struct GoogleSource {
     pub texts: Texts,
+    /// Google's own "next page" cursor per (conversation, oldest message id it answered). Its
+    /// cursor ids are not always the oldest message's id, so paging uses what Google sent.
+    pub cursors: std::sync::Arc<std::sync::Mutex<GoogleCursors>>,
+}
+
+impl GoogleSource {
+    pub fn new(texts: Texts) -> GoogleSource {
+        GoogleSource {
+            texts,
+            cursors: Default::default(),
+        }
+    }
 }
 
 impl MessageSource for GoogleSource {
@@ -252,13 +267,35 @@ impl MessageSource for GoogleSource {
                 if b.id.is_empty() {
                     bail!("Google Messages pages by message, not by time");
                 }
-                cmd["cursor_id"] = json!(b.id);
-                cmd["cursor_ts"] = json!(if b.ts > 0 { b.ts } else { b.time * 1000 });
+                let known = self
+                    .cursors
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&(conversation.clone(), b.id.clone()))
+                    .cloned();
+                let (id, ts) = known
+                    .unwrap_or_else(|| (b.id.clone(), if b.ts > 0 { b.ts } else { b.time * 1000 }));
+                cmd["cursor_id"] = json!(id);
+                cmd["cursor_ts"] = json!(ts);
             }
             let v = self.texts.request(cmd).await;
             answer_ok(&v)?;
+            let messages: Vec<Msg> =
+                serde_json::from_value(v["items"].clone()).context("messages")?;
+            if let (Some(cid), Some(oldest)) = (
+                v["cursor_id"].as_str(),
+                messages.iter().min_by_key(|m| (m.time, m.id.clone())),
+            ) {
+                let ts = v["cursor_ts"].as_i64().unwrap_or(0);
+                let mut cursors = self.cursors.lock().unwrap_or_else(|p| p.into_inner());
+                // Only the latest page per thread matters; keep the map from growing forever.
+                if cursors.len() >= 1024 {
+                    cursors.clear();
+                }
+                cursors.insert((conversation, oldest.id.clone()), (cid.to_string(), ts));
+            }
             Ok(Page {
-                messages: serde_json::from_value(v["items"].clone()).context("messages")?,
+                messages,
                 more: v["more"] == true,
             })
         })
