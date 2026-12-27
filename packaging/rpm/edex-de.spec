@@ -123,6 +123,9 @@ systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 systemd-tmpfiles --create edex-de-tor.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sat Dec 26 2026 eDEX-OS <edex-de@github.com> - 4.16.2-1
+- Settings: long read-only values end in an ellipsis; "this computer" in pairing texts
+
 * Sat Dec 26 2026 eDEX-OS <edex-de@github.com> - 4.16.1-1
 - Settings, Services: the filter narrows the unit list as you type
 

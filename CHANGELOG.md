@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.16.2 — 2026-12-26
+
+* **Settings → About:** a long value (like the GPU name) ends in "…" instead of being cut off
+  mid-word at the edge of the panel; the same applies to every read-only value in Settings.
+* Desktops are no longer called "this laptop" in Settings → Bluetooth and in eDEX Link pairing.
+
 ## 4.16.1 — 2026-12-26
 
 * **Settings → Services:** the filter narrows the unit list as you type, as its "type to filter"
