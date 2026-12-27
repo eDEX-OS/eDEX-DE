@@ -1967,6 +1967,26 @@ fn f_text(c: &Change) -> Option<String> {
     }
 }
 
+fn set_service_filter(app: &mut App, t: String) {
+    if t != app.scratch.service_filter {
+        // The old highlight is an index into the old matches.
+        app.state.settings.form_state.set_list_cursor(id::UNITS, 0);
+    }
+    app.scratch.service_filter = t;
+}
+
+/// Text fields that apply with every keystroke instead of on Enter (the Services filter says
+/// "type to filter"). Returns whether `id` is one of them.
+pub fn live_text(app: &mut App, id: u32, value: &str) -> bool {
+    match id {
+        id::FILTER => {
+            set_service_filter(app, value.to_string());
+            true
+        }
+        _ => false,
+    }
+}
+
 pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: Change) {
     match (id, &ch) {
         (id::WISPR_ON, Change::Toggle(v)) => {
@@ -2894,11 +2914,7 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
         }
         id::FILTER => {
             if let Some(t) = f_text(&ch) {
-                if t != app.scratch.service_filter {
-                    // The old highlight is an index into the old matches.
-                    app.state.settings.form_state.set_list_cursor(id::UNITS, 0);
-                }
-                app.scratch.service_filter = t;
+                set_service_filter(app, t);
             }
         }
         id::UNITS | id::ENABLE | id::DISABLE | id::RESTART => {
