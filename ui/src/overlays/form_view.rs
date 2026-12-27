@@ -161,7 +161,10 @@ pub fn draw_form(ctx: &mut Ctx, area: Rect, forms: &TabbedForms) {
                     }
                     ControlKind::Info(value) => {
                         draw_label(ctx, label_rect, &control.label, t.text_secondary);
-                        ctx.label(Rect::new(value_x, label_rect.y, value_w, line), value, fg);
+                        // Long values (the GPU name on About) end in "…" instead of being cut
+                        // off mid-word at the panel edge.
+                        let value = ctx.fit_text(value, value_w, ctx.font());
+                        ctx.label(Rect::new(value_x, label_rect.y, value_w, line), &value, fg);
                     }
                     ControlKind::Toggle(on) => {
                         draw_label(ctx, label_rect, &control.label, fg);

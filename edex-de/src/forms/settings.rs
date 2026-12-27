@@ -1093,7 +1093,7 @@ fn bluetooth(app: &App) -> Form {
             }
             None => adapter.push(button(
                 id::BT_VISIBLE,
-                "Let a phone or headset find this laptop (3 minutes)",
+                "Let a phone or headset find this computer (3 minutes)",
                 "MAKE DISCOVERABLE",
             )),
         }

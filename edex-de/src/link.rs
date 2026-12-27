@@ -960,14 +960,14 @@ fn on_phone(app: &mut App, platform: &mut Platform<AppEvent>, t: &str, b: &Value
             let on = b["on"] == true;
             app.state.link.laptop_ringing = on;
             if on {
-                app.state.link.status = "the phone is looking for this laptop".into();
+                app.state.link.status = "the phone is looking for this computer".into();
                 link_toast(
                     app,
                     platform,
                     "find",
                     logic::find_toast(),
                     "eDEX Link",
-                    "Your phone is looking for this laptop",
+                    "Your phone is looking for this computer",
                     "Ringing for up to 30 seconds.",
                     String::new(),
                     Some(30_000),
