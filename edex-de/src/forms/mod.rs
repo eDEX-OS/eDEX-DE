@@ -176,6 +176,21 @@ pub fn insert_text(app: &mut App, which: Which, text: &str) {
     }
     f.form_state.caret = cur.caret;
     f.form_state.anchor = cur.anchor;
+    apply_live(app, which, id);
+}
+
+/// Apply a live text field (a filter) while it is still being edited.
+fn apply_live(app: &mut App, which: Which, id: u32) {
+    if which != Which::Settings {
+        return;
+    }
+    let value = match forms(app, which).form.control(id).map(|c| &c.kind) {
+        Some(ControlKind::Text { value, .. }) => value.clone(),
+        _ => return,
+    };
+    if settings::live_text(app, id, &value) {
+        rebuild(app, which);
+    }
 }
 
 /// Start editing text control `id` with the caret at the end (or at a clicked position).
@@ -273,6 +288,7 @@ pub fn key(app: &mut App, platform: &mut Platform<AppEvent>, which: Which, key: 
                     crate::textedit::Outcome::Paste => platform.request_paste(),
                     _ => {}
                 }
+                apply_live(app, which, id);
             }
         }
         return;

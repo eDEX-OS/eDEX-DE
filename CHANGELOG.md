@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.16.1 — 2026-12-26
+
+* **Settings → Services:** the filter narrows the unit list as you type, as its "type to filter"
+  hint says (it used to wait for Enter).
+
 ## 4.16.0 — 2026-12-26
 
 * **eDEX Link 1.2** (needs the eDEX Launcher with Link 1.2 on the phone):
