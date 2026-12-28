@@ -1,3 +1,9 @@
+edex-de (4.16.6-1) unstable; urgency=medium
+
+  * eDEX Link relay: ping every 60 s so the proxy no longer drops the laptop every 90 s.
+
+ -- eDEX-OS <edex-de@github.com>  Mon, 28 Dec 2026 06:00:00 +0000
+
 edex-de (4.16.5-1) unstable; urgency=medium
 
   * eDEX Link: each ended link logs its duration, frames each way and the cause.

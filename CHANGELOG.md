@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.16.6 — 2026-12-27
+
+* **eDEX Link relay:** the laptop's relay connection no longer drops and reconnects every 90
+  seconds while the phone is away: it pings every 60 s, inside the proxy's idle timeout (it
+  pinged every 270 s), so the phone finds the laptop on the relay right away.
+
 ## 4.16.5 — 2026-12-27
 
 * **eDEX Link diagnostics:** every link that ends logs how long it lasted, how many frames went
