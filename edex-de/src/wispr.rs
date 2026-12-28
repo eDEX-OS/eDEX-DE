@@ -7,7 +7,7 @@
 //! - **transcribing → outcome**: the History row Wispr writes for that dictation (its
 //!   `flow.sqlite`): `formatted` with the text, `no_audio`, `dismissed`, … Every dictation ends in
 //!   a visible outcome and every outcome times out; a row that never completes becomes an error
-//!   after [`TRANSCRIPT_TIMEOUT`].
+//!   after [`TRANSCRIPT_TIMEOUT`] (a short tap without a row ends quietly after [`SHORT_TAP_WAIT`]).
 //!
 //! Text into eDEX: Wispr pastes with a plain Ctrl+V (wtype), which a terminal passes to the shell
 //! as `^V`. While a dictation is being transcribed eDEX swallows Ctrl+V / Ctrl+Shift+V and types
@@ -34,6 +34,11 @@ const NOTHING_SHOWN: Duration = Duration::from_millis(2500);
 const ERROR_SHOWN: Duration = Duration::from_secs(8);
 /// A dictation shorter than this that heard nothing is an accidental tap: no bubble outcome.
 const ACCIDENTAL: Duration = Duration::from_millis(600);
+/// A tap shorter than this often leaves no History row at all (Wispr drops it): if none is
+/// finished [`SHORT_TAP_WAIT`] after the stop it was an accidental tap, not a failed dictation.
+/// Real transcripts are stored well under a second after the stop.
+const SHORT_TAP: Duration = Duration::from_secs(1);
+const SHORT_TAP_WAIT: Duration = Duration::from_secs(5);
 /// Wispr's paste chord can arrive a moment after its transcript is stored.
 const PASTE_GRACE: Duration = Duration::from_secs(3);
 
@@ -232,24 +237,42 @@ fn worker(events: Arc<Mutex<channel::Sender<AppEvent>>>) {
                 send(&events, WisprEvent::Done(s.id, o));
                 pending = None;
             }
-            None if stopped.elapsed() > TRANSCRIPT_TIMEOUT => {
-                warn!(
-                    session = s.id,
-                    "wispr: no stored transcript {} s after the stop",
-                    TRANSCRIPT_TIMEOUT.as_secs()
-                );
-                send(
-                    &events,
-                    WisprEvent::Done(
-                        s.id,
-                        Outcome::Error("Wispr didn't finish this dictation".into()),
-                    ),
-                );
-                pending = None;
+            None => {
+                let listened = stopped.duration_since(s.started);
+                if let Some(o) = give_up(listened, stopped.elapsed()) {
+                    if matches!(o, Outcome::Error(_)) {
+                        warn!(
+                            session = s.id,
+                            "wispr: no stored transcript {} s after the stop",
+                            TRANSCRIPT_TIMEOUT.as_secs()
+                        );
+                    } else {
+                        info!(
+                            session = s.id,
+                            listened_ms = listened.as_millis() as u64,
+                            "wispr: short tap and Wispr stored nothing"
+                        );
+                    }
+                    send(&events, WisprEvent::Done(s.id, o));
+                    pending = None;
+                }
             }
-            None => {}
         }
     }
+}
+
+/// The outcome of a stopped dictation that has no finished History row yet, once eDEX stops
+/// waiting: a short tap ends quietly (it used to show "writing…" for 20 s and then an error),
+/// anything else becomes an error after [`TRANSCRIPT_TIMEOUT`].
+fn give_up(listened: Duration, since_stop: Duration) -> Option<Outcome> {
+    if listened < SHORT_TAP && since_stop > SHORT_TAP_WAIT {
+        return Some(Outcome::Nothing {
+            status: "none".into(),
+            brief: true,
+        });
+    }
+    (since_stop > TRANSCRIPT_TIMEOUT)
+        .then(|| Outcome::Error("Wispr didn't finish this dictation".into()))
 }
 
 /// One History row: start time (unix seconds), status, text, front app.
@@ -515,6 +538,23 @@ pub fn swallow_paste_chord(app: &App) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_tap_without_a_history_row_ends_quietly() {
+        let ms = Duration::from_millis;
+        // Caps tapped for 0.6 s, Wispr stored nothing: quiet after 5 s, no 20 s error.
+        assert!(give_up(ms(600), ms(4000)).is_none());
+        assert!(matches!(
+            give_up(ms(883), ms(5100)),
+            Some(Outcome::Nothing { brief: true, .. })
+        ));
+        // A real dictation keeps waiting for Wispr, then shows an error.
+        assert!(give_up(ms(3000), ms(6000)).is_none());
+        assert!(matches!(
+            give_up(ms(3000), ms(20_500)),
+            Some(Outcome::Error(_))
+        ));
+    }
 
     #[test]
     fn overlay_open_means_edex_types_the_transcript() {

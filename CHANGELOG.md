@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.16.3 — 2026-12-27
+
+* **Wispr Flow:** an accidental Caps Lock tap that Wispr drops without a trace no longer shows
+  "writing…" for 20 seconds followed by "Wispr didn't finish this dictation"; the bubble clears
+  quietly after a few seconds, like other accidental taps.
+
 ## 4.16.2 — 2026-12-26
 
 * **Settings → About:** a long value (like the GPU name) ends in "…" instead of being cut off
