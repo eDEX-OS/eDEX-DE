@@ -102,6 +102,9 @@ mod id {
     pub const LINK_NO_P2P: u32 = 1430;
     pub const LINK_NO_TAILNET: u32 = 1431;
     pub const LINK_NO_RELAY: u32 = 1432;
+    pub const LINK_PAIR: u32 = 1433;
+    pub const LINK_UNPAIR: u32 = 1434;
+    pub const LINK_COPY_URI: u32 = 1435;
     pub const WISPR_HIDE: u32 = 1413;
     pub const UPD_CHECK: u32 = 1401;
     pub const UPD_INSTALL: u32 = 1402;
@@ -1210,6 +1213,34 @@ fn link_controls(app: &App) -> Vec<ui::form::Control> {
             (Some(n), Some(k), true) => format!("{n}: connected ({k})"),
         };
         v.push(info(0, "Phone", state));
+        if l.daemon {
+            // Always offered: a phone that unpaired on its side needs a fresh pairing, which
+            // replaces the old one here.
+            v.push(button(
+                id::LINK_PAIR,
+                if l.paired.is_some() {
+                    "Pair again (if the phone says it isn't paired)"
+                } else {
+                    "Pair a phone"
+                },
+                "PAIR",
+            ));
+        }
+        if let Some(uri) = &l.pairing_uri {
+            v.push(info(
+                0,
+                "Pairing link (QR in the PHONE panel and the Link app)",
+                uri.clone(),
+            ));
+            v.push(button(
+                id::LINK_COPY_URI,
+                "Copy the pairing link to paste on the phone",
+                "COPY",
+            ));
+        }
+        if l.daemon && l.paired.is_some() {
+            v.push(button(id::LINK_UNPAIR, "Forget this phone", "UNPAIR"));
+        }
         let c = &app.config.link;
         v.push(text(
             id::LINK_DIR,
@@ -2003,6 +2034,20 @@ pub fn on_change(app: &mut App, platform: &mut Platform<AppEvent>, id: u32, ch: 
             app.commit_config(platform, false);
             crate::link::set_enabled(app, *v);
             rebuild(app);
+            return;
+        }
+        (id::LINK_PAIR, _) => {
+            crate::link::click(app, platform, ui::hit::LinkAction::Pair);
+            rebuild(app);
+            return;
+        }
+        (id::LINK_UNPAIR, _) => {
+            crate::link::click(app, platform, ui::hit::LinkAction::Unpair);
+            rebuild(app);
+            return;
+        }
+        (id::LINK_COPY_URI, _) => {
+            crate::link::click(app, platform, ui::hit::LinkAction::CopyPairUri);
             return;
         }
         (id::LINK_ADV, Change::Toggle(v)) => {

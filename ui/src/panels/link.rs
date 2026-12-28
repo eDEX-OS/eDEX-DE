@@ -134,6 +134,18 @@ pub fn draw_device(ctx: &mut Ctx, area: Rect, state: &ShellState) -> (f32, bool)
         let side = w.min(area.h * 0.55).min(420.0);
         draw_qr(ctx, Rect::new(x, y, w, side), uri);
         y += side + 6.0;
+        // The same offer as text, for a phone that can't scan this screen.
+        let shown = ctx.fit_text(uri, w, ctx.small());
+        ctx.label_small(Rect::new(x, y, w, line), &shown, t.text_dim);
+        y += line + 2.0;
+        ctx.button(
+            Rect::new(x, y, w, line + 6.0),
+            "COPY PAIRING LINK",
+            target(LinkAction::CopyPairUri),
+            false,
+            true,
+        );
+        y += line + 12.0;
         if let Some(sas) = &l.sas {
             ctx.label_small(
                 Rect::new(x, y, w, line),
@@ -203,7 +215,19 @@ pub fn draw_device(ctx: &mut Ctx, area: Rect, state: &ShellState) -> (f32, bool)
             false,
             true,
         );
-        y += bh + 8.0;
+        y += bh + 4.0;
+        // The phone may have forgotten this laptop (unpaired there): pairing again is always
+        // possible, and replaces the old pair.
+        if l.daemon {
+            ctx.button(
+                Rect::new(x, y, w, bh),
+                "PAIR AGAIN",
+                target(LinkAction::Pair),
+                false,
+                true,
+            );
+            y += bh + 8.0;
+        }
     }
     y = draw_bluetooth(ctx, Rect::new(x, y, w, area.bottom() - y), state);
     y = draw_kde_prompt(ctx, Rect::new(x, y, w, area.bottom() - y), state);

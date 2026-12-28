@@ -123,6 +123,9 @@ systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 systemd-tmpfiles --create edex-de-tor.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sun Dec 27 2026 eDEX-OS <edex-de@github.com> - 4.16.4-1
+- eDEX Link: stale pairs dropped, pairing again always offered, copyable pairing link, Forget this phone
+
 * Sun Dec 27 2026 eDEX-OS <edex-de@github.com> - 4.16.3-1
 - Wispr Flow: an accidental Caps Lock tap that Wispr drops clears quietly
 

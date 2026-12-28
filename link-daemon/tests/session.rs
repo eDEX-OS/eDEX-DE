@@ -1231,3 +1231,58 @@ async fn texts_through_google_messages_win_and_dedupe_notifications() {
         "Messages' notification was dropped"
     );
 }
+
+/// The phone unpaired while away (its pair.revoke never arrived): once the relay, which had
+/// reported the pair active, reports it inactive, the laptop drops the pair so a fresh pairing
+/// is offered. A pair the relay never saw active is kept (the phone may not have registered yet).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pair_the_phone_unregistered_from_the_relay_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        state_dir: dir.path().join("state"),
+        control_socket: dir.path().join("sock"),
+        listen: "127.0.0.1:0".parse().unwrap(),
+        relay: None,
+        keepalive: Duration::from_secs(25),
+        candidates: Some(Default::default()),
+        auto_confirm: true,
+        download_dir: Some(dir.path().join("downloads")),
+        desktop_actions: false,
+        disable: Default::default(),
+    };
+    let (mgr, shared, rx) = Manager::new(cfg).unwrap();
+    tokio::spawn(mgr.run(rx));
+    let uri = control(&shared, json!({"cmd":"pair.start"})).await["uri"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let s2 = shared.clone();
+    tokio::spawn(async move {
+        let _ = link_daemon::net::accept_link(a, LinkKind::Lan, s2).await;
+    });
+    let pairing = pair(b, &uri, "Pixel", |_| {}).await.unwrap();
+    let fp = pairing.identity.fp.clone();
+    let pairs = async |s: &Shared| {
+        control(s, json!({"cmd":"status"})).await["pairs"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    let relay = async |active: bool| {
+        shared
+            .tx
+            .send(Ev::RelayRegistered {
+                fp: fp.clone(),
+                active,
+            })
+            .await
+            .unwrap();
+    };
+    assert_eq!(pairs(&shared).await, 1);
+    relay(false).await;
+    assert_eq!(pairs(&shared).await, 1, "never active on the relay: kept");
+    relay(true).await;
+    assert_eq!(pairs(&shared).await, 1);
+    relay(false).await;
+    wait_for(async || pairs(&shared).await == 0, 5).await;
+}

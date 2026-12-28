@@ -2359,7 +2359,17 @@ impl App {
             AppEvent::Ae(ev) => crate::aetheris::on_event(self, platform, ev),
             AppEvent::Update(ev) => crate::updater::on_event(self, platform, ev),
             AppEvent::Wispr(ev) => crate::wispr::on_event(self, platform, ev),
-            AppEvent::Link(ev) => crate::link::on_event(self, platform, ev),
+            AppEvent::Link(ev) => {
+                crate::link::on_event(self, platform, ev);
+                // Settings → Bluetooth shows the phone, the pairing link and Pair/Unpair.
+                // Not while a field is being edited: a rebuild would drop what is typed.
+                if self.forms_shown() == Some(crate::forms::Which::Settings)
+                    && self.state.settings.active == crate::forms::settings::TAB_BLUETOOTH
+                    && self.state.settings.form_state.editing.is_none()
+                {
+                    crate::forms::settings::rebuild(self);
+                }
+            }
             AppEvent::BtPrompt(p) => crate::forms::settings::bt_prompt(self, platform, p),
             AppEvent::FileOp(done) => crate::dnd::op_done(self, platform, done),
             AppEvent::LaunchFailed(f) => {

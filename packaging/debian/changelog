@@ -1,3 +1,10 @@
+edex-de (4.16.4-1) unstable; urgency=medium
+
+  * eDEX Link: a phone that unpaired while away is forgotten on the laptop too; pairing again
+    is always offered; the pairing link can be copied; Forget this phone in Settings.
+
+ -- eDEX-OS <edex-de@github.com>  Mon, 28 Dec 2026 04:00:00 +0000
+
 edex-de (4.16.3-1) unstable; urgency=medium
 
   * Wispr Flow: an accidental Caps Lock tap that Wispr drops clears quietly instead of a

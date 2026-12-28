@@ -22,6 +22,10 @@ pub struct Pair {
     /// unpair).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bt_addr: Option<String>,
+    /// The relay has reported this pair active (both sides registered). If it later reports it
+    /// inactive, the phone unregistered: it unpaired or forgot this laptop.
+    #[serde(default)]
+    pub relay_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
