@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.16.5 — 2026-12-27
+
+* **eDEX Link diagnostics:** every link that ends logs how long it lasted, how many frames went
+  each way and why it ended (the phone closed it, a read or write failed, or the laptop closed
+  it), so short Bluetooth sessions can be told apart from the laptop's log alone.
+
 ## 4.16.4 — 2026-12-27
 
 * **eDEX Link pairing:**
