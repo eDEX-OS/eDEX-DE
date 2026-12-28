@@ -224,6 +224,11 @@ pub enum Ev {
         fp: String,
         addr: String,
     },
+    /// The relay's answer to registering pair `fp`: active when the phone is registered too.
+    RelayRegistered {
+        fp: String,
+        active: bool,
+    },
     /// The system is about to sleep (logind); reply once state is flushed and links closed.
     Sleep {
         done: oneshot::Sender<()>,
@@ -578,6 +583,24 @@ impl Manager {
                         p.bt_addr = Some(addr);
                         self.dirty = true;
                     }
+                }
+            }
+            Ev::RelayRegistered { fp, active } => {
+                let Some(p) = self.store.pair_by_fp_mut(&fp) else {
+                    return;
+                };
+                if active {
+                    if !p.relay_active {
+                        p.relay_active = true;
+                        self.dirty = true;
+                    }
+                } else if p.relay_active {
+                    // Registrations persist on the relay, and only an unregister from one side
+                    // removes them: the phone unpaired (or was reset) while away from this
+                    // laptop, so its pair.revoke never arrived. Drop the pair so that a fresh
+                    // pairing is offered.
+                    info!("phone unregistered from the relay: it no longer knows this laptop");
+                    self.remove_pair(&fp, false).await;
                 }
             }
             Ev::Sleep { done } => {
@@ -1297,6 +1320,7 @@ impl Manager {
                     session: Session::new(session_id.clone()).snapshot(),
                     last_seen: now_ms(),
                     bt_addr: None,
+                    relay_active: false,
                 });
                 self.sessions
                     .insert(p.fp.clone(), Session::new(session_id.clone()));

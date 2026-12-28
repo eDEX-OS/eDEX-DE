@@ -195,6 +195,8 @@ pub enum LinkAction {
     Ring,
     SendClipboard,
     Unpair,
+    /// Copy the open pairing offer's `edexlink://pair` URI (to paste on the phone).
+    CopyPairUri,
     /// Conversation `i` of the list.
     Conversation(usize),
     /// Back from a conversation to the list.

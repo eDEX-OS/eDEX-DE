@@ -1500,6 +1500,12 @@ pub fn click(app: &mut App, platform: &mut Platform<AppEvent>, a: LinkAction) {
             Err(e) => app.state.link.status = e,
         },
         LinkAction::Unpair => job(app, "unpair", json!({"cmd": "unpair"})),
+        LinkAction::CopyPairUri => {
+            if let Some(uri) = app.state.link.pairing_uri.clone() {
+                platform.copy_to_clipboard(uri);
+                app.state.link.status = "pairing link copied".into();
+            }
+        }
         LinkAction::Conversation(i) => {
             app.state.link.selected = Some(i);
             app.state.link.messages.clear();

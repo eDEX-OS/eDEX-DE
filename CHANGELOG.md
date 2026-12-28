@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.16.4 — 2026-12-27
+
+* **eDEX Link pairing:**
+  * A phone that unpaired (or was reset) while away from the laptop is now forgotten on the
+    laptop too, once the relay shows the phone left the pair, so a fresh pairing is offered
+    instead of a phone that stays "paired" forever.
+  * Pairing again is always possible: PAIR AGAIN in the PHONE panel and the Link app, and Pair
+    in Settings → Bluetooth → eDEX Link, even while a phone is listed as paired (the new pairing
+    replaces it).
+  * The pairing offer shows its `edexlink://pair` link as text under the QR code, with COPY
+    PAIRING LINK (also in Settings), for a phone that can't scan the screen.
+  * Settings → Bluetooth → eDEX Link has Forget this phone (UNPAIR), like the PHONE panel.
+
 ## 4.16.3 — 2026-12-27
 
 * **Wispr Flow:** an accidental Caps Lock tap that Wispr drops without a trace no longer shows

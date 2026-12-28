@@ -235,7 +235,22 @@ pub async fn laptop_task(url: String, shared: Shared) {
         let started = std::time::Instant::now();
         let result: anyhow::Result<()> = async {
             let mut relay = Relay::connect(&url, Some(&shared.identity)).await?;
-            relay.register_until_active(&pair_id, &phone_fp).await?;
+            // Until the phone has registered too; each answer goes to the manager, which
+            // drops a pair the phone has unregistered since.
+            loop {
+                let active = relay.register(&pair_id, &phone_fp).await?;
+                let _ = shared
+                    .tx
+                    .send(crate::Ev::RelayRegistered {
+                        fp: phone_fp.clone(),
+                        active,
+                    })
+                    .await;
+                if active {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
             info!("relay: pair active, waiting for the phone");
             let (tx, mut rx) = mpsc::channel::<Epoch>(4);
             let pid = pair_id.clone();
