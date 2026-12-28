@@ -248,10 +248,22 @@ pub async fn run_link<R, W>(
         return;
     }
     let mgr = shared.tx.clone();
+    let started = std::time::Instant::now();
+    let rx_n = std::sync::Arc::new(AtomicU64::new(0));
+    let tx_n = AtomicU64::new(0);
+    let rx_count = rx_n.clone();
+    // Why the link ended, for the log: short Bluetooth links have to be told apart (the peer
+    // closed, a read or write failed, or this side closed it).
     let mut reader = tokio::spawn(async move {
-        while let Ok(frame) = read_frame(&mut rd, &mut dec).await {
-            if mgr.send(Ev::In { id, frame }).await.is_err() {
-                break;
+        loop {
+            match read_frame(&mut rd, &mut dec).await {
+                Ok(frame) => {
+                    rx_count.fetch_add(1, Ordering::Relaxed);
+                    if mgr.send(Ev::In { id, frame }).await.is_err() {
+                        return "manager gone".to_string();
+                    }
+                }
+                Err(e) => return format!("read: {e:#}"),
             }
         }
     });
@@ -272,20 +284,34 @@ pub async fn run_link<R, W>(
             let r = match out {
                 LinkOut::Json(j) => write_frame(&mut wr, &Frame::Json(j)).await,
                 LinkOut::Frame(f) => write_frame(&mut wr, &f).await,
-                LinkOut::Close => break,
+                LinkOut::Close => {
+                    let _ = wr.shutdown().await;
+                    return "closed here".to_string();
+                }
             };
-            if r.is_err() {
-                break;
+            if let Err(e) = r {
+                return format!("write: {e:#}");
             }
+            tx_n.fetch_add(1, Ordering::Relaxed);
         }
         let _ = wr.shutdown().await;
+        "closed here".to_string()
     };
     // The link ends when either direction ends (peer closed, manager closed it, write failed).
-    tokio::select! {
-        _ = writer => {}
-        _ = &mut reader => {}
-    }
+    let cause = tokio::select! {
+        c = writer => c,
+        c = &mut reader => c.unwrap_or_else(|e| format!("reader: {e}")),
+    };
     reader.abort();
+    info!(
+        id,
+        kind = kind.as_str(),
+        secs = started.elapsed().as_secs(),
+        frames_in = rx_n.load(Ordering::Relaxed),
+        frames_out = tx_n.load(Ordering::Relaxed),
+        cause,
+        "link ended"
+    );
     let _ = shared.tx.send(Ev::Down { id }).await;
 }
 

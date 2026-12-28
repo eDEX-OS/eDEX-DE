@@ -123,6 +123,9 @@ systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 systemd-tmpfiles --create edex-de-tor.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sun Dec 27 2026 eDEX-OS <edex-de@github.com> - 4.16.5-1
+- eDEX Link: each ended link logs its duration, frames each way and the cause
+
 * Sun Dec 27 2026 eDEX-OS <edex-de@github.com> - 4.16.4-1
 - eDEX Link: stale pairs dropped, pairing again always offered, copyable pairing link, Forget this phone
 
