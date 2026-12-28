@@ -123,6 +123,9 @@ systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 systemd-tmpfiles --create edex-de-tor.conf >/dev/null 2>&1 || :
 
 %changelog
+* Sun Dec 27 2026 eDEX-OS <edex-de@github.com> - 4.16.6-1
+- eDEX Link relay: ping every 60 s so the proxy no longer drops the laptop every 90 s
+
 * Sun Dec 27 2026 eDEX-OS <edex-de@github.com> - 4.16.5-1
 - eDEX Link: each ended link logs its duration, frames each way and the cause
 

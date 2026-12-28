@@ -17,9 +17,12 @@ use tracing::{info, warn};
 use crate::{LinkKind, Shared};
 
 /// While joined, a WebSocket ping after this long without sending anything: the reverse proxy in
-/// front of the relay drops idle sockets (600 s), and with no phone present nothing else would
-/// cross the laptop's leg (the relay's own idle reaper starts at 330 s).
-const WS_PING_EVERY: Duration = Duration::from_secs(270);
+/// front of the relay drops sockets idle for 90 s (nginx's proxy_read_timeout; the 600 s it was
+/// meant to have was never set), and with no phone present nothing else crosses the laptop's
+/// leg. At 270 s the laptop was cut off and re-registered every ~91 s. 60 s, as the phone does.
+const WS_PING_EVERY: Duration = Duration::from_secs(60);
+const PROXY_IDLE: Duration = Duration::from_secs(90);
+const _: () = assert!(WS_PING_EVERY.as_secs() < PROXY_IDLE.as_secs());
 
 type WsStream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
