@@ -1,3 +1,10 @@
+edex-de (4.16.3-1) unstable; urgency=medium
+
+  * Wispr Flow: an accidental Caps Lock tap that Wispr drops clears quietly instead of a
+    20 s "writing…" followed by an error.
+
+ -- eDEX-OS <edex-de@github.com>  Mon, 28 Dec 2026 00:30:00 +0000
+
 edex-de (4.16.2-1) unstable; urgency=medium
 
   * Settings: long read-only values end in an ellipsis instead of running off the panel.
