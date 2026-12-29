@@ -46,6 +46,10 @@ State of eDEX-DE for the next maintainer or agent session. Updated 2026-12-28.
   file; `checkRelay` in its LinkManager.kt). Until then the laptop re-registers with a backoff up
   to once a minute (4.16.7; it was every 2 s). When the pair becomes active, confirm
   `relay: pair active, waiting for the phone` no longer repeats every ~91 s (the 4.16.6 fix).
+- **Flaky test:** `link-daemon/tests/session.rs` `big_file_on_bt_raises_p2p` timed out once (one of
+  its 10 s `next_matching` waits) in the v4.17.1 release run while passing on the PR and master
+  for the same commit; a rerun passed. Find out whether a message can be lost there before
+  raising the timeout.
 - **Watcher:** `scripts/edex-watch.sh`, run daily at 09:00 by a systemd user timer on the
   maintainer's workstation (`~/.config/systemd/user/edex-watch.{service,timer}`, script copied to
   `~/.local/bin/edex-watch`, `EDEX_WATCH_HOST` set in the service). It checks that the laptop runs
