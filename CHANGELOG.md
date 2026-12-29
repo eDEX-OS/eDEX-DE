@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.17.1 — 2026-12-28
+
+* **Aetheris app, closer to the website:** projects are grouped in your sidebar folders (as on the
+  website), projects shared with a guest say so ("shared with Andrew"), the status tag sits above
+  what the project is doing, the inspector's Workers list shows each project's tag (working
+  first), and the archived section is split into "Done" and "Saved for later".
+
 ## 4.17.0 — 2026-12-28
 
 * **Aetheris app, like the website:** each project shows the server's status tag (working,

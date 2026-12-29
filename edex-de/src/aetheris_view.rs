@@ -257,6 +257,11 @@ pub fn thread_view(
             .as_ref()
             .map(|s| s.detail.clone())
             .unwrap_or_default(),
+        shared: if th.shared_with.is_empty() {
+            String::new()
+        } else {
+            format!("shared with {}", th.shared_with.join(", "))
+        },
     }
 }
 

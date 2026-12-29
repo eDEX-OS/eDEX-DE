@@ -216,6 +216,8 @@ fn aetheris() -> AetherisView {
         th.tag_tone = tone.into();
         th.tag_kind = kind.into();
     }
+    threads[5].shared = "shared with Andrew".into();
+    threads[6].shared = "shared with Andrew".into();
     let rows = vec![
         AeRow::Thread { index: 0, depth: 0 },
         AeRow::Label("Projects · 3".into()),

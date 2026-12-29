@@ -104,6 +104,23 @@ fn tag_dot(ctx: &Ctx, tone: &str, kind: &str) -> Color {
     }
 }
 
+/// A status kind's place in the website's order (working first, unknown kinds last).
+fn tag_rank(kind: &str) -> usize {
+    const ORDER: [&str; 10] = [
+        "working",
+        "reviewing",
+        "between",
+        "restarting",
+        "awaiting",
+        "scheduled",
+        "watching",
+        "blocked",
+        "alert",
+        "archived",
+    ];
+    ORDER.iter().position(|k| *k == kind).unwrap_or(ORDER.len())
+}
+
 /// The web app's status tag: a 1 px border in the tone colour, a 6 px square dot, the label in
 /// uppercase. Returns its width.
 fn status_tag(ctx: &mut Ctx, x: f32, y: f32, line: f32, th: &AeThreadView, max_w: f32) -> f32 {
@@ -563,13 +580,15 @@ fn row_h(row: &AeRow, ae: &AetherisView, line: f32, wide: bool) -> f32 {
             let badge = !th.tag.is_empty()
                 || !wide
                     && (!th.state.is_empty() && th.state != "none" || th.pending_questions > 0);
-            if th.line.is_empty() && !badge {
-                (line * 1.6).round()
-            } else if badge {
-                (line * 3.3).round()
-            } else {
-                (line * 2.4).round()
-            }
+            let shared = if th.shared.is_empty() { 0.0 } else { line };
+            shared
+                + if th.line.is_empty() && !badge {
+                    (line * 1.6).round()
+                } else if badge {
+                    (line * 3.4).round()
+                } else {
+                    (line * 2.4).round()
+                }
         }
     }
 }
@@ -754,6 +773,27 @@ fn thread_row(ctx: &mut Ctx, r: Rect, th: &AeThreadView, current: bool, depth: u
         name,
     );
     let mut ly = top + line * 1.05;
+    if !th.shared.is_empty() {
+        let l = ctx.fit_text(&th.shared, r.right() - tx - 6.0, small);
+        ctx.label_small(
+            Rect::new(tx, ly, r.right() - tx - 6.0, line),
+            &l,
+            t.text_dim,
+        );
+        ly += line;
+    }
+    // As on the website: the tag, then what the project is doing.
+    if !th.tag.is_empty() {
+        let x = tx + status_tag(ctx, tx, ly, line, th, r.right() - tx - 6.0) + 8.0;
+        if !wide && th.pending_questions > 0 {
+            ctx.label_small(
+                Rect::new(x, ly, 80.0, line),
+                &format!("{}?", th.pending_questions),
+                t.warning,
+            );
+        }
+        ly += line + 2.0;
+    }
     if !th.line.is_empty() {
         let l = ctx.fit_text(&th.line, r.right() - tx - 6.0, small);
         ctx.label_small(
@@ -763,17 +803,10 @@ fn thread_row(ctx: &mut Ctx, r: Rect, th: &AeThreadView, current: bool, depth: u
         );
         ly += line;
     }
-    if !th.tag.is_empty() {
-        let mut x = tx;
-        x += status_tag(ctx, x, ly, line, th, r.right() - tx - 6.0) + 8.0;
-        if !wide && th.pending_questions > 0 {
-            ctx.label_small(
-                Rect::new(x, ly, 80.0, line),
-                &format!("{}?", th.pending_questions),
-                t.warning,
-            );
-        }
-    } else if !wide && ((!th.state.is_empty() && th.state != "none") || th.pending_questions > 0) {
+    if th.tag.is_empty()
+        && !wide
+        && ((!th.state.is_empty() && th.state != "none") || th.pending_questions > 0)
+    {
         let mut x = tx;
         if !th.state.is_empty() && th.state != "none" {
             ctx.scene.fill(
@@ -2042,14 +2075,31 @@ fn thread_detail(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
             owner_panel(ctx, area, &mut y, c);
         }
         section_head(ctx, area, &mut y, "Workers");
-        for (i, w) in ae.threads.iter().enumerate() {
-            if w.kind != "project" || w.archived {
-                continue;
-            }
+        // As the website lists them: by status (working first), each with its tag.
+        let mut order: Vec<usize> = (0..ae.threads.len())
+            .filter(|i| ae.threads[*i].kind == "project" && !ae.threads[*i].archived)
+            .collect();
+        order.sort_by_key(|i| tag_rank(&ae.threads[*i].tag_kind));
+        for i in order {
+            let w = &ae.threads[i];
             if y + lh > bottom - line * 8.0 {
                 break;
             }
             let r = Rect::new(area.x, y, area.w, lh);
+            if !w.tag.is_empty() {
+                let size = (small * 0.9).round();
+                let tw = (ctx.text_w(&w.tag.to_uppercase(), size) + 30.0).min(area.w * 0.6);
+                let name = ctx.fit_text(&w.title, area.w - tw - 8.0, small);
+                ctx.label_small(
+                    Rect::new(area.x, y, area.w - tw - 8.0, lh),
+                    &name,
+                    t.text_secondary,
+                );
+                status_tag(ctx, area.right() - tw, y + (lh - line) / 2.0, line, w, tw);
+                ctx.hits.push(r, hit(AeHit::Worker(i)));
+                y += lh.max(line + 4.0);
+                continue;
+            }
             dot(ctx, area.x, y + (lh - line) / 2.0, line, &w.state);
             let name = ctx.fit_text(&w.title, area.w * 0.6, small);
             ctx.label_small(

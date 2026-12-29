@@ -113,6 +113,35 @@ pub fn home_groups(groups: &[TreeGroup]) -> HashMap<String, String> {
 
 /// The groups of a thread list (its `group:<gid>` rooms).
 pub fn groups_of(threads: &[Thread]) -> Vec<TreeGroup> {
+    let mut groups = room_groups(threads);
+    // The owner's sidebar folders (each project's `folder`: the chain from the top folder),
+    // as the web app groups its project list. A group room with the same id wins.
+    for t in threads.iter().filter(|t| t.kind == "project") {
+        let (Some(f), Some(p)) = (&t.folder, &t.project) else {
+            continue;
+        };
+        for (k, (id, name)) in f.ids.iter().zip(&f.path).enumerate() {
+            let idx = match groups.iter().position(|g| &g.id == id) {
+                Some(i) => i,
+                None => {
+                    groups.push(TreeGroup {
+                        id: id.clone(),
+                        name: name.clone(),
+                        parent_id: k.checked_sub(1).map(|j| f.ids[j].clone()),
+                        agents: Vec::new(),
+                    });
+                    groups.len() - 1
+                }
+            };
+            if k + 1 == f.ids.len() && !groups[idx].agents.contains(p) {
+                groups[idx].agents.push(p.clone());
+            }
+        }
+    }
+    groups
+}
+
+fn room_groups(threads: &[Thread]) -> Vec<TreeGroup> {
     threads
         .iter()
         .filter(|t| t.kind == "group")
@@ -240,11 +269,25 @@ pub fn rail_rows(threads: &[Thread], collapsed: &HashSet<String>, archived_open:
             open: archived_open,
         });
         if archived_open {
-            rows.extend(
+            // As the web app: "Done" and "Saved for later" (older servers: one plain list).
+            let of = |k: Option<&str>| -> Vec<usize> {
                 archived
-                    .into_iter()
-                    .map(|i| Row::Thread { index: i, depth: 0 }),
-            );
+                    .iter()
+                    .copied()
+                    .filter(|i| match k {
+                        Some(k) => threads[*i].archive.as_deref() == Some(k),
+                        None => !matches!(threads[*i].archive.as_deref(), Some("done" | "later")),
+                    })
+                    .collect()
+            };
+            let (done, later, rest) = (of(Some("done")), of(Some("later")), of(None));
+            rows.extend(rest.into_iter().map(|i| Row::Thread { index: i, depth: 0 }));
+            for (label, list) in [("Done", done), ("Saved for later", later)] {
+                if !list.is_empty() {
+                    rows.push(Row::Label(format!("{label} · {}", list.len())));
+                    rows.extend(list.into_iter().map(|i| Row::Thread { index: i, depth: 0 }));
+                }
+            }
         }
     }
     rows
@@ -456,6 +499,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn folders_group_projects_like_the_web_app() {
+        let mut a = thread("project:cei", "project", Some("cei"), false);
+        a.folder = Some(crate::FolderRef {
+            id: "andrew".into(),
+            path: vec!["Andrew".into()],
+            ids: vec!["andrew".into()],
+        });
+        let mut b = thread(
+            "project:lackner-boot",
+            "project",
+            Some("lackner-boot"),
+            false,
+        );
+        b.folder = Some(crate::FolderRef {
+            id: "lgi".into(),
+            path: vec!["Andrew".into(), "Lackner/LGI".into()],
+            ids: vec!["andrew".into(), "lgi".into()],
+        });
+        let c = thread("project:edex", "project", Some("edex"), false);
+        let ts = vec![thread("main", "main", None, false), a, b, c];
+        let rows = rail_rows(&ts, &HashSet::new(), false);
+        let names: Vec<String> = rows
+            .iter()
+            .map(|r| match r {
+                Row::Thread { index, depth } => format!("{}@{depth}", ts[*index].id),
+                Row::Group { name, depth, .. } => format!("[{name}]@{depth}"),
+                Row::Label(l) => l.clone(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "main@0",
+                "Projects · 1",
+                "project:edex@0",
+                "Groups · 2",
+                "[Andrew]@0",
+                "project:cei@1",
+                "[Lackner/LGI]@1",
+                "project:lackner-boot@2",
+            ]
+        );
+    }
+
+    #[test]
+    fn archived_splits_into_done_and_saved_for_later() {
+        let mut a = thread("project:a", "project", Some("a"), true);
+        a.archive = Some("later".into());
+        let mut b = thread("project:b", "project", Some("b"), true);
+        b.archive = Some("done".into());
+        let ts = vec![thread("main", "main", None, false), a, b];
+        let rows = rail_rows(&ts, &HashSet::new(), true);
+        let labels: Vec<String> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Label(l) => Some(l.clone()),
+                Row::Thread { index, .. } => Some(ts[*index].id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "main",
+                "Done · 1",
+                "project:b",
+                "Saved for later · 1",
+                "project:a"
+            ]
+        );
+    }
+
+    #[test]
     fn status_counts_follow_the_web_order() {
         let p = |id: &str, kind: &str, tone: &str, archived: bool| Thread {
             id: id.into(),
@@ -517,6 +634,9 @@ mod tests {
             cwd: None,
             group: None,
             status: None,
+            folder: None,
+            shared_with: Vec::new(),
+            archive: None,
         }
     }
 

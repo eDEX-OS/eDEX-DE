@@ -4,8 +4,8 @@ State of eDEX-DE for the next maintainer or agent session. Updated 2026-12-28.
 
 ## Where things are
 
-- **Released:** 4.17.0 (AUR `edex-de`, GitHub release with .deb/.rpm). `master` = the 4.17.0 merge.
-  The maintainer's test laptop runs the AUR package (4.17.0).
+- **Released:** 4.17.1 (AUR `edex-de`, GitHub release with .deb/.rpm). `master` = the 4.17.1 merge.
+  The maintainer's test laptop runs the AUR package (4.17.1).
 - **Release process** (stable numbered releases only, no betas): fix → bump the workspace version
   in `Cargo.toml`, `packaging/aur/PKGBUILD` `pkgver`, `CHANGELOG.md`, `packaging/debian/changelog`,
   `packaging/rpm/edex-de.spec` `%changelog` → PR with CI green (cargo test, clippy+fmt, headless
@@ -16,7 +16,7 @@ State of eDEX-DE for the next maintainer or agent session. Updated 2026-12-28.
 - **Tests:** `cargo test --workspace` (579 tests at 4.16.6). The AUR package runs `cargo test` in
   `check()`, so tests must not depend on the build machine.
 
-## Recent work (4.16.1 – 4.17.0)
+## Recent work (4.16.1 – 4.17.1)
 
 - Settings: live Services filter, ellipsis for long values, "this computer" wording.
 - Wispr Flow: an accidental short tap that Wispr drops clears quietly. Dictation into the SUPER+A
@@ -38,9 +38,9 @@ State of eDEX-DE for the next maintainer or agent session. Updated 2026-12-28.
 
 ## Open (agent-doable)
 
-- **Aetheris parity, rest:** the inspector's Workers list still uses the theme's state colours;
-  compare against the website at >= 1100 px (top bar, project list) and close remaining gaps.
-
+- **Aetheris parity:** 4.17.1 added sidebar folders, "shared with", Workers-list tags and the
+  archived Done / Saved for later split. Compare with the website at >= 1100 px after each web
+  release (the browser is the source of truth; the aetheris-app builder owns the web side).
 - **Relay pair half-registered since the re-pair (2026-12-28 03:42 UTC):** by design, the eDEX
   Launcher registers a pair on the relay only at its first relay check (no other link, or a big
   file; `checkRelay` in its LinkManager.kt). Until then the laptop re-registers with a backoff up
