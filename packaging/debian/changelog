@@ -1,3 +1,10 @@
+edex-de (4.17.1-1) unstable; urgency=medium
+
+  * Aetheris app: sidebar folders, "shared with", tags in the Workers list, archived split into
+    Done and Saved for later.
+
+ -- eDEX-OS <edex-de@github.com>  Tue, 29 Dec 2026 07:00:00 +0000
+
 edex-de (4.17.0-1) unstable; urgency=medium
 
   * Aetheris app: the server's project status tags in the website's fixed colours, the website's

@@ -168,6 +168,9 @@ fn parse_thread_project_example() {
             cwd: Some("~/Projects/lapboard".into()),
             group: None,
             status: None,
+            folder: None,
+            shared_with: Vec::new(),
+            archive: None,
         }
     );
 }

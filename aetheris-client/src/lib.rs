@@ -329,6 +329,24 @@ pub struct Thread {
     pub group: Option<GroupInfo>,
     /// The project's one status tag, computed by the server (projects on newer servers).
     pub status: Option<ThreadStatus>,
+    /// The owner's sidebar folder of a project (top folder first), as the web app groups it.
+    pub folder: Option<FolderRef>,
+    /// Guests this project is shared with ("shared with Andrew").
+    pub shared_with: Vec<String>,
+    /// How an archived project was archived: `done` or `later` ("saved for later").
+    pub archive: Option<String>,
+}
+
+/// A project's folder in the owner's sidebar: the folder's id and the chain from the top folder
+/// down (`path` names, `ids` ids).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct FolderRef {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub path: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub ids: Vec<String>,
 }
 
 /// A project's status tag as the server computes it (`status` on a thread): the app shows
@@ -401,6 +419,12 @@ struct RawThread {
     // Lenient: a malformed status drops the tag, not the whole thread list.
     #[serde(default)]
     status: Option<Value>,
+    #[serde(default)]
+    folder: Option<Value>,
+    #[serde(default)]
+    shared_with: Option<Value>,
+    #[serde(default)]
+    archive: Option<Value>,
 }
 
 impl From<RawThread> for Thread {
@@ -436,6 +460,18 @@ impl From<RawThread> for Thread {
                 .status
                 .and_then(|v| serde_json::from_value::<ThreadStatus>(v).ok())
                 .filter(|st| !st.label.is_empty()),
+            folder: r
+                .folder
+                .and_then(|v| serde_json::from_value::<FolderRef>(v).ok())
+                .filter(|f| !f.ids.is_empty() && f.ids.len() == f.path.len()),
+            shared_with: r
+                .shared_with
+                .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+                .unwrap_or_default(),
+            archive: r
+                .archive
+                .and_then(|v| v.as_str().map(str::to_string))
+                .filter(|a| !a.is_empty()),
         }
     }
 }

@@ -397,6 +397,8 @@ pub struct AeThreadView {
     pub tag_tone: String,
     pub tag_kind: String,
     pub tag_detail: String,
+    /// "shared with Andrew" (projects shared with guests), or empty.
+    pub shared: String,
 }
 
 impl AeThreadView {
