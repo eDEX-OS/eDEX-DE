@@ -4,8 +4,8 @@ State of eDEX-DE for the next maintainer or agent session. Updated 2026-12-28.
 
 ## Where things are
 
-- **Released:** 4.16.6 (AUR `edex-de`, GitHub release with .deb/.rpm). `master` = the 4.16.6 merge.
-  The maintainer's test laptop runs the AUR package (4.16.6).
+- **Released:** 4.16.7 (AUR `edex-de`, GitHub release with .deb/.rpm). `master` = the 4.16.7 merge.
+  The maintainer's test laptop runs the AUR package (4.16.7).
 - **Release process** (stable numbered releases only, no betas): fix → bump the workspace version
   in `Cargo.toml`, `packaging/aur/PKGBUILD` `pkgver`, `CHANGELOG.md`, `packaging/debian/changelog`,
   `packaging/rpm/edex-de.spec` `%changelog` → PR with CI green (cargo test, clippy+fmt, headless
@@ -16,7 +16,7 @@ State of eDEX-DE for the next maintainer or agent session. Updated 2026-12-28.
 - **Tests:** `cargo test --workspace` (579 tests at 4.16.6). The AUR package runs `cargo test` in
   `check()`, so tests must not depend on the build machine.
 
-## Recent work (4.16.1 – 4.16.6)
+## Recent work (4.16.1 – 4.16.7)
 
 - Settings: live Services filter, ellipsis for long values, "this computer" wording.
 - Wispr Flow: an accidental short tap that Wispr drops clears quietly. Dictation into the SUPER+A
@@ -33,11 +33,11 @@ State of eDEX-DE for the next maintainer or agent session. Updated 2026-12-28.
 
 ## Open (agent-doable)
 
-- **Relay pair not active since the re-pair (2026-12-28 03:42 UTC):** the relay holds only the
-  laptop's registration for the new pair, so the phone has no relay fallback yet. The phone side
-  (eDEX Launcher) registers lazily; if it still hasn't when the phone is away from Wi-Fi/Bluetooth,
-  it's a launcher bug (forwarded). Once it is active, confirm `relay: pair active, waiting for the
-  phone` no longer repeats every ~91 s (the 4.16.6 fix).
+- **Relay pair half-registered since the re-pair (2026-12-28 03:42 UTC):** by design, the eDEX
+  Launcher registers a pair on the relay only at its first relay check (no other link, or a big
+  file; `checkRelay` in its LinkManager.kt). Until then the laptop re-registers with a backoff up
+  to once a minute (4.16.7; it was every 2 s). When the pair becomes active, confirm
+  `relay: pair active, waiting for the phone` no longer repeats every ~91 s (the 4.16.6 fix).
 - **Watcher:** `scripts/edex-watch.sh`, run daily at 09:00 by a systemd user timer on the
   maintainer's workstation (`~/.config/systemd/user/edex-watch.{service,timer}`, script copied to
   `~/.local/bin/edex-watch`, `EDEX_WATCH_HOST` set in the service). It checks that the laptop runs

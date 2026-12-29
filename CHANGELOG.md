@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.16.7 — 2026-12-28
+
+* **eDEX Link relay:** after a new pairing, until the phone first uses the relay, the laptop asks
+  the relay whether the pair is ready once a minute instead of every 2 seconds.
+
 ## 4.16.6 — 2026-12-27
 
 * **eDEX Link relay:** the laptop's relay connection no longer drops and reconnects every 90

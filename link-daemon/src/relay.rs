@@ -23,6 +23,11 @@ use crate::{LinkKind, Shared};
 const WS_PING_EVERY: Duration = Duration::from_secs(60);
 const PROXY_IDLE: Duration = Duration::from_secs(90);
 const _: () = assert!(WS_PING_EVERY.as_secs() < PROXY_IDLE.as_secs());
+/// Re-registering while the phone's side of the pair is missing: 2 s, doubling to a minute.
+/// Each answer is a register message too, so a minute also keeps the socket inside the proxy's
+/// idle timeout.
+const REGISTER_RETRY_MIN: Duration = Duration::from_secs(2);
+const REGISTER_RETRY_MAX: Duration = Duration::from_secs(60);
 
 type WsStream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -239,7 +244,10 @@ pub async fn laptop_task(url: String, shared: Shared) {
         let result: anyhow::Result<()> = async {
             let mut relay = Relay::connect(&url, Some(&shared.identity)).await?;
             // Until the phone has registered too; each answer goes to the manager, which
-            // drops a pair the phone has unregistered since.
+            // drops a pair the phone has unregistered since. The phone registers only at its
+            // first relay check (no other link, or a big file), which can be days after
+            // pairing: back off to once a minute instead of asking every 2 s meanwhile.
+            let mut wait = REGISTER_RETRY_MIN;
             loop {
                 let active = relay.register(&pair_id, &phone_fp).await?;
                 let _ = shared
@@ -252,7 +260,8 @@ pub async fn laptop_task(url: String, shared: Shared) {
                 if active {
                     break;
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(REGISTER_RETRY_MAX);
             }
             info!("relay: pair active, waiting for the phone");
             let (tx, mut rx) = mpsc::channel::<Epoch>(4);
