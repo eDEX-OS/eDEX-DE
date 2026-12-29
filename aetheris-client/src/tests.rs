@@ -167,6 +167,7 @@ fn parse_thread_project_example() {
             last_event_id: Some(991),
             cwd: Some("~/Projects/lapboard".into()),
             group: None,
+            status: None,
         }
     );
 }
@@ -449,4 +450,21 @@ fn parse_channel_presence() {
         parse_channel_event("presence", r#"{"kind": "presence", "data": "x"}"#),
         None
     );
+}
+
+#[test]
+fn parse_thread_status_tag() {
+    let v = serde_json::json!({"id": "project:edex", "kind": "project",
+        "status": {"kind": "blocked", "label": "blocked · paused", "detail": "You paused this project.",
+                   "tone": "warn", "alert": false}});
+    let t: Thread = serde_json::from_value(v).unwrap();
+    let st = t.status.unwrap();
+    assert_eq!(
+        (st.kind.as_str(), st.label.as_str(), st.tone.as_str()),
+        ("blocked", "blocked · paused", "warn")
+    );
+    // A malformed status drops the tag, not the thread.
+    let v = serde_json::json!({"id": "project:x", "status": "weird"});
+    let t: Thread = serde_json::from_value(v).unwrap();
+    assert!(t.status.is_none());
 }

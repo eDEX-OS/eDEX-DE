@@ -1,3 +1,10 @@
+edex-de (4.17.0-1) unstable; urgency=medium
+
+  * Aetheris app: the server's project status tags in the website's fixed colours, the website's
+    status bar counts, live tag updates.
+
+ -- eDEX-OS <edex-de@github.com>  Tue, 29 Dec 2026 05:30:00 +0000
+
 edex-de (4.16.7-1) unstable; urgency=medium
 
   * eDEX Link relay: re-register a half-registered pair once a minute, not every 2 s.

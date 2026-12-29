@@ -72,6 +72,63 @@ fn state_color(ctx: &Ctx, st: &str) -> Color {
     }
 }
 
+const fn hex(v: u32) -> Color {
+    [
+        ((v >> 16) & 0xff) as f32 / 255.0,
+        ((v >> 8) & 0xff) as f32 / 255.0,
+        (v & 0xff) as f32 / 255.0,
+        1.0,
+    ]
+}
+
+/// The status tag colours (text, border) of a server `tone`: the web app's fixed brand tokens.
+/// Never themed: green, blue, yellow and red mean the same in every look; only the background
+/// and the accent follow the theme.
+pub fn tone_colors(tone: &str) -> (Color, Color) {
+    match tone {
+        "ok" => (hex(0x6fbf73), hex(0x6fbf73)),
+        "info" => (hex(0x8dcbfa), hex(0x4aa8f5)),
+        "warn" => (hex(0xf2c94c), hex(0xf2c94c)),
+        "danger" => (hex(0xe5705c), hex(0xe5705c)),
+        _ => (hex(0x7a7864), hex(0x262a22)),
+    }
+}
+
+/// The dot colour of a status tag (a working one blinks).
+fn tag_dot(ctx: &Ctx, tone: &str, kind: &str) -> Color {
+    let (c, _) = tone_colors(tone);
+    if kind == "working" {
+        with_alpha(c, 0.35 + 0.65 * ctx.pulse)
+    } else {
+        c
+    }
+}
+
+/// The web app's status tag: a 1 px border in the tone colour, a 6 px square dot, the label in
+/// uppercase. Returns its width.
+fn status_tag(ctx: &mut Ctx, x: f32, y: f32, line: f32, th: &AeThreadView, max_w: f32) -> f32 {
+    let (fg, border) = tone_colors(&th.tag_tone);
+    let size = (ctx.small() * 0.9).round();
+    let label = ctx.fit_text(&th.tag.to_uppercase(), (max_w - 24.0).max(0.0), size);
+    let w = (ctx.text_w(&label, size) + 24.0).min(max_w);
+    let h = (line - 2.0).max(10.0);
+    let r = Rect::new(x, y + (line - h) / 2.0, w, h);
+    ctx.scene.stroke(r, border, 1.0);
+    let d = 6.0;
+    ctx.scene.fill(
+        Rect::new(r.x + 6.0, r.y + (h - d) / 2.0, d, d),
+        tag_dot(ctx, &th.tag_tone, &th.tag_kind),
+    );
+    ctx.scene.text_bold(
+        Rect::new(r.x + 16.0, y, w - 18.0, line),
+        size,
+        fg,
+        Align::Left,
+        label,
+    );
+    w
+}
+
 /// A small square state dot (the website's `dk-dot`), vertically centred on a line at `y`.
 fn dot(ctx: &mut Ctx, x: f32, y: f32, line: f32, st: &str) {
     let s = 7.0;
@@ -503,8 +560,9 @@ fn row_h(row: &AeRow, ae: &AetherisView, line: f32, wide: bool) -> f32 {
         AeRow::Missing { .. } => (line * 2.3).round(),
         AeRow::Thread { index, .. } => {
             let th = &ae.threads[*index];
-            let badge =
-                !wide && (!th.state.is_empty() && th.state != "none" || th.pending_questions > 0);
+            let badge = !th.tag.is_empty()
+                || !wide
+                    && (!th.state.is_empty() && th.state != "none" || th.pending_questions > 0);
             if th.line.is_empty() && !badge {
                 (line * 1.6).round()
             } else if badge {
@@ -645,7 +703,14 @@ fn thread_row(ctx: &mut Ctx, r: Rect, th: &AeThreadView, current: bool, depth: u
         th.state.as_str()
     };
     let top = r.y + 4.0;
-    dot(ctx, x0 + 2.0, top, line, st);
+    if th.tag.is_empty() || th.is_main() {
+        dot(ctx, x0 + 2.0, top, line, st);
+    } else {
+        let s = 7.0;
+        let c = tag_dot(ctx, &th.tag_tone, &th.tag_kind);
+        ctx.scene
+            .fill(Rect::new(x0 + 2.0, top + (line - s) / 2.0, s, s), c);
+    }
     let tx = x0 + 15.0;
     // right side: questions badge, unread dot, time
     let mut right = r.right() - 6.0;
@@ -698,7 +763,17 @@ fn thread_row(ctx: &mut Ctx, r: Rect, th: &AeThreadView, current: bool, depth: u
         );
         ly += line;
     }
-    if !wide && ((!th.state.is_empty() && th.state != "none") || th.pending_questions > 0) {
+    if !th.tag.is_empty() {
+        let mut x = tx;
+        x += status_tag(ctx, x, ly, line, th, r.right() - tx - 6.0) + 8.0;
+        if !wide && th.pending_questions > 0 {
+            ctx.label_small(
+                Rect::new(x, ly, 80.0, line),
+                &format!("{}?", th.pending_questions),
+                t.warning,
+            );
+        }
+    } else if !wide && ((!th.state.is_empty() && th.state != "none") || th.pending_questions > 0) {
         let mut x = tx;
         if !th.state.is_empty() && th.state != "none" {
             ctx.scene.fill(
@@ -2202,29 +2277,42 @@ fn status_bar(ctx: &mut Ctx, area: Rect, ae: &AetherisView) {
     put(ctx, &mut x, name, t.text_primary, None);
     put(ctx, &mut x, "│", t.text_dim, None);
     let (r, b, i, o, q) = ae.counts;
-    put(
-        ctx,
-        &mut x,
-        &format!("{r} running"),
-        t.text_secondary,
-        Some(state_color(ctx, "running")),
-    );
-    put(
-        ctx,
-        &mut x,
-        &format!("{b} background"),
-        t.text_secondary,
-        Some(state_color(ctx, "background")),
-    );
-    put(
-        ctx,
-        &mut x,
-        &format!("{i} idle"),
-        t.text_secondary,
-        Some(state_color(ctx, "idle")),
-    );
-    if o > 0 {
-        put(ctx, &mut x, &format!("{o} other"), t.text_dim, None);
+    if !ae.status_counts.is_empty() {
+        // The web app's groups: "10 working · 5 between turns · 8 blocked · 3 alert".
+        for (word, n, tone) in &ae.status_counts {
+            put(
+                ctx,
+                &mut x,
+                &format!("{n} {word}"),
+                t.text_secondary,
+                Some(tone_colors(tone).0),
+            );
+        }
+    } else {
+        put(
+            ctx,
+            &mut x,
+            &format!("{r} running"),
+            t.text_secondary,
+            Some(state_color(ctx, "running")),
+        );
+        put(
+            ctx,
+            &mut x,
+            &format!("{b} background"),
+            t.text_secondary,
+            Some(state_color(ctx, "background")),
+        );
+        put(
+            ctx,
+            &mut x,
+            &format!("{i} idle"),
+            t.text_secondary,
+            Some(state_color(ctx, "idle")),
+        );
+        if o > 0 {
+            put(ctx, &mut x, &format!("{o} other"), t.text_dim, None);
+        }
     }
     put(ctx, &mut x, "│", t.text_dim, None);
     put(

@@ -403,9 +403,93 @@ pub fn worker_counts(threads: &[Thread]) -> (usize, usize, usize, usize, u32) {
     (r, b, i, o, q)
 }
 
+/// The web app's status-bar order of status kinds, with their words.
+pub const STATUS_ORDER: [(&str, &str); 9] = [
+    ("working", "working"),
+    ("reviewing", "reviewing"),
+    ("between", "between turns"),
+    ("restarting", "restarting"),
+    ("awaiting", "awaiting approval"),
+    ("scheduled", "scheduled"),
+    ("watching", "watching"),
+    ("blocked", "blocked"),
+    ("alert", "alert"),
+];
+
+/// The status bar's counts as the web app shows them: active (not archived) projects grouped by
+/// the server's `status.kind`, in [`STATUS_ORDER`], non-zero only, each with its tone. Kinds the
+/// list doesn't know yet come last under their own name. Empty when the server sends no statuses.
+pub fn status_counts(threads: &[Thread]) -> Vec<(String, usize, String)> {
+    let mut counts: Vec<(String, usize, String)> = Vec::new();
+    for st in threads
+        .iter()
+        .filter(|t| t.kind == "project" && !t.archived)
+        .filter_map(|t| t.status.as_ref())
+        .filter(|st| st.kind != "archived")
+    {
+        match counts.iter_mut().find(|c| c.0 == st.kind) {
+            Some(c) => c.1 += 1,
+            None => counts.push((st.kind.clone(), 1, st.tone.clone())),
+        }
+    }
+    let rank = |k: &str| {
+        STATUS_ORDER
+            .iter()
+            .position(|(o, _)| *o == k)
+            .unwrap_or(STATUS_ORDER.len())
+    };
+    counts.sort_by_key(|c| rank(&c.0));
+    counts
+        .into_iter()
+        .map(|(k, n, tone)| {
+            let word = STATUS_ORDER
+                .iter()
+                .find(|(o, _)| *o == k)
+                .map_or(k.clone(), |(_, w)| w.to_string());
+            (word, n, tone)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_counts_follow_the_web_order() {
+        let p = |id: &str, kind: &str, tone: &str, archived: bool| Thread {
+            id: id.into(),
+            kind: "project".into(),
+            archived,
+            status: Some(crate::ThreadStatus {
+                kind: kind.into(),
+                label: kind.into(),
+                tone: tone.into(),
+                ..Default::default()
+            }),
+            ..thread(id, "project", Some(id), archived)
+        };
+        let ts = vec![
+            p("a", "blocked", "warn", false),
+            p("b", "working", "ok", false),
+            p("c", "between", "info", false),
+            p("d", "working", "ok", false),
+            p("e", "archived", "muted", true),
+            p("f", "alert", "danger", false),
+        ];
+        let c = status_counts(&ts);
+        let words: Vec<(&str, usize)> = c.iter().map(|(w, n, _)| (w.as_str(), *n)).collect();
+        assert_eq!(
+            words,
+            [
+                ("working", 2),
+                ("between turns", 1),
+                ("blocked", 1),
+                ("alert", 1)
+            ]
+        );
+        assert_eq!(c[0].2, "ok");
+    }
 
     fn g(id: &str, name: &str, parent: Option<&str>, agents: &[&str]) -> TreeGroup {
         TreeGroup {
@@ -432,6 +516,7 @@ mod tests {
             last_event_id: None,
             cwd: None,
             group: None,
+            status: None,
         }
     }
 

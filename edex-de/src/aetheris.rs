@@ -101,6 +101,10 @@ pub struct AeState {
     /// requests, unlike the stream, which reconnects by itself), and the current backoff.
     retry_at: Option<std::time::Instant>,
     retry_backoff_s: u64,
+    /// Live status tags: the last thread-list fetch, and a refetch owed by an event that came
+    /// within [`THREADS_DEBOUNCE`] of it.
+    threads_fetched: Option<std::time::Instant>,
+    threads_due: bool,
     /// Last time the owner typed or clicked in the chat.
     last_use: Option<std::time::Instant>,
     /// Last presence heartbeat, and whether the server was last told "active".
@@ -203,10 +207,33 @@ pub fn touch(app: &mut App) {
     presence_tick(app);
 }
 
+/// Status changes arrive as events; the thread list (with the server's status tags) is
+/// refetched at most this often, as the web app does.
+const THREADS_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// A project's state changed (a run, a turn, a worker): refetch the thread list for its new
+/// status tag now, or once the debounce window is over.
+fn threads_soon(app: &mut App) {
+    if app
+        .ae
+        .threads_fetched
+        .is_some_and(|t| t.elapsed() < THREADS_DEBOUNCE)
+    {
+        app.ae.threads_due = true;
+    } else {
+        app.ae.threads_fetched = Some(std::time::Instant::now());
+        app.ae.threads_due = false;
+        refresh_threads(app);
+    }
+}
+
 /// Once a second: retry the thread list and history after a network error.
 pub fn retry_tick(app: &mut App) {
     crate::forms::ae_settings::tick(app);
     crate::aetheris_control::tick(app);
+    if app.ae.threads_due {
+        threads_soon(app);
+    }
     if app
         .ae
         .retry_at
@@ -747,7 +774,7 @@ fn apply(app: &mut App, platform: &mut Platform<AppEvent>, e: Event, live: bool)
 fn bookkeeping(app: &mut App, e: &Event) {
     let d = &e.data;
     match e.kind.as_str() {
-        "threads_changed" | "reset" => refresh_threads(app),
+        "threads_changed" | "reset" | "run_state" | "turn_start" | "turn_end" => threads_soon(app),
         "message" => {
             if let Some(t) = app.ae.raw_threads.iter_mut().find(|t| t.id == e.thread) {
                 if t.last_ts.is_none_or(|ts| e.ts >= ts) {
@@ -785,6 +812,7 @@ fn bookkeeping(app: &mut App, e: &Event) {
                     }
                 }
             }
+            threads_soon(app);
         }
         _ => {}
     }
@@ -934,6 +962,7 @@ pub fn rebuild(app: &mut App) {
         ae.inspector.tool_tab = false;
     }
     ae.counts = aetheris_client::tree::worker_counts(&app.ae.raw_threads);
+    ae.status_counts = aetheris_client::tree::status_counts(&app.ae.raw_threads);
     ae.usage = v::usage(&app.ae.raw_threads);
     crate::aetheris_control::rebuild(app);
 }
