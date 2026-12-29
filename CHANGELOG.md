@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.17.0 — 2026-12-28
+
+* **Aetheris app, like the website:** each project shows the server's status tag (working,
+  between turns, awaiting approval, scheduled, blocked, alert, archived, …) in the web app's
+  fixed colours: green, blue, yellow, red and grey mean the same in every look (only the
+  background and accent follow the theme). The dot before a project blinks while it works, and
+  the inspector shows what the tag means.
+* The status bar counts projects the way the website does: "live · 10 working · 5 between turns ·
+  8 blocked · 3 alert", then questions, the last event and weekly usage.
+* Tags update live: the project list is refetched within a fraction of a second when a project's
+  run, turn or worker changes (it waited for a "threads changed" event before).
+
 ## 4.16.7 — 2026-12-28
 
 * **eDEX Link relay:** after a new pairing, until the phone first uses the relay, the laptop asks

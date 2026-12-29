@@ -205,6 +205,10 @@ pub fn thread_view(
         if th.paused {
             facts.push(("Project".into(), "paused".into()));
         }
+        // The status tag's explanation (the web app shows it on a click on the tag).
+        if let Some(st) = th.status.as_ref().filter(|s| !s.detail.is_empty()) {
+            facts.insert(0, ("Status".into(), format!("{}: {}", st.label, st.detail)));
+        }
     }
     AeThreadView {
         id: th.id.clone(),
@@ -233,6 +237,26 @@ pub fn thread_view(
             .map(|w| tree::plain_activity(&w.activity))
             .unwrap_or_default(),
         has_worker: th.worker.is_some(),
+        tag: th
+            .status
+            .as_ref()
+            .map(|s| s.label.clone())
+            .unwrap_or_default(),
+        tag_tone: th
+            .status
+            .as_ref()
+            .map(|s| s.tone.clone())
+            .unwrap_or_default(),
+        tag_kind: th
+            .status
+            .as_ref()
+            .map(|s| s.kind.clone())
+            .unwrap_or_default(),
+        tag_detail: th
+            .status
+            .as_ref()
+            .map(|s| s.detail.clone())
+            .unwrap_or_default(),
     }
 }
 

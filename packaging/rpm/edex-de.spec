@@ -123,6 +123,9 @@ systemd-tmpfiles --create edex-de-brave.conf >/dev/null 2>&1 || :
 systemd-tmpfiles --create edex-de-tor.conf >/dev/null 2>&1 || :
 
 %changelog
+* Mon Dec 28 2026 eDEX-OS <edex-de@github.com> - 4.17.0-1
+- Aetheris app: server status tags in fixed colours, website status bar counts, live updates
+
 * Mon Dec 28 2026 eDEX-OS <edex-de@github.com> - 4.16.7-1
 - eDEX Link relay: re-register a half-registered pair once a minute, not every 2 s
 

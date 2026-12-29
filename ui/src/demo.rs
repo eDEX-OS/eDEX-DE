@@ -202,6 +202,20 @@ fn aetheris() -> AetherisView {
             "5m",
         ),
     ];
+    // The server's status tags, as the web app shows them.
+    let mut threads = threads;
+    for (th, (tag, tone, kind)) in threads.iter_mut().skip(1).zip([
+        ("working", "ok", "working"),
+        ("between turns", "info", "between"),
+        ("awaiting approval", "info", "awaiting"),
+        ("", "", ""),
+        ("blocked · paused", "warn", "blocked"),
+        ("alert", "danger", "alert"),
+    ]) {
+        th.tag = tag.into();
+        th.tag_tone = tone.into();
+        th.tag_kind = kind.into();
+    }
     let rows = vec![
         AeRow::Thread { index: 0, depth: 0 },
         AeRow::Label("Projects · 3".into()),
@@ -294,6 +308,13 @@ fn aetheris() -> AetherisView {
         rail_open: true,
         inspector_open: true,
         counts: (1, 1, 1, 2, 1),
+        status_counts: vec![
+            ("working".into(), 1, "ok".into()),
+            ("between turns".into(), 1, "info".into()),
+            ("awaiting approval".into(), 1, "info".into()),
+            ("blocked".into(), 1, "warn".into()),
+            ("alert".into(), 1, "danger".into()),
+        ],
         ..Default::default()
     }
 }

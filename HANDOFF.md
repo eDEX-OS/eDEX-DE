@@ -4,8 +4,8 @@ State of eDEX-DE for the next maintainer or agent session. Updated 2026-12-28.
 
 ## Where things are
 
-- **Released:** 4.16.7 (AUR `edex-de`, GitHub release with .deb/.rpm). `master` = the 4.16.7 merge.
-  The maintainer's test laptop runs the AUR package (4.16.7).
+- **Released:** 4.17.0 (AUR `edex-de`, GitHub release with .deb/.rpm). `master` = the 4.17.0 merge.
+  The maintainer's test laptop runs the AUR package (4.17.0).
 - **Release process** (stable numbered releases only, no betas): fix → bump the workspace version
   in `Cargo.toml`, `packaging/aur/PKGBUILD` `pkgver`, `CHANGELOG.md`, `packaging/debian/changelog`,
   `packaging/rpm/edex-de.spec` `%changelog` → PR with CI green (cargo test, clippy+fmt, headless
@@ -16,7 +16,7 @@ State of eDEX-DE for the next maintainer or agent session. Updated 2026-12-28.
 - **Tests:** `cargo test --workspace` (579 tests at 4.16.6). The AUR package runs `cargo test` in
   `check()`, so tests must not depend on the build machine.
 
-## Recent work (4.16.1 – 4.16.7)
+## Recent work (4.16.1 – 4.17.0)
 
 - Settings: live Services filter, ellipsis for long values, "this computer" wording.
 - Wispr Flow: an accidental short tap that Wispr drops clears quietly. Dictation into the SUPER+A
@@ -31,7 +31,15 @@ State of eDEX-DE for the next maintainer or agent session. Updated 2026-12-28.
 - Relay: the laptop pings its relay WebSocket every 60 s (the proxy in front of the relay closes
   sockets idle for 90 s; the laptop used to be cut off every ~91 s).
 
+- Aetheris app parity with the website (4.17.0): the server's per-project `status` tag
+  {kind, label, detail, tone} in fixed tone colours (ok #6fbf73, info #8dcbfa/#4aa8f5, warn #f2c94c,
+  muted #7a7864/#262a22, danger #e5705c; never themed), the website's status-bar counts, and a
+  thread-list refetch (debounced 300 ms) on run_state/turn_start/turn_end/worker_state.
+
 ## Open (agent-doable)
+
+- **Aetheris parity, rest:** the inspector's Workers list still uses the theme's state colours;
+  compare against the website at >= 1100 px (top bar, project list) and close remaining gaps.
 
 - **Relay pair half-registered since the re-pair (2026-12-28 03:42 UTC):** by design, the eDEX
   Launcher registers a pair on the relay only at its first relay check (no other link, or a big

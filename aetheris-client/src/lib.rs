@@ -327,6 +327,27 @@ pub struct Thread {
     pub cwd: Option<String>,
     /// A group room (`kind: "group"`, id `group:<gid>`; the owner's browser, or `?rooms=1`).
     pub group: Option<GroupInfo>,
+    /// The project's one status tag, computed by the server (projects on newer servers).
+    pub status: Option<ThreadStatus>,
+}
+
+/// A project's status tag as the server computes it (`status` on a thread): the app shows
+/// `label`, colours it by `tone` and shows `detail` on a click; it never computes its own.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ThreadStatus {
+    /// `working`, `between`, `restarting`, `awaiting`, `scheduled`, `watching`, `reviewing`,
+    /// `blocked`, `archived`, `alert`, … (new kinds may appear: render label and tone as given).
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub detail: String,
+    /// `ok`, `info`, `warn`, `muted` or `danger`.
+    #[serde(default)]
+    pub tone: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub alert: bool,
 }
 
 /// A group room's shape in the thread list.
@@ -377,6 +398,9 @@ struct RawThread {
     cwd: Option<String>,
     #[serde(default)]
     group: Option<GroupInfo>,
+    // Lenient: a malformed status drops the tag, not the whole thread list.
+    #[serde(default)]
+    status: Option<Value>,
 }
 
 impl From<RawThread> for Thread {
@@ -408,6 +432,10 @@ impl From<RawThread> for Thread {
             usage: r.usage.filter(|u| !u.is_null()),
             cwd: r.cwd.filter(|c| !c.is_empty()),
             group: r.group,
+            status: r
+                .status
+                .and_then(|v| serde_json::from_value::<ThreadStatus>(v).ok())
+                .filter(|st| !st.label.is_empty()),
         }
     }
 }

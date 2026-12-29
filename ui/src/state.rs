@@ -279,6 +279,9 @@ pub struct AetherisView {
     pub to_aetheris: bool,
     /// Status bar counts: running, background, idle, other, open questions.
     pub counts: (usize, usize, usize, usize, u32),
+    /// The web app's status-bar groups (word, count, tone), from the servers' status tags; empty
+    /// on an older server (`counts` is shown then).
+    pub status_counts: Vec<(String, usize, String)>,
     /// "05:54:05 PM" of the newest live event.
     pub last_event: String,
     /// A short result line in the status bar ("Interrupting edex-de…"), and whether it is an error.
@@ -387,6 +390,13 @@ pub struct AeThreadView {
     /// What the worker is doing (one line), when it says.
     pub activity: String,
     pub has_worker: bool,
+    /// The server's status tag (projects): its label (drawn uppercase), tone (`ok`, `info`,
+    /// `warn`, `muted`, `danger`: fixed colours, never themed), kind and detail (on a click).
+    /// Empty label: an older server, the badge from `state` is drawn instead.
+    pub tag: String,
+    pub tag_tone: String,
+    pub tag_kind: String,
+    pub tag_detail: String,
 }
 
 impl AeThreadView {
